@@ -11,6 +11,7 @@
 #include "arch/mcu/address.h"
 #include "arch/mcu/append.h"
 #include "arch/mcu/rv32.h"
+#include "arch/mcu/rv_words.h"
 #include "arch/mcu/xtensa.h"
 #include "arch/mcu/thumb.h"
 
@@ -132,6 +133,7 @@ struct Writer {
         return (cpu == "m0" || rbit()) && level >= 12 && level != 15;
     }
     bool rv_tuned() const { return cpu == "rv32imc" && level >= 16; }
+    bool rv_fast() const { return rv_tuned() && level == 17; }
     bool rv_compact() const { return rv_tuned() && level != 17; }
     bool xt_tuned() const {
         return (cpu == "esp32" || cpu == "esp32s3") && level >= 12 && level != 15;
@@ -700,7 +702,10 @@ struct Writer {
             }
             if (cpu == "rv32imc" && level >= 12 && t == "i32" && i->ops[1]->is_const() && b->loop_depth > 0) {
                 u32 k = u32(i->ops[1]->imm);
-                if (k >= 7 && k <= 2047 && !(k & (k + 1)))
+                // RV32M can replace two shifts and an add with one MUL.
+                // Keep the materialized constant small enough for a single LI.
+                bool shifted_pair = rv_fast() && !(k & 1) && std::popcount(k) == 2;
+                if (k <= 2047 && (shifted_pair || (k >= 7 && !(k & (k + 1)))))
                     return line(d + "call i32 asm \"mul $0, $1, $2\", \"=r,r,r\"(i32 " + x + ", i32 " + y + ")");
             }
             return binary("mul");
@@ -919,17 +924,47 @@ struct Writer {
     // RV32IMC has a zero register and no multiple-store instruction.
     // Keep an end pointer and use constant offsets from a single cursor.
     void rv_clear(Block *b, Inst *base, unsigned trips) {
-        unsigned batch = !rv_compact() && trips % 4 == 0 ? 4 : 1;
         String p = temp(), end = temp();
         line(p + " = trunc i64 " + val(base) + " to i32");
         line(end + " = add i32 " + p + ", " + std::to_string(16 * trips));
-        String body = "1: ";
-        for (unsigned j = 0; j < 4 * batch; ++j)
-            body += "sw zero, " + std::to_string(4*j) + "($0); ";
+        // x0 cannot be the data operand of C.SW. Fit 24 compressed
+        // stores and the partial-entry setup in the old 64-byte budget.
+        // On the first trip skip directly to the stores for the remainder.
+        bool dense = !rv_compact() && trips >= 16;
+        unsigned batch = dense ? 6 : (!rv_compact() && trips % 4 == 0 ? 4 : 1);
+        unsigned skip = (batch - trips % batch) % batch;
+        String body = dense ? "li a5, 0; " : "";
+        if (skip) body += "addi $0, $0, -" + std::to_string(16 * skip) + "; j 2f; ";
+        body += "1: ";
+        for (unsigned j = 0; j < 4 * batch; ++j) {
+            if (skip && j == 4 * skip) body += "2: ";
+            body += String(dense ? "sw a5, " : "sw zero, ") + std::to_string(4 * j) + "($0); ";
+        }
         body += "addi $0, $0, " + std::to_string(16 * batch) + "; bne $0, $2, 1b";
-        line(temp() + " = call i32 asm sideeffect \"" + body + "\", \"=&r,0,r,~{memory}\"(i32 " + p +
+        String constraints = dense ? "=&{a4},0,r,~{a5},~{memory}" : "=&r,0,r,~{memory}";
+        line(temp() + " = call i32 asm sideeffect \"" + body + "\", \"" + constraints + "\"(i32 " + p +
              ", i32 " + end + ")");
         line("br label %" + block(b->succs[1]));
+    }
+
+    void rv_words(const WordLoops::Plan &p) {
+        auto ptr = [&](Inst *v) {
+            String narrow = temp();
+            line(narrow + " = trunc i64 " + val(v) + " to i32");
+            return narrow;
+        };
+        String x = ptr(p.src), y = ptr(p.dst), n = val(p.c.bound);
+        if (p.taps) {
+            String w = ptr(p.weights);
+            line(temp() + " = call {i32,i32,i32} asm sideeffect \"" + MCU::rv_window(p) +
+                 "\", \"=&r,=&r,=&r,0,1,2,r,~{a3},~{a4},~{a5},~{a6},~{a7},~{t0},~{t1},~{t2},~{t3},~{t4},~{s1},~{t6},~{memory}\""
+                 "(i32 " + x + ", i32 " + y + ", i32 " + n + ", i32 " + w + ")");
+        } else {
+            line(temp() + " = call {i32,i32} asm sideeffect \"" + MCU::rv_bytes() +
+                 "\", \"=&r,=&r,0,1,r,~{a3},~{a4},~{a5},~{t0},~{t1},~{t2},~{memory}\""
+                 "(i32 " + x + ", i32 " + n + ", i32 " + y + ")");
+        }
+        line("br label %" + block(p.c.exit));
     }
 
     void thumb_clear(Block *b, Inst *base, unsigned trips) {
@@ -1059,6 +1094,7 @@ struct Writer {
         if (level >= 5) byte_or(f, fused);
         if (level >= 11) MCU::lower_appends(f, fused, level >= 12, (x86_tuned() || rv_tuned() || lx()) ? &copy : nullptr);
         if (level >= 12) MCU::narrow_counted_loops(f);
+        if (rv_fast()) MCU::forward_selected_words(f);
         if (level >= 3) SelectTable::lower(f, pairs);
         if ((x86_tuned() || rv_tuned() || lx()) && !pairs.empty()) split_ranges(f);
         // Clear only the high bits that the table can actually set.
@@ -1214,6 +1250,18 @@ struct Writer {
                          "\"=&r,=&r,1,~{flags}\"(i32 " + val(src) + ")");
                     line(val(b->insts[0]->ops[1]) + " = extractvalue {i32,i32} " + pair + ", 0");
                     line("br label %" + block(b->succs[1]));
+                    continue;
+                }
+            }
+            if (rv_fast() && !found && !copied && !copy.exit && b != wide_crc) {
+                WordLoops::Plan plan;
+                if (plan.match(f, b, WordLoops::Kind::Window) && plan.taps % 4 == 0 && MCU::aligned_words(plan)) {
+                    rv_words(plan);
+                    continue;
+                }
+                WordLoops::Plan bytes;
+                if (bytes.match(f, b, WordLoops::Kind::OrderedBytes) && MCU::aligned_words(bytes)) {
+                    rv_words(bytes);
                     continue;
                 }
             }

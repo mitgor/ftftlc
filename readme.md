@@ -16,6 +16,10 @@ Each native workload runs for **at least 23 CPU seconds per compiler**. The firs
 
 Physical CPU times come from an Apple M4 Max. The other ten configurations use guest instruction counts, with timing fields left empty. All five workloads use the same inputs across compilers. The [methodology](benchmarks/README.md) explains the correctness checks and how to reproduce a run.
 
+## ESP32-C3 instruction counts
+
+The [RV32IMC study](study/c3_words/README.md) compares all five workloads at `-O3`. FTFTLC executed **195,868 instructions for FIR** and **106,790 for histogram**, down 35.13% and 10.32% from the previous build. All five workloads used fewer instructions than the FTLC exporter baseline, Clang and GCC. The study also reports linked sizes and modeled cycles. Physical C3 timing remains unmeasured.
+
 ## Gzip instruction counts
 
 This separate [phase-by-phase benchmark](benchmarks/results/instructions.csv) measures encoding and decoding in distinct batches on Apple Silicon. Its native counts can differ slightly from the sustained test, which alternates encoding and decoding. Each number covers **four encodes and four decodes** with the same unchanged [IR960 gzip codec](https://github.com/mitgor/ir960/blob/34ad6790870142b133899958ed8d2f70cf93d54b/ports/rtems/gzip/codec.c). All compilers use `-O3`. Lower is better. Compare compilers within a row. Different architectures perform different amounts of work per instruction.
@@ -29,7 +33,7 @@ This separate [phase-by-phase benchmark](benchmarks/results/instructions.csv) me
 | Intel Pentium P5 | 853,771 | 2,664,073 | 2,825,818 | 2,549,294 |
 | ESP32 · Xtensa LX6 | 854,458 | 2,657,303 | 2,579,303 | 2,253,962 |
 | ESP32-S3 · Xtensa LX7 | 854,458 | 2,657,303 | 2,579,303 | 2,231,382 |
-| ESP32-C3 · RV32IMC | 855,376 | 2,290,942 | 2,296,095 | 2,160,090 |
+| ESP32-C3 · RV32IMC | 855,220 | 2,290,942 | 2,296,095 | 2,160,090 |
 | Nordic nRF51 · Cortex-M0 | 1,218,143 | 3,000,864 | 2,726,155 | 2,783,830 |
 | Nordic nRF52 · Cortex-M4 | 878,740 | 2,049,103 | 1,552,542 | 1,871,117 |
 | nRF5340 application / nRF54L15 · M33 DSP | 878,740 | 2,044,873 | 1,552,542 | 1,870,406 |
@@ -71,7 +75,8 @@ build/ftftlc-ilp32 -S -O3 --emit-mcu-fast=esp32s3 build/hello.c > build/s3.ll
 | [Apple Silicon gzip](study/arm64/README.md) | ARM64 instruction selection, packed stores and native timing |
 | [80386, 80486 and Pentium](study/x86/README.md) | IA-32 assembly, string operations, pairing and cycle estimates |
 | [ESP32 LX6 and ESP32-S3 LX7](study/lx/README.md) | Xtensa hardware loops, shifts and CRC scheduling |
-| [ESP32-C3](study/rv32/README.md) | RISC-V compressed instructions, table sizes and linker relaxation |
+| [ESP32-C3 FIR and histogram](study/c3_words/README.md) | Five workloads, RV32IMC disassembly, estimated cycles and code size |
+| [ESP32-C3 gzip profiles](study/rv32/README.md) | RISC-V compressed instructions, table sizes and linker relaxation |
 | [Nordic Bluetooth](study/nordic/README.md) | Cortex-M0, M4 and M33 with and without DSP |
 | [Research history](study/README.md) | Earlier experiments and intermediate compiler configurations |
 

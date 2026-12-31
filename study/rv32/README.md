@@ -1,5 +1,7 @@
 # ESP32-C3 after the Apple Silicon study
 
+This page records the earlier gzip profile comparison. The [current ESP32-C3 study](../c3_words/README.md) covers the updated fast profile across all five workloads.
+
 **Choose compact for a C3 firmware build.** It runs the four round trips in 948,129 instructions with 3,638 bytes of code and constants. Compared with the previous fast FTLC profile that saves 45,576 instructions and 4,426 bytes. Against GCC and Clang it uses fewer instructions and fewer bytes with either link policy. Fast minimizes instruction count. Tiny saves another 600 bytes of full code at the cost of 36,822 instructions compared with compact.
 
 [Results CSV](results/summary.csv) · [Per-input counts and hot addresses](results/results.json) · [Disassemblies](results/asm/) · [Checks](results/check.txt) · [Tool versions](results/versions.json) · [Reproduction](#reproduction)

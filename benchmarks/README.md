@@ -85,6 +85,8 @@ All four compiler paths use `-O3`. Each backend receives the same source and cor
 
 ### IA-32 and embedded CPUs
 
+The [ESP32-C3 assembly study](../study/c3_words/README.md) contains all five workloads for RV32IMC, with previous-build comparisons, linked bytes and cycle estimates. Its histogram loop uses four byte loads per word and has the smallest instruction lead over Clang and GCC. The extra loads make the result sensitive to memory latency.
+
 **Stock FTLC cannot directly emit these targets.** The `base` rows in the raw files use the same FTLC-derived frontend and LLVM IR exporter as FTFTLC, with the added target passes off. The switches are `--emit-ia32-base` and `--emit-mcu-base=<cpu>`. This measures the effect of the optimizations with code generation available on both sides. The CSV identifies that baseline as `ftlc+exporter`. The [target guide](../docs/ftftlc.md) lists FTFTLC profile switches. The two compiler paths share the LLVM machine selector, target feature set and linker. ESP32-C3 uses linker relaxation for both paths.
 
 [The cross-target runner](cross.py) counts linked codec instructions from entry through return. Hardware instruction counters were not read on these ten targets. The [IA-32 replay](../study/ia32/replay.cpp) counts a repeated string instruction once, retaining its iteration count separately for cycle modeling. The [MCU tracer](../study/mcu/trace.py) counts guest PC transitions. Xtensa tracing uses one instruction per translation block with chaining disabled. The common startup and verification harness lies outside the counted region. The previous architecture studies include sensitivity estimates for cycles, linked sizes and disassemblies.

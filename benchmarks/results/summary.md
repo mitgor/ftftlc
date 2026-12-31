@@ -42,7 +42,7 @@ Apple Silicon uses median retired instructions. Other targets use dynamic guest 
 | Intel Pentium P5 | 853,771 | 2,664,073 | 2,825,818 | 2,549,294 |
 | ESP32 · Xtensa LX6 | 854,458 | 2,657,303 | 2,579,303 | 2,253,962 |
 | ESP32-S3 · Xtensa LX7 | 854,458 | 2,657,303 | 2,579,303 | 2,231,382 |
-| ESP32-C3 · RV32IMC | 855,376 | 2,290,942 | 2,296,095 | 2,160,090 |
+| ESP32-C3 · RV32IMC | 855,220 | 2,290,942 | 2,296,095 | 2,160,090 |
 | Nordic nRF51 · Cortex-M0 | 1,218,143 | 3,000,864 | 2,726,155 | 2,783,830 |
 | Nordic nRF52 · Cortex-M4 | 878,740 | 2,049,103 | 1,552,542 | 1,871,117 |
 | nRF5340 application / nRF54L15 · M33 DSP | 878,740 | 2,044,873 | 1,552,542 | 1,870,406 |
@@ -60,7 +60,7 @@ Apple Silicon uses median retired instructions. Other targets use dynamic guest 
 | Intel Pentium P5 | 90,521 | 190,447 | 190,035 | 181,029 |
 | ESP32 · Xtensa LX6 | 90,513 | 156,858 | 158,910 | 151,943 |
 | ESP32-S3 · Xtensa LX7 | 90,513 | 156,858 | 158,910 | 151,943 |
-| ESP32-C3 · RV32IMC | 112,625 | 167,910 | 165,864 | 174,055 |
+| ESP32-C3 · RV32IMC | 94,608 | 167,910 | 165,864 | 174,055 |
 | Nordic nRF51 · Cortex-M0 | 112,629 | 178,971 | 93,815 | 214,202 |
 | Nordic nRF52 · Cortex-M4 | 101,567 | 156,852 | 81,926 | 154,807 |
 | nRF5340 application / nRF54L15 · M33 DSP | 101,567 | 156,852 | 81,926 | 154,807 |
@@ -78,7 +78,7 @@ Apple Silicon uses median retired instructions. Other targets use dynamic guest 
 | Intel Pentium P5 | 69,653 | 58,019 | 58,152 | 70,299 |
 | ESP32 · Xtensa LX6 | 127,309 | 124,058 | 115,722 | 90,639 |
 | ESP32-S3 · Xtensa LX7 | 127,309 | 124,058 | 115,722 | 90,639 |
-| ESP32-C3 · RV32IMC | 119,078 | 119,628 | 111,367 | 111,367 |
+| ESP32-C3 · RV32IMC | 106,790 | 119,628 | 111,367 | 111,367 |
 | Nordic nRF51 · Cortex-M0 | 122,997 | 123,931 | 94,535 | 106,918 |
 | Nordic nRF52 · Cortex-M4 | 86,127 | 86,862 | 72,926 | 78,346 |
 | nRF5340 application / nRF54L15 · M33 DSP | 86,127 | 86,862 | 72,926 | 78,346 |
@@ -96,7 +96,7 @@ Apple Silicon uses median retired instructions. Other targets use dynamic guest 
 | Intel Pentium P5 | 293,807 | 293,815 | 248,907 | 220,348 |
 | ESP32 · Xtensa LX6 | 440,680 | 440,680 | 318,247 | 285,614 |
 | ESP32-S3 · Xtensa LX7 | 440,680 | 440,680 | 318,247 | 285,614 |
-| ESP32-C3 · RV32IMC | 301,950 | 301,950 | 285,629 | 281,539 |
+| ESP32-C3 · RV32IMC | 195,868 | 301,950 | 285,629 | 281,539 |
 | Nordic nRF51 · Cortex-M0 | 493,736 | 493,736 | 287,667 | 281,528 |
 | Nordic nRF52 · Cortex-M4 | 281,557 | 281,557 | 214,216 | 216,247 |
 | nRF5340 application / nRF54L15 · M33 DSP | 281,557 | 281,557 | 214,216 | 212,167 |
@@ -114,7 +114,7 @@ Apple Silicon uses median retired instructions. Other targets use dynamic guest 
 | Intel Pentium P5 | 170,166 | 177,839 | 212,933 | 229,508 |
 | ESP32 · Xtensa LX6 | 184,465 | 184,465 | 171,819 | 169,641 |
 | ESP32-S3 · Xtensa LX7 | 184,465 | 184,465 | 171,819 | 169,641 |
-| ESP32-C3 · RV32IMC | 219,587 | 219,587 | 193,096 | 193,135 |
+| ESP32-C3 · RV32IMC | 172,299 | 219,587 | 193,096 | 193,135 |
 | Nordic nRF51 · Cortex-M0 | 226,764 | 226,764 | 204,522 | 238,797 |
 | Nordic nRF52 · Cortex-M4 | 185,290 | 185,290 | 183,942 | 199,333 |
 | nRF5340 application / nRF54L15 · M33 DSP | 185,290 | 185,290 | 183,942 | 199,333 |
