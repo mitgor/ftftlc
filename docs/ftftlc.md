@@ -30,6 +30,8 @@ To test a build without a sample program, compile [the edge cases](../study/wind
 
 ## Native compiler
 
+Build from source for the [Windows byte-loop optimizations](../study/windows/bytes.md) added after 0.2. At `-O3`, eligible loops use AVX2 for paired derivatives, signed byte dot products and absolute differences. The compiler can also group translated polynomial updates in fours and expand constant bitmap tests to byte lookups.
+
 Windows x64 at `-O3` can group guarded byte-to-integer updates for fixed radices and specialize small masked probe loops over pairs of 32-bit words. [Windows assembly and checks](../study/windows/README.md) cover the exit conditions, collision paths and code-size tradeoffs. The [native suite](../benchmarks/README.md#standard-native-suite) includes the ten original tasks and five additional C and C++ kernels.
 
 The Apple Silicon build combines the ARM64 table, packed-field, helper-sharing and unrolling passes. Use `build/ftftlc --version` and `build/ftftlc help all` to inspect it. The compiler defines `__FTFTLC__` and keeps `__FTLC__` and the existing `FTLC_*` environment variables for compatibility. Its default cache lives in `$XDG_CACHE_HOME/ftftlc` or `~/.cache/ftftlc`. Update from this repository and rebuild. The upstream self-updater and tool installer are disabled to avoid replacing the fork.

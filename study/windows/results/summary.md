@@ -16,21 +16,21 @@ Each result is a median per task at `-O3`. Bold marks the lowest unrounded media
 
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **4.592** | 15.656 | 11.075 | 4.820 |
-| FIR | **1.296** | 8.982 | 6.332 | 11.036 |
-| Fluid | **13.431** | 18.608 | 20.718 | 19.214 |
-| JSON scan | **3.006** | 9.713 | 7.250 | 7.044 |
-| Lookup | **1.999** | 2.592 | 2.360 | 2.524 |
-| Decimal | **1.901** | 6.250 | 4.970 | 5.694 |
-| Histogram | **2.213** | 3.060 | 2.579 | 2.572 |
-| Gzip | **70.463** | 130.685 | 119.521 | 106.482 |
-| Composite | **0.682** | 3.862 | 1.466 | 3.688 |
-| Varints | **2.106** | 4.084 | 3.302 | 5.119 |
-| Q8 dot | **0.2354** | 0.2357 | 0.4794 | 0.3377 |
-| Sobel | 2.8760 | **2.8715** | 2.8826 | 3.0266 |
-| Block SAD | 0.0480 | **0.0480** | 0.4379 | 0.0954 |
-| NGINX hash | 2.9346 | 2.9254 | **2.5784** | 2.6789 |
-| NGINX escape | **2.6677** | 2.6759 | 2.7710 | 3.1697 |
+| Heapsort | **4.592** | 15.633 | 11.066 | 4.815 |
+| FIR | **1.295** | 8.980 | 6.318 | 11.024 |
+| Fluid | **13.377** | 18.603 | 20.674 | 19.172 |
+| JSON scan | **3.011** | 9.678 | 7.265 | 7.074 |
+| Lookup | **2.006** | 2.590 | 2.347 | 2.528 |
+| Decimal | **1.903** | 6.240 | 4.977 | 5.707 |
+| Histogram | **2.216** | 3.063 | 2.571 | 2.575 |
+| Gzip | **70.513** | 130.587 | 119.360 | 106.205 |
+| Composite | **0.682** | 3.871 | 1.468 | 3.691 |
+| Varints | **2.109** | 4.080 | 3.306 | 5.152 |
+| Q8 dot | **0.1479** | 0.2352 | 0.4791 | 0.3355 |
+| Sobel | **0.4220** | 2.9073 | 2.9137 | 3.0641 |
+| Block SAD | **0.0474** | 0.0477 | 0.4439 | 0.0948 |
+| NGINX hash | **1.0912** | 2.9836 | 2.6231 | 2.7200 |
+| NGINX escape | **2.2397** | 2.6691 | 2.7753 | 3.1645 |
 
 ### macOS · Apple M4 Max
 
@@ -63,21 +63,21 @@ Windows uses separate DynamoRIO estimates. Apple uses process counters. Compare 
 
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **167,247** | 192,714 | 199,113 | 197,439 |
-| FIR | **20,999** | 285,618 | 174,541 | 383,549 |
-| Fluid | **354,994** | 420,268 | 513,665 | 439,027 |
-| JSON scan | **60,058** | 301,199 | 309,227 | 266,234 |
-| Lookup | **63,108** | 81,982 | 72,270 | 81,127 |
-| Decimal | **67,627** | 172,017 | 187,993 | 169,978 |
-| Histogram | **36,924** | 69,684 | 57,460 | 57,463 |
-| Gzip | **1,411,893** | 2,372,637 | 2,154,773 | 2,148,494 |
-| Composite | **16,447** | 100,372 | 34,889 | 94,245 |
-| Varints | **73,136** | 135,796 | 154,525 | 151,456 |
-| Q8 dot | 6,931 | **6,924** | 8,983 | 10,779 |
-| Sobel | 112,444 | 112,440 | **102,345** | 104,257 |
-| Block SAD | **1,485** | 1,487 | 11,731 | 2,390 |
-| NGINX hash | 87,988 | 87,986 | **83,264** | 91,059 |
-| NGINX escape | **119,536** | 119,538 | 119,538 | 139,882 |
+| Heapsort | **167,247** | 192,707 | 199,113 | 197,439 |
+| FIR | **20,996** | 285,607 | 174,541 | 383,549 |
+| Fluid | **354,995** | 420,269 | 513,665 | 439,027 |
+| JSON scan | **60,056** | 301,192 | 309,227 | 266,234 |
+| Lookup | **63,117** | 81,984 | 72,270 | 81,127 |
+| Decimal | **67,621** | 172,018 | 187,993 | 169,978 |
+| Histogram | **36,923** | 69,679 | 57,460 | 57,463 |
+| Gzip | **1,411,894** | 2,372,638 | 2,154,773 | 2,148,494 |
+| Composite | **16,448** | 100,376 | 34,889 | 94,245 |
+| Varints | **73,137** | 135,800 | 154,525 | 151,456 |
+| Q8 dot | **2,458** | 6,931 | 8,971 | 10,779 |
+| Sobel | **16,035** | 112,444 | 102,345 | 104,257 |
+| Block SAD | **845** | 1,490 | 11,731 | 2,390 |
+| NGINX hash | **44,407** | 87,978 | 83,264 | 91,059 |
+| NGINX escape | **103,152** | 119,538 | 119,538 | 139,882 |
 
 ### macOS · Apple M4 Max
 
@@ -108,21 +108,21 @@ Windows reports QueryProcessCycleTime units. They can track a fixed-rate clock. 
 
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **19,725** | 67,242 | 47,624 | 20,662 |
-| FIR | **5,552** | 38,466 | 27,144 | 47,336 |
-| Fluid | **57,681** | 79,799 | 88,989 | 82,451 |
-| JSON scan | **12,895** | 41,687 | 31,124 | 30,276 |
-| Lookup | **8,589** | 11,115 | 10,119 | 10,849 |
-| Decimal | **8,148** | 26,791 | 21,349 | 24,417 |
-| Histogram | **9,503** | 13,149 | 11,054 | 11,052 |
-| Gzip | **302,550** | 559,925 | 512,706 | 456,369 |
-| Composite | **2,927** | 16,594 | 6,304 | 15,846 |
-| Varints | **9,041** | 17,511 | 14,177 | 21,983 |
-| Q8 dot | **1,010** | 1,011 | 2,058 | 1,448 |
-| Sobel | 12,316 | **12,315** | 12,369 | 12,977 |
-| Block SAD | 206 | **206** | 1,878 | 409 |
-| NGINX hash | 12,586 | 12,594 | **11,087** | 11,494 |
-| NGINX escape | **11,467** | 11,478 | 11,893 | 13,566 |
+| Heapsort | **19,703** | 67,199 | 47,503 | 20,660 |
+| FIR | **5,555** | 38,467 | 27,159 | 47,376 |
+| Fluid | **57,449** | 79,615 | 88,737 | 82,239 |
+| JSON scan | **12,919** | 41,619 | 31,174 | 30,304 |
+| Lookup | **8,586** | 11,113 | 10,107 | 10,840 |
+| Decimal | **8,152** | 26,808 | 21,342 | 24,465 |
+| Histogram | **9,496** | 13,141 | 11,052 | 11,049 |
+| Gzip | **302,579** | 559,559 | 512,590 | 456,001 |
+| Composite | **2,927** | 16,593 | 6,300 | 15,823 |
+| Varints | **9,044** | 17,552 | 14,180 | 22,110 |
+| Q8 dot | **634** | 1,008 | 2,056 | 1,445 |
+| Sobel | **1,805** | 12,449 | 12,504 | 13,129 |
+| Block SAD | **204** | 205 | 1,906 | 407 |
+| NGINX hash | **4,678** | 12,801 | 11,273 | 11,684 |
+| NGINX escape | **9,630** | 11,459 | 11,888 | 13,560 |
 
 ### macOS · Apple M4 Max
 
@@ -144,14 +144,52 @@ Windows reports QueryProcessCycleTime units. They can track a fixed-rate clock. 
 | NGINX hash | **13,718** | 19,040 | 23,203 | 23,303 |
 | NGINX escape | **25,149** | 32,033 | 25,379 | 29,884 |
 
+## Windows AVX2 comparison
+
+![Default and AVX2 timings on Windows](avx2.svg)
+
+In a [second run](avx2.json), Clang and GCC used `-O3 -mavx2 -mbmi2`. FTFTLC and FTLC used the same executables as above. All four were timed again with the [same schedule](../avx2.py). See the [x64 assembly study](../bytes.md) for the differences between the loops.
+
+### Median CPU time in µs
+
+| Workload | FTFTLC | FTLC | Clang | GCC |
+|---|---:|---:|---:|---:|
+| Q8 dot | **0.1489** | 0.2369 | 0.1944 | 0.2436 |
+| Sobel | **0.4206** | 2.9066 | 2.8690 | 3.0515 |
+| Block SAD | 0.0478 | **0.0478** | 0.1908 | 0.0480 |
+| NGINX hash | **1.0860** | 2.9875 | 2.6254 | 2.7243 |
+| NGINX escape | **2.2423** | 2.6713 | 2.7786 | 3.0105 |
+
+### Median absolute deviation as a percentage of CPU time
+
+| Workload | FTFTLC | FTLC | Clang | GCC |
+|---|---:|---:|---:|---:|
+| Q8 dot | **0.18** | 0.22 | 0.26 | 0.32 |
+| Sobel | 0.27 | **0.16** | 0.37 | 0.38 |
+| Block SAD | 0.56 | 0.38 | **0.32** | 0.35 |
+| NGINX hash | 0.22 | 0.42 | **0.20** | 0.26 |
+| NGINX escape | 0.42 | 0.36 | 0.27 | **0.20** |
+
+### Estimated dynamic instructions
+
+| Workload | FTFTLC | FTLC | Clang | GCC |
+|---|---:|---:|---:|---:|
+| Q8 dot | **2,458** | 6,929 | 4,372 | 5,653 |
+| Sobel | **16,035** | 112,443 | 102,153 | 104,257 |
+| Block SAD | **842** | 1,484 | 4,381 | 1,111 |
+| NGINX hash | **44,411** | 87,980 | 83,264 | 91,571 |
+| NGINX escape | **103,157** | 119,534 | 119,538 | 131,690 |
+
 ## Windows compiler change
 
-In a [separate two-process run](control.json), the previous and current workers ran together on the same inputs. Each had three CPU seconds to warm up and ten intervals of at least two CPU seconds. These percentages compare only the paired run.
+In a [separate two-process run](control.json), the pre-0.2 and 0.2 FTFTLC workers ran together on the same inputs. Each had three CPU seconds to warm up and ten intervals of at least two CPU seconds. These percentages compare only the paired run.
 
 * Lookup went from 2.025 to 1.971 µs (-2.67% CPU time).
 * Decimal went from 2.925 to 1.863 µs (-36.31% CPU time).
 
 ## Additional Windows inputs
+
+These [0.2 sensitivity tests](https://github.com/mitgor/ftftlc/tree/v0.2.0/study/windows/results) are separate from the new 15-task run. The FTFTLC ten-task executable is byte-identical across the two studies. The Clang executable changed.
 
 [Order and size checks](windows-extra.json) and [distribution and threshold checks](probes.json) use the same executables. Values are median CPU µs. The 1,024-element check uses a different array from the main heapsort row. Lookup suffixes count occupied slots out of 1,024.
 

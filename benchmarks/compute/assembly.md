@@ -24,7 +24,7 @@ The [FTFTLC](results/asm/ftftlc.asm), [previous FTFTLC](results/asm/previous.asm
 
 [GCC](results/asm/gcc.asm#L26) emits a 24-instruction scalar pixel loop with eight byte loads and two word stores. [Previous FTFTLC](results/asm/previous.asm#L23) also worked one pixel at a time. [Clang](results/asm/clang.asm#L23) emits overlap checks, a four-pixel NEON path and scalar code. Its vector path widens to 32-bit lanes early and issues eight individual stores for four pairs of derivatives. The counters alone cannot tell which path Clang took.
 
-The [new pass](../../src/arch/a64/byte_windows.h) recognizes two interleaved results computed from linear combinations of unsigned bytes. It bounds the sum of absolute coefficients at 128, so each intermediate magnitude is at most 32,640. The [generated loop](results/asm/ftftlc.asm#L160) loads exactly eight bytes at each offset, computes in halfwords, interleaves the two derivatives and sign-extends at the stores.
+The [new pass](../../src/arch/byte_window.h) recognizes two interleaved results computed from linear combinations of unsigned bytes. It bounds the sum of absolute coefficients at 128, so each intermediate magnitude is at most 32,640. The [generated loop](results/asm/ftftlc.asm#L160) loads exactly eight bytes at each offset, computes in halfwords, interleaves the two derivatives and sign-extends at the stores.
 
 ```asm
 zip1.8h   v17, v18, v16
@@ -44,7 +44,7 @@ Per row the guard checks the output index for wrap and compares the output span 
 
 [Clang](results/asm/clang.asm#L374) uses a post-indexed byte load, `SUB / ORR / CMP / CSEL` for ASCII case folding and `LSL / SUB / ADD` for the base-31 recurrence. [GCC](results/asm/gcc.asm#L149) uses a similar sequence, then moves the hash through SIMD registers to pack the halves. [Previous FTFTLC](results/asm/previous.asm#L147) already used `MADD`, but still spent four instructions on case folding and split the result into two stores.
 
-The [byte table pass](../../src/arch/a64/byte_tables.h) evaluates a constant range translation for every possible unsigned byte. It only creates a 256-byte lookup if every mapped value fits. The multiply and add retain the original arithmetic and order. The [new inner loop](results/asm/ftftlc.asm#L337) takes six instructions per byte.
+The [byte table pass](../../src/arch/byte_tables.h) evaluates a constant range translation for every possible unsigned byte. It only creates a 256-byte lookup if every mapped value fits. The multiply and add retain the original arithmetic and order. The [new inner loop](results/asm/ftftlc.asm#L337) takes six instructions per byte.
 
 ```asm
 ldrb w8, [x0, w13, uxtw]
