@@ -8,7 +8,7 @@
 
 ![CPU microseconds per workload for FTFTLC, FTLC, Clang and GCC on Apple Silicon](benchmarks/results/cpu.svg)
 
-On the M4 Max, FTFTLC finished the gzip round trip in **49.91 µs** against Clang's **123.22 µs**. The result reversed for the FIR filter, where Clang took **1.63 µs** and FTFTLC took **8.58 µs**. The [ARM64 analysis](benchmarks/README.md#what-the-m4-max-run-shows) shows how Clang processes several filter outputs together.
+On the M4 Max, FTFTLC used **1.360 µs** per FIR block and **2.509 µs** per byte histogram. Clang used **1.635 µs** and **2.771 µs** for the same tasks. The [ARM64 study](study/word_loops/README.md) shows how the compiler reuses input windows, handles overlapping buffers and trades code and stack space for throughput.
 
 [Download the interactive dashboard](https://github.com/mitgor/ftftlc/raw/refs/heads/main/benchmarks/results/dashboard.html) and open it locally to switch between CPU time, elapsed time and instructions. It works offline. [Browse all 220 results](benchmarks/results/suite.csv) or [read the measurements by target](benchmarks/results/summary.md).
 
@@ -23,7 +23,7 @@ This separate [phase-by-phase benchmark](benchmarks/results/instructions.csv) me
 <!-- benchmark:start -->
 | Platform | FTFTLC | FTLC¹ | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Apple M4 Max · ARM64 | 686,179 | 1,541,491 | 1,767,192 | 1,660,291 |
+| Apple M4 Max · ARM64 | 686,184 | 1,541,437 | 1,767,151 | 1,660,262 |
 | Intel 80386 | 853,771 | 2,664,073 | 2,825,818 | 2,558,275 |
 | Intel 80486 | 853,771 | 2,664,073 | 2,825,818 | 2,592,474 |
 | Intel Pentium P5 | 853,771 | 2,664,073 | 2,825,818 | 2,549,294 |
@@ -67,7 +67,8 @@ build/ftftlc-ilp32 -S -O3 --emit-mcu-fast=esp32s3 build/hello.c > build/s3.ll
 | Guide | What it covers |
 |---|---|
 | [Benchmark protocol](benchmarks/README.md) | Reproduce five workloads across eleven targets, inspect raw samples and verify the charts |
-| [Apple Silicon](study/arm64/README.md) | ARM64 instruction selection, packed stores and native timing |
+| [Apple Silicon FIR and histogram](study/word_loops/README.md) | NEON vectorization, independent counters, code size and native timings |
+| [Apple Silicon gzip](study/arm64/README.md) | ARM64 instruction selection, packed stores and native timing |
 | [80386, 80486 and Pentium](study/x86/README.md) | IA-32 assembly, string operations, pairing and cycle estimates |
 | [ESP32 LX6 and ESP32-S3 LX7](study/lx/README.md) | Xtensa hardware loops, shifts and CRC scheduling |
 | [ESP32-C3](study/rv32/README.md) | RISC-V compressed instructions, table sizes and linker relaxation |

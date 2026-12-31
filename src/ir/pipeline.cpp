@@ -8,6 +8,9 @@
 #include <cstring>
 
 #include "arch/wasm/structure.h"
+#ifdef FTL_A64_UNROLL
+#include "arch/a64/word_loops.h"
+#endif
 #include "ir/alias.h"
 #include "ir/cfg.h"
 #include "ir/facts.h"
@@ -427,6 +430,9 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         if (target_has_vec128_int) canonicalize_constants(f);
         if (target_has_vec128_int && Facts::on) [[unlikely]] Facts::loops_seen(f);
         const bool small = m.optimize_size || (f.attrs & FnAttr::Cold);
+#ifdef FTL_A64_UNROLL
+        if (loops && !small && level >= 3) Backend::WordLoops::lower(f, Backend::WordLoops::Kind::Histogram);
+#endif
         u64 isa = isa_of(m.isa, f);
         if (target_vector_bits
             && GATED(loops, vectorize_loops(f, isa & Avx2, m.zmm, fma_of(m.isa, f), small, &m))) {

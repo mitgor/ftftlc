@@ -12,6 +12,8 @@ build/ftftlc -O3 build/version.c -o build/version
 build/version
 ```
 
+At `-O3` on Apple Silicon the compiler can vectorize a contiguous integer sum of products across neighboring outputs. It can also split a byte histogram across four counter arrays when it proves the full 256-bin initialization and checks the input range for overlap. The latter transformation adds 3 KiB of stack per invocation in the reference program, including calls that take the scalar path. For stack-constrained code, check the generated frame size. The [ARM64 study](../study/word_loops/README.md) includes the loop disassemblies, limits and results.
+
 The native reference build was tested on macOS ARM64. Linux x86-64 and AArch64 bootstrap cases are included and untested in this release. The upstream source also retains its Windows and WASI backends. Those hosts have no rows in this gzip study. The [inherited build notes](build.md) describe their target conventions. Inherited examples use the original compiler name and original release assets.
 
 ## Experimental ILP32 exporter

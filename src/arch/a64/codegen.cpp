@@ -11,6 +11,9 @@
 #ifdef FTL_A64_PACKED
 #include "arch/a64/packed.h"
 #endif
+#ifdef FTL_A64_UNROLL
+#include "arch/a64/word_loops.h"
+#endif
 #include "backend/funcalloc.h"
 #include "ir/cfg.h"
 #include "ir/passes.h"
@@ -4580,6 +4583,9 @@ void generate(Function* f, const Module& m, FuncCode& out, bool optimized, bool 
 #endif
 #ifdef FTL_A64_PACKED
             Packed64::lower(*f, out.select_table);
+#endif
+#ifdef FTL_A64_UNROLL
+            if (!m.optimize_size && !(f->attrs & FnAttr::Cold)) WordLoops::lower(*f, WordLoops::Kind::Window);
 #endif
         }
     }

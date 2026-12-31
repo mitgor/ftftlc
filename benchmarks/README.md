@@ -20,9 +20,9 @@ FTFTLC, upstream FTLC or its export baseline, Clang and GCC compile the same C a
 
 ## What the M4 Max run shows
 
-- **Timing can reverse an instruction-count ranking.** GCC's histogram retired about 90,243 instructions in 2.83 µs. FTFTLC retired about 82,130 in 3.00 µs. Instruction mix and the way operations overlap matter on a real processor.
-- **The largest gap outside gzip was the filter.** Clang retired about 37,796 instructions in 1.63 µs for 4,080 outputs. FTFTLC retired 248,913 in 8.58 µs. The [Clang loop](results/asm/clang-fir.asm) uses four-lane ARM64 `mla.4s` operations and reuses coefficients across outputs. [FTFTLC](results/asm/ftftlc-fir.asm) unrolls the taps but accumulates one output at a time through a chain of scalar `madd` instructions. This makes vectorization across independent output samples a promising optimization to test. The FTFTLC symbol build used to locate the loop had byte-identical executable text to the timed worker.
-- **Treat near ties cautiously.** FTFTLC and FTLC both retired about 92,584 instructions while parsing. Their median CPU times differed by less than 0.3%. Repeating the full suite in another order would give better evidence than ranking them on this one small difference.
+- **FIR filtering** took 1.360 µs with FTFTLC and 1.635 µs with Clang. The [FTFTLC loop](results/asm/ftftlc-fir.asm) multiplies four adjacent samples at once and shares each loaded vector across as many as four groups of outputs. Its median instruction count fell from 248,913 to 26,832 per block.
+- **Byte counting** took 2.509 µs with FTFTLC, 2.771 µs with Clang, 2.852 µs with GCC and 2.984 µs with FTLC. The [new histogram](results/asm/ftftlc-histogram.asm) uses three extra arrays of counters and requires 3 KiB of stack. The [ARM64 study](../study/word_loops/README.md) compares both routines to their earlier versions and reports the code-size costs.
+- **Decimal parsing** took 4.313 µs with FTFTLC and 4.292 µs with FTLC. Both retired about 92,584 instructions. Their times were within 1% in this run. Repeat the full suite before drawing conclusions from gaps this small.
 
 ## What transfers to other processors
 

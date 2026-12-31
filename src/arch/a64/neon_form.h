@@ -36,6 +36,13 @@ struct NeonForm {
             if (opc == 13) return {F::MulHigh, u8(size), 0, u != 0};
             if (opc == 10) return {F::DupLane, u8(size)};
             if (opc == 11 || opc == 12) return {F::Reverse, u8(size), u8(opc == 11 ? 3 : 2)};
+            if (size == 2 && (opc == 14 || opc == 15)) {
+                // MUL/MLA Vd.4S, Vn.4S, Vm.S[index]. Lane bits L:H are split.
+                u32 index = u32(enc >> vop_imm_shift) & 3;
+                u32 bits = (index & 1) << 21 | (index >> 1) << 11;
+                if (opc == 14) return {F::Bin, 2, 0, false, 0x4f808000u | bits};
+                return {F::Accumulate, 2, 0, false, 0x6f800000u | bits};
+            }
             if (opc > 16 && opc < 24) return {F::Bin, u8(size), 0, false, neon_permute(size, opc - 16)};
             if (opc == 6) return {F::PairSums, u8(size), 0, u != 0};
             if (opc == 3) return {F::CountBits, u8(size)};
