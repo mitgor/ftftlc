@@ -617,7 +617,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             if constexpr (target_os_macos) {
 #ifdef FTL_A64_UNROLL
                 Backend::IeeeCrc::prepare(m, f);
-                Backend::ByteWindows::lower(f);
+                Backend::ByteWindows::lower(m, f);
                 Backend::ByteTables::lower(m, f);
                 Backend::Radix::lower(f);
                 if (fold_branch_conditions(f, false, true)) {

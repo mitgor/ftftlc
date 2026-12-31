@@ -143,15 +143,17 @@ struct Window {
     }
 };
 
-// Combine four short contiguous dot reductions into one word-vector store.
+// Combine four independent dot products or SADs into one word-vector store.
 // Pairwise adds form [sum0, sum1, sum2, sum3] entirely in SIMD registers.
 struct Dots {
     CountedLoop c{};
     Inst *src, *dst;
     i64 enc, gap;
     int stride;
+    bool sad;
+    i64 capacity = 0;
 
-    bool match(Function& f, Block* b) {
+    bool match(const Module& m, Function& f, Block* b) {
         if (!a64_dotprod || !counted_loop(b, c) || c.pre->terminator()->op != Op::Br || c.cmp->op != Op::Ult ||
             c.step != 1 || !c.start->is_const(0) || c.iv->ty != Ty::I32 || b->count_leading(Op::Phi) != 1 ||
             c.exit->count_leading(Op::Phi)) return false;
@@ -162,23 +164,34 @@ struct Dots {
                 if (store || i->mem != Ty::I32 || index_of(i->ops[0]) != c.iv) return false;
                 store = i;
             } else if (i->op == Op::Load) {
-                if (store || i->mem != Ty::V128 || ++loads > 8) return false;
+                if (store || i->mem != Ty::V128 || ++loads > 32) return false;
             } else if (i != c.iv && i != b->terminator() && !is_pure(i->op)) return false;
         }
-        if (!store || (loads != 2 && loads != 4 && loads != 8)) return false;
+        if (!store || loads < 2 || !std::has_single_bit(u32(loads))) return false;
         dst = store->ops[0]->ops[0];
         Inst* v = store->ops[1];
         if (dst->block == b || v->op != Op::VToInt || v->imm != i64(VToIntKind::Low32)) return false;
         Inst* sum = v->ops[0];
         if (sum->op != Op::VOp || sum->imm != neon_sum_words) return false;
         Inst* dot = sum->ops[0];
+        if (dot->op != Op::VOp || dot->ops.size() != 3) return false;
         enc = dot->imm;
         if (enc != neon_byte_dot(false) && enc != neon_byte_dot(true)) return false;
+        constexpr i64 abd = neon_vop(true, 0, neon_abs_diff);
+        sad = dot->ops[1]->op == Op::VOp && dot->ops[1]->imm == abd;
+        if (sad ? enc != neon_byte_dot(true) : loads > 8) return false;
         stride = loads * 8;
         Inst* base = nullptr;
         for (int off = stride - 16; off >= 0; off -= 16) {
             if (dot->op != Op::VOp || dot->imm != enc || dot->ops.size() != 3) return false;
             Inst *a = dot->ops[1], *d = dot->ops[2];
+            if (sad) {
+                // UDOT(UABD(x, y), ones) sums unsigned absolute differences.
+                if (a->op != Op::VOp || a->imm != abd || d->op != Op::Splat || d->imm != 0 ||
+                    !d->ops[0]->is_const(0x0101010101010101LL)) return false;
+                d = a->ops[1];
+                a = a->ops[0];
+            }
             if (a->op != Op::Load || d->op != Op::Load || a->block != b || d->block != b) return false;
             auto [x, xo] = base_offset(a->ops[0]);
             auto [y, yo] = base_offset(d->ops[0]);
@@ -193,6 +206,14 @@ struct Dots {
         if (!rhs(scale, Op::Shl, std::countr_zero(u32(stride))) || scale->ops[0] != c.iv) return false;
         src = base->ops[0];
         if (src->block == b || scale->ty != Ty::I32 || c.bound->ty != Ty::I32) return false;
+        // Inlined callers often pass distinct arrays. One block-count check
+        // then proves both planes and the output stay inside their objects.
+        if (src->op == Op::GlobalAddr && dst->op == Op::GlobalAddr && src->imm != dst->imm &&
+            usize(src->imm) < m.globals.size() && usize(dst->imm) < m.globals.size()) {
+            const Global &in = m.globals[src->imm], &out = m.globals[dst->imm];
+            if (!in.tls && !out.tls && gap >= 0 && gap < in.size)
+                capacity = min((i64(in.size) - gap) / stride, i64(out.size) / 4);
+        }
         for (Inst* i : insts_of(f))
             if (i->block != b)
                 for (Inst* o : i->ops)
@@ -205,14 +226,23 @@ struct Dots {
         c.pre->take_last();
         IRBuilder init(f, c.pre), loop(f, wide), rest(f, tail);
         const int group = stride <= 32 ? 8 : 4;
-        Inst* n = init.make(Op::ZExt, Ty::I64, {c.bound});
-        Inst* size = init.make(Op::Mul, Ty::I64, {n, init.constant(Ty::I64, stride)});
         Inst* end = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -group)});
         Inst* safe = init.cmp(Op::Uge, c.bound, init.constant(Ty::I32, group));
         auto require = [&](Inst* test) { safe = init.make(Op::And, Ty::I32, {safe, test}); };
-        require(init.cmp(Op::Ule, size, init.constant(Ty::I64, i64{1} << 32)));
         Inst* second = init.offset(src, gap);
-        for (Inst* p : {src, second}) require(separate(init, p, size, dst, bytes(init, c.bound)));
+        if (capacity) {
+            require(init.cmp(Op::Ule, c.bound, init.constant(Ty::I32, capacity)));
+        } else {
+            Inst* n = init.make(Op::ZExt, Ty::I64, {c.bound});
+            Inst* size = init.make(Op::Mul, Ty::I64, {n, init.constant(Ty::I64, stride)});
+            require(init.cmp(Op::Ule, size, init.constant(Ty::I64, i64{1} << 32)));
+            for (Inst* p : {src, second}) require(separate(init, p, size, dst, bytes(init, c.bound)));
+        }
+        Inst* ones = nullptr;
+        if (sad) {
+            ones = init.make(Op::Splat, Ty::V128, {init.constant(Ty::I64, 0x0101010101010101LL)});
+            ones->mem = Ty::I64;
+        }
         Inst* limit = plus(init, dst, bytes(init, end));
         init.end(safe, wide, c.body);
         wide->preds = {c.pre, wide};
@@ -225,17 +255,40 @@ struct Dots {
             return x;
         };
         auto pairs = [&](Inst* x, Inst* y) { return vec(loop, neon_vop(false, 2, 23), {x, y}, Ty::I32); }; // ADDP.4S
+        // Keep adjacent loads together on both planes for LDP. Alternate
+        // halves of long SADs between two independent UDOT chains.
+        const bool split = sad && stride >= 64;
+        const int batch = min(stride / 16, 2);
+        Inst* results[2];
         for (int j = 0; j < group; j += 4) {
             Inst* acc[4];
             for (Inst*& v : acc) v = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
-            for (int k = 0; k < 4; ++k)
-                for (int t = 0; t < stride; t += 16) {
+            for (int k = 0; k < 4; ++k) {
+                Inst* other = split ? WordLoops::splat(loop, loop.constant(Ty::I32, 0)) : nullptr;
+                for (int t = 0; t < stride; t += 16 * batch) {
                     int at = (j + k) * stride + t;
-                    acc[k] = vec(loop, enc, {acc[k], load(a, at), load(b, at)}, Ty::I32);
+                    Inst *x[2], *y[2];
+                    for (int u = 0; u < batch; ++u) x[u] = load(a, at + 16 * u);
+                    for (int u = 0; u < batch; ++u) y[u] = load(b, at + 16 * u);
+                    for (int u = 0; u < batch; ++u) {
+                        if (sad) {
+                            x[u] = vec(loop, neon_vop(true, 0, neon_abs_diff), {x[u], y[u]}, Ty::I8);
+                            y[u] = ones;
+                        }
+                        Inst*& chain = split && u ? other : acc[k];
+                        chain = vec(loop, enc, {chain, x[u], y[u]}, Ty::I32);
+                    }
                 }
-            Inst* result = pairs(pairs(acc[0], acc[1]), pairs(acc[2], acc[3]));
-            loop.store(Ty::V128, loop.offset(out, 4 * j), result)->set_align(1);
+                if (split) {
+                    acc[k] = loop.make(Op::Add, Ty::V128, {acc[k], other});
+                    acc[k]->mem = Ty::I32;
+                }
+            }
+            results[j / 4] = pairs(pairs(acc[0], acc[1]), pairs(acc[2], acc[3]));
         }
+        // The guard proves the stores can wait until all inputs are read.
+        for (int i = 0; i < group / 4; ++i)
+            loop.store(Ty::V128, loop.offset(out, 16 * i), results[i])->set_align(1);
         add_operand(a, loop.offset(a, group * stride));
         add_operand(b, loop.offset(b, group * stride));
         Inst* next = loop.offset(out, 4 * group);
@@ -247,7 +300,7 @@ struct Dots {
     }
 };
 
-inline void lower(Function& f) {
+inline void lower(const Module& m, Function& f) {
     if (f.blocks.size() < 3) return;
     auto blocks = f.blocks;
     for (Block* b : blocks) {
@@ -255,7 +308,7 @@ inline void lower(Function& f) {
         Window w;
         Dots d;
         if (w.match(b)) w.emit(f);
-        else if (d.match(f, b)) d.emit(f);
+        else if (d.match(m, f, b)) d.emit(f);
         else continue;
         compute_rpo(f);
         compute_dominators(f);

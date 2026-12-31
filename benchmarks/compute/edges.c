@@ -38,8 +38,21 @@ static U wide_hash(const Byte *data, U n, U *out) {
 
 static Kernel volatile dot = blocks, hash = nginx_hash, escape = nginx_escape;
 static Kernel volatile select_bits = classify, wide = wide_hash;
+static Kernel volatile difference = sad;
 
 int main(void) {
+    /* Check every tail, overlapping writes into future blocks of either
+       plane, maximum differences, and an unaligned but disjoint input. */
+    for (U n = 0; n <= 32; ++n) {
+        static const U offsets[] = {66, 2114, 4098};
+        for (U j = 0; j < 3; ++j) {
+            Byte *bytes = (Byte *)output;
+            for (U i = 0; i < 16640; ++i)
+                bytes[i] = n == 32 ? (i > 8192 ? 255 : 0) : (Byte)(i * 13 + i / 17 + n);
+            if (difference(bytes + 1, n, output + offsets[j]) != n ||
+                fwrite(bytes, 1, 16640, stdout) != 16640) return 6;
+        }
+    }
     for (U n = 0; n <= 17; ++n) {
         for (U pos = 8; pos <= 520; pos += 256) {
             Byte *bytes = (Byte *)output;
