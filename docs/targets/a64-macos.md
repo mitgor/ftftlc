@@ -10,3 +10,7 @@ Experimental: macOS 11 or later on Apple silicon (no Intel Macs, no iOS).
 - Install: `curl -fsSL https://ftlc.sh | bash`; `ftlc upgrade` works too. `ftlc` is not notarized: if you downloaded
   it with a browser, `xattr -d com.apple.quarantine ftlc` (curl sets no quarantine attribute).
 - `-g` writes the symbol table and the types, but no function or line information yet.
+
+## FTFTLC code generation
+
+Build this fork on Apple Silicon with [build-macos.sh](../../build-macos.sh). The [ARM64 assembly study](../../study/apple_pair/README.md) shows the generated loops for byte dot products, image gradients and escaping. The [M4 Max measurements](../../study/apple_pair/results.md) compare FTFTLC, FTLC, Clang and GCC at `-O3` and include the PR #10 control.
