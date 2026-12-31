@@ -2,6 +2,8 @@
 # Run from the checkout root after build-macos.sh.
 set -eu
 export FTLC_NOCACHE=1 FTLC_VERIFY_IR=1
+# Exercise page boundaries on the Mac without requiring mmap on Windows.
+edges=-DTEST_GUARD_PAGES
 dir=build/compute
 mkdir -p "$dir"
 check_codegen() {
@@ -22,14 +24,14 @@ done
 # Compare full byte streams, including untouched words around the output.
 for lang in c cpp; do
     src=benchmarks/compute/edges.$lang
-    clang -O0 "$src" -o "$dir/reference"
+    clang -O0 "$edges" "$src" -o "$dir/reference"
     "$dir/reference" > "$dir/reference.bin"
-    build/ftftlc -O3 "$src" -o "$dir/edges"
+    build/ftftlc -O3 "$edges" "$src" -o "$dir/edges"
     "$dir/edges" > "$dir/edges.bin"
     cmp "$dir/reference.bin" "$dir/edges.bin"
     otool -tvV "$dir/edges" > "$dir/edges.$lang.s"
     grep -Eq '[[:space:]]addp\.4s' "$dir/edges.$lang.s"
-    build/ftftlc -O3 -march=armv8-a+nodotprod "$src" -o "$dir/no-dot"
+    build/ftftlc -O3 "$edges" -march=armv8-a+nodotprod "$src" -o "$dir/no-dot"
     "$dir/no-dot" > "$dir/no-dot.bin"
     cmp "$dir/reference.bin" "$dir/no-dot.bin"
 done
@@ -39,7 +41,7 @@ test "$(grep -Ec '[[:space:]]uabd[.[:space:]]' "$dir/edges.c.s")" -ge 64
 # The URI loop and alternate immutable alphabet each add four packed
 # length pairs per eight input bytes. The mutable alphabet stays scalar.
 test "$(grep -Ec '[[:space:]]add[[:space:]].*lsr #24$' "$dir/edges.c.s")" -eq 8
-build/ftftlc -O3 --emit-ir benchmarks/compute/edges.c > "$dir/edges.ir"
+build/ftftlc -O3 "$edges" --emit-ir benchmarks/compute/edges.c > "$dir/edges.ir"
 awk '
     /^func / { fn = $2; sub(/[.(].*/, "", fn); seen[fn] = 1 }
     / = Shr .*, 24$/ { lengths[fn]++ }

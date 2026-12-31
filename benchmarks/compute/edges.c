@@ -141,7 +141,31 @@ static int hash_edges(void) {
     return 0;
 }
 
+#ifdef TEST_GUARD_PAGES
+#include <sys/mman.h>
+#include <unistd.h>
+
+/* Exactly one field at either edge of the only accessible page. */
+static int page_edges(void) {
+    size_t page = getpagesize();
+    Byte *arena = mmap(NULL, 3 * page, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    if (arena == MAP_FAILED || mprotect(arena + page, page, PROT_READ | PROT_WRITE)) return 1;
+    for (U n = 0; n < 256; ++n) {
+        for (U side = 0; side < 2; ++side) {
+            Byte *src = side ? arena + 2 * page - 1 - n : arena + page;
+            src[0] = (Byte)n;
+            for (U k = 0; k < n; ++k) src[1 + k] = (Byte)(n * 17 + k);
+            if (hash(src, 1, output) != 2 || fwrite(output, 4, 2, stdout) != 2) return 2;
+        }
+    }
+    return munmap(arena, 3 * page) != 0;
+}
+#endif
+
 int main(void) {
+#ifdef TEST_GUARD_PAGES
+    if (page_edges()) return 9;
+#endif
     if (hash_edges()) return 8;
     if (tails()) return 7;
     /* Check every tail, overlapping writes into future blocks of either
