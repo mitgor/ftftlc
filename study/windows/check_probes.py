@@ -1,0 +1,45 @@
+"""Check the Windows lowering and compare variant outputs with scalar Clang."""
+
+import os
+from pathlib import Path
+import re
+import subprocess as sp
+from tempfile import TemporaryDirectory
+
+os.environ.update(FTLC_NOCACHE="1", FTLC_VERIFY_IR="1")
+cc = "build/ftftlc.exe"
+clang = "llvm-mingw-20261215-ucrt-x86_64/bin/clang.exe"
+variants = "study/apple_probe/variants.c"
+
+
+def inspect(source, checks):
+    ir = sp.check_output([cc, "-O3", "--emit-ir", "-Ibuild", source], text=True)
+    for name, op, minimum in checks:
+        body = re.search(r"^func " + name + r"\b.*?\n}", ir, re.S | re.M)
+        if not body or body[0].count(op) < minimum:
+            raise RuntimeError(f"Missing optimized loop in {name}")
+        print("PASS", name)
+
+
+inspect("benchmarks/native10/worker.c", [
+    ("decimal", "Load.i8", 11),  # ten guarded lanes and scalar tail
+    ("lookup", ", 1023\n", 3),  # three masked retries
+])
+inspect(variants, [
+    *((f"base{r}", "Load.i8", 11) for r in (7, 12, 17, 36)),
+    *((f"slots{n}", f", {n - 1}\n", 3) for n in (128, 256, 512)),
+])
+
+with TemporaryDirectory() as tmp:
+    def output(compiler, level):
+        exe = Path(tmp) / ("variants" + level + ".exe")
+        sp.run([compiler, level, variants, "-o", exe], check=True)
+        return sp.check_output([exe])
+
+    expected = output(clang, "-O0")
+    for level in ("-O2", "-O3", "-Os"):
+        actual = output(cc, level)
+        # The Windows CRT expands LF on stdout in text mode. FTFTLC writes raw bytes.
+        if actual.replace(b"\n", b"\r\n") != expected:
+            raise RuntimeError(f"Variant mismatch at {level}: {len(actual)} vs {len(expected)} bytes")
+        print("PASS", level, len(actual), "bytes")
