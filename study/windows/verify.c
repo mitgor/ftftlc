@@ -20,7 +20,7 @@ static int order(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 static int heaps(void) {
-    const U lengths[] = {0, 1, 2, 15, 128, 511, 1023, 1024, 1025, 1535, 1536, 1537, 2047, 2048, 4096};
+    const U lengths[] = {0, 1, 2, 15, 128, 511, 1023, 1024, 1025, 1535, 1536, 1537, 2047, 2048, 2815, 2816, 2817, 4096};
     for (U j = 0; j < sizeof lengths / sizeof lengths[0]; ++j) {
         U n = lengths[j];
         for (U mode = 0; mode < 6; ++mode) {
@@ -122,6 +122,6 @@ int main(void) {
     if (code)
         printf("FAIL %d\n", code);
     else
-        puts("PASS 90 heaps, 2134 FIR blocks, 5000 scans, 32768 queries");
+        puts("PASS 108 heaps, 2134 FIR blocks, 5000 scans, 32768 queries");
     return code;
 }
