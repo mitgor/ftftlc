@@ -51,7 +51,7 @@ def chart(data, key, title, *, comparison=False):
         else HOSTS
     )
     subtitle = (
-        "Median per batch in µs. Shorter is better. Each row uses the same scale for both runs."
+        "Median per complete task in µs. Shorter is better. Each row uses the same scale for both runs."
         if comparison
         else "Median per complete task at -O3. Shorter is better. Each workload and host has its own scale."
     )
@@ -199,16 +199,16 @@ def byte_control():
     for key in ("binaries", "compilers"):
         assert control[key]["ftftlc"] == plain[key]["ftftlc"]
     assert control["binaries"]["previous"] == {
-        "c": "dbd02b65719fd46609063072982bb284924741d0ab2fcd815e02ade7e676030e",
-        "cpp": "d2fcdeb7c56ffcba272dec82149261cdb4cef01913c73bacbc874c7d2fbfd2dd",
+        "c": "bfe3bc24aafc6e67add4c9028365cf8a9c74c3d0c7e88c26049d470846a0b486",
+        "cpp": "51712ccbe75fb17f67e5013857bd00e7506c5b2d09b50d70d3bf4d53a9cba7af",
     }
     rows = windows_bytes(control, read("byte-control-trace"), ("previous", "ftftlc"))
     lines = [
         "## Windows byte loops before and after",
         "",
-        "In a [separate run](byte-control.json), the PR #7 and new FTFTLC workers ran together on the same fixtures. Each measured interval lasted at least two CPU seconds. The [instruction estimates](byte-control-trace.json) come from separate DynamoRIO runs on those binaries. See the [x64 assembly study](../simd.md) for each change.",
+        "In a [separate run](byte-control.json), the PR #9 and new FTFTLC workers ran together on the same fixtures. Each measured interval lasted at least two CPU seconds. The [instruction estimates](byte-control-trace.json) come from separate DynamoRIO runs on those binaries. See the [x64 assembly study](../packed.md) for each change.",
         "",
-        "| Workload | PR #7 µs | New µs | CPU time change | PR #7 instructions | New instructions |",
+        "| Workload | PR #9 µs | New µs | CPU time change | PR #9 instructions | New instructions |",
         "|---|---:|---:|---:|---:|---:|",
     ]
     for name, row in rows.items():
@@ -227,9 +227,9 @@ def byte_control():
     }
     lines += [
         "",
-        "Other processes were busy during the NGINX measurements. We [repeated both](nginx-repeat.json) on the same binaries. MAD is the median absolute deviation relative to the median. Both runs are shown.",
+        "We [repeated both NGINX tasks](nginx-repeat.json) on the same binaries to check how stable the timing differences were. MAD is the median absolute deviation relative to the median. Both runs are shown.",
         "",
-        "| Workload | Run | PR #7 µs | MAD | New µs | MAD | CPU time change |",
+        "| Workload | Run | PR #9 µs | MAD | New µs | MAD | CPU time change |",
         "|---|---|---:|---:|---:|---:|---:|",
     ]
     for name, row in repeat["results"].items():
@@ -287,7 +287,7 @@ def avx2_comparison(standard):
         "",
         "![Default and AVX2 timings on Windows](avx2.svg)",
         "",
-        "In a [second run](avx2.json), Clang and GCC used `-O3 -mavx2 -mbmi2`. FTFTLC and FTLC used the same executables as above. All four were timed again with the [same schedule](../avx2.py). See the [x64 assembly study](../simd.md) for the differences between the loops.",
+        "In a [second run](avx2.json), Clang and GCC used `-O3 -mavx2 -mbmi2`. FTFTLC and FTLC used the same executables as above. All four were timed again with the [same schedule](../avx2.py). FTFTLC still dispatched to AVX-VNNI for Q8. The next comparison tests Clang and GCC with AVX-VNNI enabled. See the [x64 assembly study](../packed.md) for the differences between the loops.",
         "",
     ]
     for key, label, fmt in (
@@ -298,6 +298,58 @@ def avx2_comparison(standard):
         rows = {n: {cc: r[key] for cc, r in row.items()} for n, row in data.items()}
         lines += ["### " + label, "", *table(rows, fmt), ""]
     return lines
+
+
+def q8_dispatch():
+    plain = read("compute")
+    run = read("q8-dispatch")
+    for key in ("sources", "compilers", "os", "cpu"):
+        assert run[key] == plain[key]
+    flags = ["-O3", "-mavx2", "-mbmi2", "-mavxvnni"]
+    assert run["flags"] == dict(
+        ftftlc=["-O3"], fallback=["-O3", "-mno-avxvnni"], clang=flags, gcc=flags
+    )
+    assert run["binaries"]["ftftlc"] == plain["binaries"]["ftftlc"]["cpp"]
+    assert len(set(run["binaries"].values())) == 4
+    assert set(run["results"]) == {"q8"}
+    assert (
+        set(run["results"]["q8"])
+        == set(run["flags"])
+        == set(run["totals"])
+        == set(run["binaries"])
+    )
+    asm = (D.parent / "packed.asm").read_text()
+    for digest in run["binaries"].values():
+        assert digest in asm
+    for lang in ("c", "cpp"):
+        assert plain["binaries"]["ftftlc"][lang] in asm
+    for cc in COMPILERS:
+        assert plain["binaries"][cc]["cpp"] in asm
+    lines = [
+        "## Windows Q8 instruction sets",
+        "",
+        "An [additional run](q8-dispatch.json) on the same 256 blocks compares the default FTFTLC executable with its AVX2 fallback. Clang and GCC could use AVX-VNNI in this run. The [controller](../q8_dispatch.py) uses the same warmup, sample duration and instruction counter as the standard run.",
+        "",
+        "| Driver | Flags | CPU ns | MAD | Estimated instructions |",
+        "|---|---|---:|---:|---:|",
+    ]
+    for cc in ("ftftlc", "fallback", "clang", "gcc"):
+        pairs = run["totals"][cc]
+        count = median((b - a) / 256 for a, b in pairs)
+        trace = {
+            cc: dict(
+                binary=run["binaries"][cc],
+                results=dict(q8=dict(totals=pairs, instructions=count)),
+            )
+        }
+        assert run["results"]["q8"][cc]["max_error"] == 0
+        row = native.summarize(run, "q8", cc, trace)
+        title = "FTFTLC" if cc == "fallback" else COMPILERS[cc]
+        options = " ".join(run["flags"][cc])
+        lines.append(
+            f"| {title} | `{options}` | {1000 * row['cpu_us']:.2f} | {row['cpu_mad_pct']:.2f}% | {count:,.0f} |"
+        )
+    return lines + [""]
 
 
 def compute_results():
@@ -479,7 +531,6 @@ def main():
     ) == set(native.NAMES)
     assert set(windows["versions"]) == set(windows["binaries"]) == set(COMPILERS)
     assert len(set(windows["binaries"].values())) == 4
-    # A concurrent Apple hash update also touched the shared table pass.
     # Require the final Windows rebuild to reproduce all three timed workers.
     check = read("rebuild")
     assert check["smoke"] and check["flags"] == ["-O3"]
@@ -523,7 +574,7 @@ def main():
         "",
         "[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_packed/run.json) · [Windows instruction traces](trace.json)",
         "",
-        "The first ten tasks use the original worker. The five additional tasks use separate C and C++ workers. All 15 Apple tasks ran alongside the PR #8 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_packed/README.md) includes the raw batches, timing including migrations, and the control build. All 15 Windows workloads were rerun on the Ryzen 9 9950X3D. The [x64 assembly study](../simd.md) explains the separate comparison with PR #7.",
+        "The first ten Windows tasks use the original worker, which is byte-identical across PR #9 and this change. The five additional tasks use separate C and C++ workers. All 15 Apple tasks ran alongside the PR #8 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_packed/README.md) includes the raw batches, timing including migrations, and the control build. All 15 Windows workloads were rerun on the Ryzen 9 9950X3D. The [x64 assembly study](../packed.md) explains the separate comparison with PR #9. FTFTLC selected AVX-VNNI at runtime for Q8 on this CPU. See the [Q8 comparison](#windows-q8-instruction-sets) for alternative target flags.",
         "",
         "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple comparisons and raw batches](../../apple_packed/results.md) · [Final Apple rebuild](../../apple_packed/rebuild.json)",
         "",
@@ -586,6 +637,7 @@ def main():
     ]
     lines += byte_control()
     lines += avx2_comparison(compute)
+    lines += q8_dispatch()
     lines += windows_control()
     extra = read("windows-extra")
     # Pin the separate 0.2 sensitivity study to its original executables.
@@ -656,7 +708,7 @@ def main():
     ]
     save(D / "summary.md", "\n".join(lines) + "\n")
     print(
-        "Verified 120 native results, 15 Apple controls, 5 historical Apple controls, 14 Windows byte controls, 40 AVX2 results, 134 Windows instruction estimates, 4 controls and 48 additional measurements."
+        "Verified 120 native results, 15 Apple controls, 5 historical Apple controls, 14 Windows byte controls, 40 AVX2 results, 4 Q8 dispatch results, 138 Windows instruction estimates, 4 controls and 48 additional measurements."
     )
 
 
