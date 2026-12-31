@@ -160,9 +160,12 @@ class Machine:
         self.sizes[pc] = size
 
     def call(self, op, n):
-        c = self.cpu
-        entry = self.symbols["gz_" + op]
         args = [SRC, n, PACK, SCRATCH] if op == "encode" else [PACK, n, DST, SCRATCH]
+        return self.invoke("gz_" + op, args)
+
+    def invoke(self, op, args):
+        c = self.cpu
+        entry = self.symbols[op]
         if self.mode == "x86":
             sptr = STACK - 20
             c.mem_write(sptr, struct.pack("<5I", END, *args))

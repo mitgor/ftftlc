@@ -1,6 +1,58 @@
-# Gzip benchmark protocol
+# Compiler benchmark protocol
 
-The [main table](../readme.md#gzip-instruction-counts) compares compiler output on eleven target configurations. The [CSV](results/instructions.csv) gives encode, decode and combined instruction counts for each of the 44 builds. Its last column is `100 × (1 − FTFTLC instructions / comparison instructions)` for the same target. Positive values mean FTFTLC used fewer instructions.
+[All results by target](results/summary.md) · [Downloadable dashboard](https://github.com/mitgor/ftftlc/raw/refs/heads/main/benchmarks/results/dashboard.html) · [CSV](results/suite.csv) · [Native samples](results/sustained.json) · [Guest instruction counts](results/kernels.json)
+
+FTFTLC, upstream FTLC or its export baseline, Clang and GCC compile the same C at `-O3`. **Five workloads × eleven configurations × four compilers = 220 comparisons.** Each row describes a fixed amount of work. Compare compilers within a row. A byte histogram and a gzip round trip process the same number of input bytes but do different work, so we report them separately and avoid a single overall score.
+
+![Sustained CPU time on the native reference machine](results/cpu.svg)
+
+## Workloads
+
+| Operation | One timed unit | What it exercises | Independent check |
+|---|---|---|---|
+| Gzip round trip | Encode and immediately decode each of four 4 KiB inputs | Match finding, variable-width fields, CRC and overlap | Pinned member hashes, zlib and original data |
+| Decimal parsing | Parse 2,048 comma-terminated unsigned fields with varying widths | Byte extraction, branches, multiply and accumulate | Compare every integer with the generated list |
+| Byte histogram | Clear 256 bins and count all 16,384 bytes | Indexed loads, increments and stores | Compare every bin with Python Counter |
+| 16-tap FIR filter | Produce 4,080 rounded samples from 4,096 unsigned 16-bit samples | Integer multiply-adds, regular memory access and vectorization | Recompute each output with Python integer arithmetic |
+| Heapsort | Convert 1,024 signed keys to unsigned order and sort them | Comparisons, irregular access and data-dependent control flow | Compare the full result with Python sorted |
+
+[The four extra kernels](suite/kernels.c) use 32-bit words and deterministic [runtime fixtures](suite/inputs.py). The filter coefficients sum to 256 and the filter rounds before shifting. Heapsort flips the sign bit while copying the input to a fresh working array. Every iteration starts from the same unsorted keys. The parser accepts the generated valid fields only. These are small, hot-data tests. They do not measure file I/O, cold caches, memory bandwidth at large working-set sizes or a full application.
+
+## What the M4 Max run shows
+
+- **Timing can reverse an instruction-count ranking.** GCC's histogram retired about 90,243 instructions in 2.83 µs. FTFTLC retired about 82,130 in 3.00 µs. Instruction mix and the way operations overlap matter on a real processor.
+- **The largest gap outside gzip was the filter.** Clang retired about 37,796 instructions in 1.63 µs for 4,080 outputs. FTFTLC retired 248,913 in 8.58 µs. The [Clang loop](results/asm/clang-fir.asm) uses four-lane ARM64 `mla.4s` operations and reuses coefficients across outputs. [FTFTLC](results/asm/ftftlc-fir.asm) unrolls the taps but accumulates one output at a time through a chain of scalar `madd` instructions. This makes vectorization across independent output samples a promising optimization to test. The FTFTLC symbol build used to locate the loop had byte-identical executable text to the timed worker.
+- **Treat near ties cautiously.** FTFTLC and FTLC both retired about 92,584 instructions while parsing. Their median CPU times differed by less than 0.3%. Repeating the full suite in another order would give better evidence than ranking them on this one small difference.
+
+## What transfers to other processors
+
+The [decimal parser](results/summary.md#decimal-parsing) uses fewer instructions with FTFTLC than with the export baseline on all ten guest targets. FTFTLC also beats both Clang and GCC on the three IA-32 targets and all three ESP32 targets. Clang leads on the four Nordic configurations. For the [filter](results/summary.md#16-tap-fir-filter), both GCC and Clang use fewer instructions than FTFTLC on every guest target.
+
+The two 80386 listings show why it helps to test different operations on the same input representation.
+
+- **Parsing** takes 90,521 instructions with [FTFTLC](results/asm/i386-ftftlc.asm) and 190,447 with the [export baseline](results/asm/i386-base.asm). FTFTLC reads the requested byte directly with `movzx ebp, byte ptr [esi + edi]`. The baseline aligns the index, loads a full word and computes a variable shift for every byte.
+- **Histogramming** takes 69,653 instructions with FTFTLC and 58,019 with the baseline. Here the loop needs all four bytes. The baseline uses `movzx` on `bl` and `bh` to get the first two. FTFTLC uses copies, a shift and masks. That costs three extra instructions per word, or 12,288 over the block. The shorter initialization with `rep stosd` only partially offsets this cost. The count treats `rep stosd` as one instruction even though it writes 256 words.
+
+## Sustained timing on physical Apple Silicon
+
+[The native runner](suite/native_run.py) starts one resident [worker](suite/worker.c) per compiler and workload. It passes input through a pipe before measurement, makes calls through volatile function pointers, checks the sum of return values in every batch, and compares the complete output before and after timing. The worker does not recompile, allocate its test buffers or print a result for each iteration.
+
+1. Warm up on the same operation for at least **three seconds of process CPU time**. Use this pilot to adapt the batch size. Exclude it from all reported medians.
+2. Run **ten consecutive samples**, each covering at least two CPU seconds. A controller polls between batches and adjusts the number of iterations. The worker stays alive. One compiler and one task therefore receive at least 23 CPU seconds. The 20 native runs require at least 460 CPU seconds in total.
+3. Divide each sample's CPU nanoseconds, wall nanoseconds and retired instructions by its own iteration count. Report medians and the 25th and 75th percentiles using inclusive linear interpolation. More iterations in a fast build do not change the unit of comparison.
+4. Rotate compiler order across the four added kernels so each compiler occupies each position once. Run gzip last. The order and all samples are in [sustained.json](results/sustained.json). No samples are discarded after the warm-up.
+
+[CPU time](suite/counters.c) is the worker's user plus system CPU time from macOS process resource counters, converted with the Mach timebase. It includes the loop, indirect calls and worker-side pipe operations. **Elapsed time** uses the controller's monotonic clock and includes waits, communication and scheduling. The CSV gives microseconds per work unit, total measured seconds, iterations and the share of instructions counted on performance cores. The raw data also retain cycle counts. The ten adjacent samples describe variation within a sustained run, not independent trials or a confidence interval.
+
+The method draws on the [Google Benchmark user guide](https://github.com/google/benchmark/blob/main/docs/user_guide.md) for warm-up, repeated samples and timers, its [guidance on variance](https://github.com/google/benchmark/blob/main/docs/reducing_variance.md) for frequency and system noise, and the [Apple process resource counters](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/resource.h). The three-second and twenty-second thresholds are choices for this suite. The script leaves frequency scaling, power policy and core assignment under OS control. For close results, repeat the full suite on an otherwise idle machine at a consistent power setting and inspect the raw distributions before drawing conclusions.
+
+### Reading the dashboard
+
+Save [dashboard.html](results/dashboard.html) and open it in a browser. All chart data are embedded. Each row has its own zero-based scale shared by its four compilers. For physical hardware, choose CPU time, elapsed time or retired instructions. The guest targets expose only dynamic instruction counts. Emulator speed depends on the host and would be misleading as device CPU time. The [cross-target runner](suite/guest_run.py) compares the same four new kernels with their full expected outputs. Gzip uses the existing per-target round-trip traces. As before, the guest FTLC column uses the shared exporter with added target passes off. The exporter baseline is labeled explicitly in the CSV.
+
+## Gzip detail and separate phase benchmark
+
+The [separate gzip table](../readme.md#gzip-instruction-counts) compares compiler output on eleven target configurations. The [phase CSV](results/instructions.csv) gives encode, decode and combined instruction counts for each of the 44 builds. Its last column is `100 × (1 − FTFTLC instructions / comparison instructions)` for the same target. Positive values mean FTFTLC used fewer instructions.
 
 ## Inputs and checks
 
@@ -43,6 +95,7 @@ From the repository root, verify the checked-in table and CSV with Python 3.10 o
 
 ```sh
 python3 benchmarks/report.py
+python3 benchmarks/suite/report_suite.py
 ```
 
 For the full reference setup use Apple Silicon macOS with Xcode command line tools, Homebrew, Python 3.12 and enough disk space for the cross-toolchains. GNU GCC must be a real GCC executable. Use `GCC=/path/to/gcc` if it is not named `gcc-16`.
@@ -55,6 +108,23 @@ python3 -m pip install -r study/requirements.txt
 sh benchmarks/run.sh
 ```
 
-The script builds both compilers, fetches the pinned IR960 checkout and Espressif tools, then uses local cross-GCC installations or privately unpacks Homebrew bottles. Homebrew versions can change. Each raw results file records tool versions. The full run replaces the local results and regenerates the top-level table and CSV. Local compiler products, emulator logs and downloaded tools stay in `build/`.
+The script builds both FTFTLC drivers, fetches the pinned IR960 checkout and Espressif tools, then uses local cross-GCC installations or privately unpacks Homebrew bottles. Homebrew versions can change. Each raw results file records tool versions. The full run replaces the local results and regenerates the top-level table and CSV. Local compiler products, emulator logs and downloaded tools stay in `build/`.
 
 After setup, a single rerun can use `python3 benchmarks/apple.py` or `python3 benchmarks/cross.py esp32s3`. Other CPU keys are in the CSV. Use `python3 benchmarks/report.py --write` to refresh the summaries. The [historical studies](../study/README.md) keep their original result sets and variant names for comparison.
+
+### Short checks and targeted reruns
+
+After setup, run the following from the repository root with the virtual environment active.
+
+```sh
+# Compile all four native programs and validate all five workloads without publishing timings.
+python3 benchmarks/suite/native_run.py --smoke
+
+# Perform all twenty sustained runs, then measure the additional kernels on the guest targets.
+python3 benchmarks/suite/native_run.py
+python3 benchmarks/suite/guest_run.py
+python3 benchmarks/suite/report_suite.py --write
+python3 benchmarks/suite/report_suite.py
+```
+
+The smoke check writes temporary data under `build/suite/`. A full native pass replaces `results/sustained.json`. The guest runner accepts target keys for diagnostics, for example `python3 benchmarks/suite/guest_run.py m0 esp32s3`. A partial run writes only into `build/suite/`. Rebuild all targets to refresh `results/kernels.json`. The report checks source and input hashes, compiler versions, warm-up and sample durations, and generated artifacts. The original gzip phase benchmark stays available for encode-only and decode-only analysis.

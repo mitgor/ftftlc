@@ -44,7 +44,16 @@ def mcu_option(cpu, label):
     return "--emit-mcu" + ("" if label == "ftlc" else "-" + label) + "=" + cpu
 
 
-def build(cpu, variant, option=None):
+def build(
+    cpu,
+    variant,
+    option=None,
+    *,
+    entry="gz_encode",
+    boot="study/mcu/boot.S",
+    harness="study/esp.c",
+    relax=False,
+):
     xt = cpu.startswith("esp")
     arm = cpu.startswith("m")
     stem = D / (cpu + "-" + variant)
@@ -80,10 +89,10 @@ def build(cpu, variant, option=None):
         if cpu == "m33net":
             backend.append("-mattr=-dsp")
     else:
-        gcc = D / "riscv32-esp-elf/bin/riscv32-esp-elf-gcc"
+        gcc = Path("build/mcu/riscv32-esp-elf/bin/riscv32-esp-elf-gcc")
         gf = ["-march=rv32imc", "-mabi=ilp32", "-mstrict-align"]
         cf = ["--target=riscv32-unknown-elf", *gf]
-        backend = ["-mattr=+m,+c", "-target-abi=ilp32"]
+        backend = ["-mattr=+m,+c" + (",+relax" if relax else ""), "-target-abi=ilp32"]
     if variant == "gcc":
         run(gcc, *gf, *opts, "-c", SRC, "-o", obj)
     elif variant == "clang":
@@ -124,14 +133,14 @@ def build(cpu, variant, option=None):
             "-nostdlib",
             "-T" + str(script),
             "-DSTACK_TOP=" + ("0x3ffef000" if cpu == "esp32" else "0x3fcd0000"),
-            "study/mcu/boot.S",
-            "study/esp.c",
+            boot,
+            harness,
             obj,
             "-o",
             elf,
         )
     else:
-        run(LLD, "--image-base=0", "-Ttext=0x10000", "-e", "gz_encode", obj, "-o", elf)
+        run(LLD, "--image-base=0", "-Ttext=0x10000", "-e", entry, obj, "-o", elf)
     with stem.with_suffix(".asm").open("w") as out:
         run(
             dis,

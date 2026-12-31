@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FTFTLC · Compiler benchmarks</title>
+<style>
+*{box-sizing:border-box}
+:root{color:#152940;background:#f2f5f8;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+body{margin:0}
+main{width:min(1160px,100%);margin:auto;padding:36px 28px}
+header{display:flex;align-items:center;gap:12px}
+header strong{letter-spacing:.07em;color:#006658}
+header span{color:#5a6d83;border-left:1px solid #bdcad7;padding-left:12px}
+h1{font-size:clamp(28px,4vw,48px);letter-spacing:-.04em;margin:28px 0 2px;line-height:1.15}
+p{margin:8px 0 18px;color:#415872}
+.controls{display:flex;align-items:end;gap:16px;flex-wrap:wrap;margin:28px 0 18px}
+label,legend{font-size:13px;font-weight:650;color:#38506a}
+select,button{font:inherit;font-weight:530;font-size:15px;cursor:pointer}
+select{display:block;color:#182b43;width:100%;margin-top:5px;border:1px solid #becbd9;border-radius:8px;background:white;padding:11px 26px 11px 12px}
+label{flex:1;min-width:240px}
+fieldset{padding:0;margin:0;border:0;min-width:0}
+legend{margin-bottom:5px}
+#metrics{display:flex;padding:3px;border-radius:9px;background:#dfe7ef}
+button{color:#38506a;border:none;background:none;border-radius:7px;padding:9px 15px}
+button[aria-pressed=true]{color:white;background:#14324f}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible,select:focus-visible{outline:3px solid #03967c;outline-offset:3px}
+#panel{background:white;border:1px solid #d5e0e9;border-radius:14px;overflow:hidden}
+.heading,.row{display:grid;grid-template-columns:1.28fr repeat(4,1fr);align-items:center;gap:20px;padding:20px 24px}
+.heading{border-bottom:1px solid #dce5ed;color:#51667f;font-weight:700}
+.row+.row{border-top:1px solid #dce5ed}
+.row h2{margin:0;font-size:18px;letter-spacing:-.02em}
+.small{color:#52657c;font-size:13px;line-height:1.4;margin-top:3px}
+.number{display:flex;justify-content:space-between;align-items:baseline;gap:6px;flex-wrap:wrap;font-size:20px;letter-spacing:-.025em;font-weight:600}
+.mobile{display:none}
+.track{margin:9px 0;background:#edf2f7;position:relative;height:12px;border-radius:3px}
+.bar{height:100%;border-radius:3px;width:var(--width);background:var(--ink)}
+.range{position:absolute;height:19px;top:-3px;border-left:1.6px solid #12263d;border-right:1.6px solid #12263d}
+.range:before{content:"";position:absolute;top:8px;left:0;right:0;border-top:2px solid #12263d}
+#notes{font-size:14px;margin:18px 2px}
+footer{padding:18px 0;color:#52657c;font-size:14px;border-top:1px solid #cbd6e1}
+a{color:#006658}
+@media(max-width:930px){
+ .heading,.row{gap:16px;padding:18px}
+ .number{font-size:17px}
+ .small{font-size:12px}
+}
+@media(max-width:800px){
+ main{padding:22px 14px}
+ .heading{display:none}
+ .row{grid-template-columns:1fr 1fr}
+ .row h2{font-size:20px}
+ .desc{grid-column:1/-1}
+ .mobile{display:block;font-size:14px;font-weight:650;color:var(--ink)}
+ .controls{align-items:stretch}
+ fieldset{width:100%}
+ button{flex:1;font-size:14px;padding:8px 5px}
+ .number{font-size:18px}
+}
+@media print{main{padding:0}body{background:white}.row{break-inside:avoid}*{print-color-adjust:exact}}
+</style>
+<main>
+<header><strong>FTFTLC</strong><span>Compiler benchmarks · -O3</span></header>
+<h1 id="title">CPU time per workload</h1>
+<p>Compare four compilers on the same input. Shorter bars are better. Each row uses its own scale.</p>
+<div class="controls">
+<label>Target<select id="target"></select></label>
+<fieldset><legend>Measure</legend><div id="metrics">
+<button data-key="cpu_us">CPU time</button><button data-key="wall_us">Elapsed time</button><button data-key="instructions">Instructions</button>
+</div></fieldset>
+</div>
+<p id="source"></p>
+<section id="panel" aria-live="polite" aria-label="Compiler comparison"></section>
+<p id="notes"></p>
+<footer>Measurements, compiler versions and reproducible scripts are in
+<a href="https://github.com/mitgor/ftftlc/tree/main/benchmarks">mitgor/ftftlc</a>. Timings are for the host shown above. The five operations use different amounts of data.</footer>
+</main>
+<script>
+"use strict";
+const {platforms,work,labels,colors,results}=/*DATA*/;
+const get=id=>document.getElementById(id);
+const select=get("target");
+for(const [id,title] of Object.entries(platforms)) select.add(new Option(title,id));
+const buttons=[...document.querySelectorAll("button[data-key]")];
+let metric="cpu_us";
+const titles={cpu_us:"CPU time",wall_us:"Elapsed time",instructions:"Instructions"};
+const units=value=>metric==="instructions"?Math.round(value).toLocaleString("en-US"):value.toFixed(2)+" µs";
+function render(){
+ const native=select.value==="apple";
+ if(!native)metric="instructions";
+ for(const button of buttons){
+  button.disabled=!native && button.dataset.key!=="instructions";
+  button.setAttribute("aria-pressed",String(metric===button.dataset.key));
+ }
+ get("title").textContent=titles[metric]+" per workload";
+ get("source").textContent=native?
+  "Physical hardware · Median of ten samples after a three-second warm-up. Each sample covers at least two CPU seconds.":
+  (select.value.startsWith("esp")?"QEMU":"Unicorn")+" guest instruction counts · Physical CPU and elapsed times are unavailable on this target.";
+ const names=labels.map((v,i)=>!native&&i===1?"FTLC + exporter":v);
+ const panel=get("panel");
+ panel.replaceChildren();
+ function node(parent,tag,style,text){
+  const n=document.createElement(tag); n.className=style;
+  if(text!==undefined)n.textContent=text;
+  parent.append(n); return n;
+ }
+ const heading=node(panel,"div","heading");
+ node(heading,"span","","Workload");
+ names.forEach((v,i)=>node(heading,"span","",v).style.color=colors[i]);
+ for(const [id,[title,caption]] of Object.entries(work)){
+  const rows=results[select.value][id];
+  const max=Math.max(...rows.map(r=>native?r[metric+"_q3"]:r[metric]));
+  const row=node(panel,"section","row");
+  const desc=node(row,"div","desc");
+  node(desc,"h2","",title); node(desc,"div","small",caption);
+  rows.forEach((sample,i)=>{
+   const cell=node(row,"div","cell");
+   cell.style.setProperty("--ink",colors[i]);
+   const v=sample[metric], val=units(v);
+   cell.setAttribute("aria-label",names[i]+", "+val);
+   node(cell,"span","mobile",names[i]);
+   node(cell,"div","number",val);
+   const track=node(cell,"div","track");
+   node(track,"div","bar").style.setProperty("--width",100*v/max+"%");
+   if(native){
+    const l=sample[metric+"_q1"],h=sample[metric+"_q3"];
+    const range=node(track,"div","range");
+    range.style.left=100*l/max+"%";range.style.width=100*(h-l)/max+"%";
+    node(cell,"div","small",units(l)+" – "+units(h));
+   }else{
+    node(cell,"div","small",i===0?"Reference":(v/rows[0][metric]).toFixed(2)+"× FTFTLC");
+   }
+  });
+ }
+ get("notes").textContent=native?
+  "The thin marks and ranges show the middle 50% of samples. CPU time counts user and system time in the worker. Elapsed time includes waiting and communication. Small differences can reflect normal variation.":
+  "FTLC + exporter uses the shared ILP32 frontend and LLVM backend with additional target passes disabled. Upstream FTLC has no direct backend for this target. Each ratio divides the compiler’s count by FTFTLC’s count.";
+}
+buttons.forEach(b=>b.onclick=()=>{metric=b.dataset.key;render()});
+select.onchange=render;
+render();
+</script>
+</html>

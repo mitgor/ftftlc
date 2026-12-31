@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FTFTLC · Compiler benchmarks</title>
+<style>
+*{box-sizing:border-box}
+:root{color:#152940;background:#f2f5f8;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+body{margin:0}
+main{width:min(1160px,100%);margin:auto;padding:36px 28px}
+header{display:flex;align-items:center;gap:12px}
+header strong{letter-spacing:.07em;color:#006658}
+header span{color:#5a6d83;border-left:1px solid #bdcad7;padding-left:12px}
+h1{font-size:clamp(28px,4vw,48px);letter-spacing:-.04em;margin:28px 0 2px;line-height:1.15}
+p{margin:8px 0 18px;color:#415872}
+.controls{display:flex;align-items:end;gap:16px;flex-wrap:wrap;margin:28px 0 18px}
+label,legend{font-size:13px;font-weight:650;color:#38506a}
+select,button{font:inherit;font-weight:530;font-size:15px;cursor:pointer}
+select{display:block;color:#182b43;width:100%;margin-top:5px;border:1px solid #becbd9;border-radius:8px;background:white;padding:11px 26px 11px 12px}
+label{flex:1;min-width:240px}
+fieldset{padding:0;margin:0;border:0;min-width:0}
+legend{margin-bottom:5px}
+#metrics{display:flex;padding:3px;border-radius:9px;background:#dfe7ef}
+button{color:#38506a;border:none;background:none;border-radius:7px;padding:9px 15px}
+button[aria-pressed=true]{color:white;background:#14324f}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible,select:focus-visible{outline:3px solid #03967c;outline-offset:3px}
+#panel{background:white;border:1px solid #d5e0e9;border-radius:14px;overflow:hidden}
+.heading,.row{display:grid;grid-template-columns:1.28fr repeat(4,1fr);align-items:center;gap:20px;padding:20px 24px}
+.heading{border-bottom:1px solid #dce5ed;color:#51667f;font-weight:700}
+.row+.row{border-top:1px solid #dce5ed}
+.row h2{margin:0;font-size:18px;letter-spacing:-.02em}
+.small{color:#52657c;font-size:13px;line-height:1.4;margin-top:3px}
+.number{display:flex;justify-content:space-between;align-items:baseline;gap:6px;flex-wrap:wrap;font-size:20px;letter-spacing:-.025em;font-weight:600}
+.mobile{display:none}
+.track{margin:9px 0;background:#edf2f7;position:relative;height:12px;border-radius:3px}
+.bar{height:100%;border-radius:3px;width:var(--width);background:var(--ink)}
+.range{position:absolute;height:19px;top:-3px;border-left:1.6px solid #12263d;border-right:1.6px solid #12263d}
+.range:before{content:"";position:absolute;top:8px;left:0;right:0;border-top:2px solid #12263d}
+#notes{font-size:14px;margin:18px 2px}
+footer{padding:18px 0;color:#52657c;font-size:14px;border-top:1px solid #cbd6e1}
+a{color:#006658}
+@media(max-width:930px){
+ .heading,.row{gap:16px;padding:18px}
+ .number{font-size:17px}
+ .small{font-size:12px}
+}
+@media(max-width:800px){
+ main{padding:22px 14px}
+ .heading{display:none}
+ .row{grid-template-columns:1fr 1fr}
+ .row h2{font-size:20px}
+ .desc{grid-column:1/-1}
+ .mobile{display:block;font-size:14px;font-weight:650;color:var(--ink)}
+ .controls{align-items:stretch}
+ fieldset{width:100%}
+ button{flex:1;font-size:14px;padding:8px 5px}
+ .number{font-size:18px}
+}
+@media print{main{padding:0}body{background:white}.row{break-inside:avoid}*{print-color-adjust:exact}}
+</style>
+<main>
+<header><strong>FTFTLC</strong><span>Compiler benchmarks · -O3</span></header>
+<h1 id="title">CPU time per workload</h1>
+<p>Compare four compilers on the same input. Shorter bars are better. Each row uses its own scale.</p>
+<div class="controls">
+<label>Target<select id="target"></select></label>
+<fieldset><legend>Measure</legend><div id="metrics">
+<button data-key="cpu_us">CPU time</button><button data-key="wall_us">Elapsed time</button><button data-key="instructions">Instructions</button>
+</div></fieldset>
+</div>
+<p id="source"></p>
+<section id="panel" aria-live="polite" aria-label="Compiler comparison"></section>
+<p id="notes"></p>
+<footer>Measurements, compiler versions and reproducible scripts are in
+<a href="https://github.com/mitgor/ftftlc/tree/main/benchmarks">mitgor/ftftlc</a>. Timings are for the host shown above. The five operations use different amounts of data.</footer>
+</main>
+<script>
+"use strict";
+const {platforms,work,labels,colors,results}={"platforms":{"apple":"Apple M4 Max · ARM64","i386":"Intel 80386","i486":"Intel 80486","pentium":"Intel Pentium P5","esp32":"ESP32 · Xtensa LX6","esp32s3":"ESP32-S3 · Xtensa LX7","rv32imc":"ESP32-C3 · RV32IMC","m0":"Nordic nRF51 · Cortex-M0","m4":"Nordic nRF52 · Cortex-M4","m33":"nRF5340 application / nRF54L15 · M33 DSP","m33net":"nRF5340 network · M33 no DSP"},"work":{"gzip":["Gzip round trip","4 × 4 KiB, encode + decode"],"decimal":["Decimal parsing","2,048 unsigned integers"],"histogram":["Byte histogram","16 KiB, 256 bins"],"fir":["16-tap FIR filter","4,080 output samples"],"heapsort":["Heapsort","1,024 signed keys"]},"labels":["FTFTLC","FTLC","Clang","GCC"],"colors":["#057669","#5c6e86","#365cc1","#a05024"],"results":{"apple":{"gzip":[{"cpu_us":49.905987,"cpu_us_q1":49.778872,"cpu_us_q3":49.99665,"wall_us":49.92774,"wall_us_q1":49.793952,"wall_us_q3":50.017487,"instructions":686159.006271,"instructions_q1":686154.959446,"instructions_q3":686164.815421,"iterations":400796,"warmup_s":3.000233,"measured_cpu_s":20.002665,"measured_wall_s":20.009696,"p_core_pct":100.0},{"cpu_us":136.268237,"cpu_us_q1":135.727259,"cpu_us_q3":136.982229,"wall_us":136.313859,"wall_us_q1":135.767502,"wall_us_q3":137.053301,"instructions":1541344.888195,"instructions_q1":1541340.08065,"instructions_q3":1541355.994144,"iterations":146587,"warmup_s":3.000231,"measured_cpu_s":20.001424,"measured_wall_s":20.009579,"p_core_pct":100.0},{"cpu_us":123.217661,"cpu_us_q1":123.041022,"cpu_us_q3":123.480929,"wall_us":123.257186,"wall_us_q1":123.077317,"wall_us_q3":123.552725,"instructions":1767057.736923,"instructions_q1":1767049.835897,"instructions_q3":1767077.522269,"iterations":162199,"warmup_s":3.005419,"measured_cpu_s":20.004128,"measured_wall_s":20.012549,"p_core_pct":100.0},{"cpu_us":113.510348,"cpu_us_q1":113.212143,"cpu_us_q3":113.903869,"wall_us":113.548894,"wall_us_q1":113.249444,"wall_us_q3":113.95462,"instructions":1660178.502986,"instructions_q1":1660169.091017,"instructions_q3":1660195.995852,"iterations":176155,"warmup_s":3.00018,"measured_cpu_s":20.004366,"measured_wall_s":20.012941,"p_core_pct":100.0}],"decimal":[{"cpu_us":4.174678,"cpu_us_q1":4.144437,"cpu_us_q3":4.198793,"wall_us":4.175961,"wall_us_q1":4.145497,"wall_us_q3":4.200917,"instructions":92584.124472,"instructions_q1":92583.765135,"instructions_q3":92584.625313,"iterations":4802598,"warmup_s":3.000003,"measured_cpu_s":20.013158,"measured_wall_s":20.020369,"p_core_pct":100.0},{"cpu_us":4.184249,"cpu_us_q1":4.167316,"cpu_us_q3":4.202393,"wall_us":4.185688,"wall_us_q1":4.168389,"wall_us_q3":4.203503,"instructions":92583.65659,"instructions_q1":92583.566425,"instructions_q3":92583.772731,"iterations":4785270,"warmup_s":3.00001,"measured_cpu_s":20.009109,"measured_wall_s":20.014729,"p_core_pct":100.0},{"cpu_us":5.459799,"cpu_us_q1":5.453178,"cpu_us_q3":5.479169,"wall_us":5.462411,"wall_us_q1":5.456383,"wall_us_q3":5.481119,"instructions":145816.451543,"instructions_q1":145816.281622,"instructions_q3":145817.330145,"iterations":3660695,"warmup_s":3.000083,"measured_cpu_s":20.001895,"measured_wall_s":20.010825,"p_core_pct":100.0},{"cpu_us":5.913465,"cpu_us_q1":5.906051,"cpu_us_q3":5.921309,"wall_us":5.915078,"wall_us_q1":5.907593,"wall_us_q3":5.922852,"instructions":147861.141657,"instructions_q1":147861.095137,"instructions_q3":147861.186245,"iterations":3382777,"warmup_s":3.010529,"measured_cpu_s":20.002284,"measured_wall_s":20.00825,"p_core_pct":100.0}],"histogram":[{"cpu_us":2.997943,"cpu_us_q1":2.988933,"cpu_us_q3":3.000477,"wall_us":2.999155,"wall_us_q1":2.989861,"wall_us_q3":3.00282,"instructions":82130.073247,"instructions_q1":82129.752753,"instructions_q3":82131.154177,"iterations":6678260,"warmup_s":3.000008,"measured_cpu_s":20.002503,"measured_wall_s":20.013763,"p_core_pct":100.0},{"cpu_us":2.975226,"cpu_us_q1":2.969819,"cpu_us_q3":2.983313,"wall_us":2.976141,"wall_us_q1":2.970998,"wall_us_q3":2.984919,"instructions":82129.830951,"instructions_q1":82129.600623,"instructions_q3":82131.184239,"iterations":6709673,"warmup_s":3.001026,"measured_cpu_s":20.002609,"measured_wall_s":20.051247,"p_core_pct":99.99},{"cpu_us":2.760043,"cpu_us_q1":2.756208,"cpu_us_q3":2.76536,"wall_us":2.762298,"wall_us_q1":2.757024,"wall_us_q3":2.768006,"instructions":82051.675845,"instructions_q1":82050.821493,"instructions_q3":82053.340427,"iterations":7241021,"warmup_s":3.001668,"measured_cpu_s":20.00187,"measured_wall_s":20.015219,"p_core_pct":100.0},{"cpu_us":2.831369,"cpu_us_q1":2.829487,"cpu_us_q3":2.834904,"wall_us":2.832413,"wall_us_q1":2.830357,"wall_us_q3":2.835781,"instructions":90242.616131,"instructions_q1":90242.542772,"instructions_q3":90243.097015,"iterations":7049210,"warmup_s":3.000221,"measured_cpu_s":20.000337,"measured_wall_s":20.047882,"p_core_pct":99.99}],"fir":[{"cpu_us":8.583673,"cpu_us_q1":8.56593,"cpu_us_q3":8.611776,"wall_us":8.587168,"wall_us_q1":8.568776,"wall_us_q3":8.616744,"instructions":248912.891712,"instructions_q1":248911.595644,"instructions_q3":248913.64809,"iterations":2327409,"warmup_s":3.000003,"measured_cpu_s":20.00262,"measured_wall_s":20.0137,"p_core_pct":100.0},{"cpu_us":8.589899,"cpu_us_q1":8.570102,"cpu_us_q3":8.62179,"wall_us":8.596432,"wall_us_q1":8.572758,"wall_us_q3":8.649643,"instructions":248913.118714,"instructions_q1":248912.217495,"instructions_q3":248915.645806,"iterations":2327129,"warmup_s":3.001565,"measured_cpu_s":20.008493,"measured_wall_s":20.031197,"p_core_pct":99.99},{"cpu_us":1.630955,"cpu_us_q1":1.628296,"cpu_us_q3":1.637528,"wall_us":1.631862,"wall_us_q1":1.629397,"wall_us_q3":1.639409,"instructions":37796.179753,"instructions_q1":37795.795267,"instructions_q3":37798.525381,"iterations":12242101,"warmup_s":3.000073,"measured_cpu_s":20.004916,"measured_wall_s":20.024499,"p_core_pct":99.99},{"cpu_us":7.016021,"cpu_us_q1":6.962978,"cpu_us_q3":7.022294,"wall_us":7.023594,"wall_us_q1":6.973765,"wall_us_q3":7.033846,"instructions":232593.702346,"instructions_q1":232588.883246,"instructions_q3":232597.392757,"iterations":2856987,"warmup_s":3.000518,"measured_cpu_s":20.003254,"measured_wall_s":20.032639,"p_core_pct":99.99}],"heapsort":[{"cpu_us":9.499478,"cpu_us_q1":9.484145,"cpu_us_q3":9.52276,"wall_us":9.504973,"wall_us_q1":9.488315,"wall_us_q3":9.536972,"instructions":175935.920122,"instructions_q1":175934.364753,"instructions_q3":175942.432903,"iterations":2102969,"warmup_s":3.000007,"measured_cpu_s":20.006681,"measured_wall_s":20.023282,"p_core_pct":100.0},{"cpu_us":9.470674,"cpu_us_q1":9.445343,"cpu_us_q3":9.499733,"wall_us":9.475188,"wall_us_q1":9.448397,"wall_us_q3":9.507561,"instructions":175934.93642,"instructions_q1":175933.152184,"instructions_q3":175938.521178,"iterations":2110171,"warmup_s":3.010848,"measured_cpu_s":20.000173,"measured_wall_s":20.011862,"p_core_pct":100.0},{"cpu_us":11.127837,"cpu_us_q1":11.098029,"cpu_us_q3":11.156232,"wall_us":11.133749,"wall_us_q1":11.101335,"wall_us_q3":11.160934,"instructions":169034.768179,"instructions_q1":169032.25772,"instructions_q3":169036.584954,"iterations":1798218,"warmup_s":3.000027,"measured_cpu_s":20.011164,"measured_wall_s":20.022436,"p_core_pct":100.0},{"cpu_us":11.034454,"cpu_us_q1":10.979087,"cpu_us_q3":11.050178,"wall_us":11.042551,"wall_us_q1":10.982954,"wall_us_q3":11.058647,"instructions":206446.296292,"instructions_q1":206444.309357,"instructions_q3":206453.000341,"iterations":1809834,"warmup_s":3.006405,"measured_cpu_s":20.002853,"measured_wall_s":20.046828,"p_core_pct":99.99}]},"i386":{"gzip":[{"instructions":853771},{"instructions":2664073},{"instructions":2825818},{"instructions":2558275}],"decimal":[{"instructions":90521},{"instructions":190447},{"instructions":190035},{"instructions":178980}],"histogram":[{"instructions":69653},{"instructions":58019},{"instructions":58152},{"instructions":58006}],"fir":[{"instructions":293807},{"instructions":293815},{"instructions":248907},{"instructions":216263}],"heapsort":[{"instructions":170166},{"instructions":177839},{"instructions":212933},{"instructions":228992}]},"i486":{"gzip":[{"instructions":853771},{"instructions":2664073},{"instructions":2825818},{"instructions":2592474}],"decimal":[{"instructions":90521},{"instructions":190447},{"instructions":190035},{"instructions":190038}],"histogram":[{"instructions":69653},{"instructions":58019},{"instructions":58152},{"instructions":62123}],"fir":[{"instructions":293807},{"instructions":293815},{"instructions":248907},{"instructions":216268}],"heapsort":[{"instructions":170166},{"instructions":177839},{"instructions":212933},{"instructions":229001}]},"pentium":{"gzip":[{"instructions":853771},{"instructions":2664073},{"instructions":2825818},{"instructions":2549294}],"decimal":[{"instructions":90521},{"instructions":190447},{"instructions":190035},{"instructions":181029}],"histogram":[{"instructions":69653},{"instructions":58019},{"instructions":58152},{"instructions":70299}],"fir":[{"instructions":293807},{"instructions":293815},{"instructions":248907},{"instructions":220348}],"heapsort":[{"instructions":170166},{"instructions":177839},{"instructions":212933},{"instructions":229508}]},"esp32":{"gzip":[{"instructions":854458},{"instructions":2657303},{"instructions":2579303},{"instructions":2253962}],"decimal":[{"instructions":90513},{"instructions":156858},{"instructions":158910},{"instructions":151943}],"histogram":[{"instructions":127309},{"instructions":124058},{"instructions":115722},{"instructions":90639}],"fir":[{"instructions":440680},{"instructions":440680},{"instructions":318247},{"instructions":285614}],"heapsort":[{"instructions":184465},{"instructions":184465},{"instructions":171819},{"instructions":169641}]},"esp32s3":{"gzip":[{"instructions":854458},{"instructions":2657303},{"instructions":2579303},{"instructions":2231382}],"decimal":[{"instructions":90513},{"instructions":156858},{"instructions":158910},{"instructions":151943}],"histogram":[{"instructions":127309},{"instructions":124058},{"instructions":115722},{"instructions":90639}],"fir":[{"instructions":440680},{"instructions":440680},{"instructions":318247},{"instructions":285614}],"heapsort":[{"instructions":184465},{"instructions":184465},{"instructions":171819},{"instructions":169641}]},"rv32imc":{"gzip":[{"instructions":855376},{"instructions":2290942},{"instructions":2296095},{"instructions":2160090}],"decimal":[{"instructions":112625},{"instructions":167910},{"instructions":165864},{"instructions":174055}],"histogram":[{"instructions":119078},{"instructions":119628},{"instructions":111367},{"instructions":111367}],"fir":[{"instructions":301950},{"instructions":301950},{"instructions":285629},{"instructions":281539}],"heapsort":[{"instructions":219587},{"instructions":219587},{"instructions":193096},{"instructions":193135}]},"m0":{"gzip":[{"instructions":1218143},{"instructions":3000864},{"instructions":2726155},{"instructions":2783830}],"decimal":[{"instructions":112629},{"instructions":178971},{"instructions":93815},{"instructions":214202}],"histogram":[{"instructions":122997},{"instructions":123931},{"instructions":94535},{"instructions":106918}],"fir":[{"instructions":493736},{"instructions":493736},{"instructions":287667},{"instructions":281528}],"heapsort":[{"instructions":226764},{"instructions":226764},{"instructions":204522},{"instructions":238797}]},"m4":{"gzip":[{"instructions":878740},{"instructions":2049103},{"instructions":1552542},{"instructions":1871117}],"decimal":[{"instructions":101567},{"instructions":156852},{"instructions":81926},{"instructions":154807}],"histogram":[{"instructions":86127},{"instructions":86862},{"instructions":72926},{"instructions":78346}],"fir":[{"instructions":281557},{"instructions":281557},{"instructions":214216},{"instructions":216247}],"heapsort":[{"instructions":185290},{"instructions":185290},{"instructions":183942},{"instructions":199333}]},"m33":{"gzip":[{"instructions":878740},{"instructions":2044873},{"instructions":1552542},{"instructions":1870406}],"decimal":[{"instructions":101567},{"instructions":156852},{"instructions":81926},{"instructions":154807}],"histogram":[{"instructions":86127},{"instructions":86862},{"instructions":72926},{"instructions":78346}],"fir":[{"instructions":281557},{"instructions":281557},{"instructions":214216},{"instructions":212167}],"heapsort":[{"instructions":185290},{"instructions":185290},{"instructions":183942},{"instructions":199333}]},"m33net":{"gzip":[{"instructions":878740},{"instructions":2020084},{"instructions":1558528},{"instructions":1876392}],"decimal":[{"instructions":101567},{"instructions":156852},{"instructions":81926},{"instructions":154807}],"histogram":[{"instructions":86127},{"instructions":86862},{"instructions":72926},{"instructions":78346}],"fir":[{"instructions":281557},{"instructions":281557},{"instructions":214216},{"instructions":212167}],"heapsort":[{"instructions":185290},{"instructions":185290},{"instructions":183942},{"instructions":199333}]}}};
+const get=id=>document.getElementById(id);
+const select=get("target");
+for(const [id,title] of Object.entries(platforms)) select.add(new Option(title,id));
+const buttons=[...document.querySelectorAll("button[data-key]")];
+let metric="cpu_us";
+const titles={cpu_us:"CPU time",wall_us:"Elapsed time",instructions:"Instructions"};
+const units=value=>metric==="instructions"?Math.round(value).toLocaleString("en-US"):value.toFixed(2)+" µs";
+function render(){
+ const native=select.value==="apple";
+ if(!native)metric="instructions";
+ for(const button of buttons){
+  button.disabled=!native && button.dataset.key!=="instructions";
+  button.setAttribute("aria-pressed",String(metric===button.dataset.key));
+ }
+ get("title").textContent=titles[metric]+" per workload";
+ get("source").textContent=native?
+  "Physical hardware · Median of ten samples after a three-second warm-up. Each sample covers at least two CPU seconds.":
+  (select.value.startsWith("esp")?"QEMU":"Unicorn")+" guest instruction counts · Physical CPU and elapsed times are unavailable on this target.";
+ const names=labels.map((v,i)=>!native&&i===1?"FTLC + exporter":v);
+ const panel=get("panel");
+ panel.replaceChildren();
+ function node(parent,tag,style,text){
+  const n=document.createElement(tag); n.className=style;
+  if(text!==undefined)n.textContent=text;
+  parent.append(n); return n;
+ }
+ const heading=node(panel,"div","heading");
+ node(heading,"span","","Workload");
+ names.forEach((v,i)=>node(heading,"span","",v).style.color=colors[i]);
+ for(const [id,[title,caption]] of Object.entries(work)){
+  const rows=results[select.value][id];
+  const max=Math.max(...rows.map(r=>native?r[metric+"_q3"]:r[metric]));
+  const row=node(panel,"section","row");
+  const desc=node(row,"div","desc");
+  node(desc,"h2","",title); node(desc,"div","small",caption);
+  rows.forEach((sample,i)=>{
+   const cell=node(row,"div","cell");
+   cell.style.setProperty("--ink",colors[i]);
+   const v=sample[metric], val=units(v);
+   cell.setAttribute("aria-label",names[i]+", "+val);
+   node(cell,"span","mobile",names[i]);
+   node(cell,"div","number",val);
+   const track=node(cell,"div","track");
+   node(track,"div","bar").style.setProperty("--width",100*v/max+"%");
+   if(native){
+    const l=sample[metric+"_q1"],h=sample[metric+"_q3"];
+    const range=node(track,"div","range");
+    range.style.left=100*l/max+"%";range.style.width=100*(h-l)/max+"%";
+    node(cell,"div","small",units(l)+" – "+units(h));
+   }else{
+    node(cell,"div","small",i===0?"Reference":(v/rows[0][metric]).toFixed(2)+"× FTFTLC");
+   }
+  });
+ }
+ get("notes").textContent=native?
+  "The thin marks and ranges show the middle 50% of samples. CPU time counts user and system time in the worker. Elapsed time includes waiting and communication. Small differences can reflect normal variation.":
+  "FTLC + exporter uses the shared ILP32 frontend and LLVM backend with additional target passes disabled. Upstream FTLC has no direct backend for this target. Each ratio divides the compiler’s count by FTFTLC’s count.";
+}
+buttons.forEach(b=>b.onclick=()=>{metric=b.dataset.key;render()});
+select.onchange=render;
+render();
+</script>
+</html>

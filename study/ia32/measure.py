@@ -50,7 +50,7 @@ def run(*a, stdout=None):
     sp.run(a, check=True, stdout=stdout)
 
 
-def build(cpu, k, option=None):
+def build(cpu, k, option=None, *, roots=("gz_encode", "gz_decode")):
     path = D / (cpu + "-" + k)
     obj = path.with_suffix(".o")
     asm = path.with_suffix(".s")
@@ -90,12 +90,11 @@ def build(cpu, k, option=None):
     run(
         LD,
         "--gc-sections",
-        "-u",
-        "gz_decode",
+        *(arg for symbol in roots[1:] for arg in ("-u", symbol)),
         "--image-base=0",
         "-Ttext=0x10000",
         "-e",
-        "gz_encode",
+        roots[0],
         obj,
         "-o",
         path,

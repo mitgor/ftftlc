@@ -2,11 +2,23 @@
 
 **Faster Than Faster Than Light** is an experimental C23 and C++23 compiler fork of [FTLC 0.5.9](https://github.com/rysana-os/ftlc/tree/299d60406e75694077feeba827a2e2b1acdf859a). Its native Apple Silicon backend and 32-bit code generation paths optimize packed data, variable-length fields, bounded byte comparisons and CRC loops.
 
-[Build](#build) · [Benchmark methods](benchmarks/README.md) · [Results CSV](benchmarks/results/instructions.csv) · [Platform guides](#documentation)
+[Build](#build) · [Benchmark methods](benchmarks/README.md) · [Results CSV](benchmarks/results/suite.csv) · [Platform guides](#documentation)
+
+## Sustained CPU benchmarks
+
+![CPU microseconds per workload for FTFTLC, FTLC, Clang and GCC on Apple Silicon](benchmarks/results/cpu.svg)
+
+On the M4 Max, FTFTLC finished the gzip round trip in **49.91 µs** against Clang's **123.22 µs**. The result reversed for the FIR filter, where Clang took **1.63 µs** and FTFTLC took **8.58 µs**. The [ARM64 analysis](benchmarks/README.md#what-the-m4-max-run-shows) shows how Clang processes several filter outputs together.
+
+[Download the interactive dashboard](https://github.com/mitgor/ftftlc/raw/refs/heads/main/benchmarks/results/dashboard.html) and open it locally to switch between CPU time, elapsed time and instructions. It works offline. [Browse all 220 results](benchmarks/results/suite.csv) or [read the measurements by target](benchmarks/results/summary.md).
+
+Each native workload runs for **at least 23 CPU seconds per compiler**. The first three seconds warm up the worker. The chart reports median CPU time per complete task across ten two-second samples. Thin marks show the middle 50% of those samples. A warm-up gives the CPU time to adjust its clock. Frequency can still change with load and temperature.
+
+Physical CPU times come from an Apple M4 Max. The other ten configurations use guest instruction counts, with timing fields left empty. All five workloads use the same inputs across compilers. The [methodology](benchmarks/README.md) explains the correctness checks and how to reproduce a run.
 
 ## Gzip instruction counts
 
-Each number covers **four encodes and four decodes** with the same unchanged [IR960 gzip codec](https://github.com/mitgor/ir960/blob/34ad6790870142b133899958ed8d2f70cf93d54b/ports/rtems/gzip/codec.c). All compilers use `-O3`. Lower is better. Compare compilers within a row. Different architectures perform different amounts of work per instruction.
+This separate [phase-by-phase benchmark](benchmarks/results/instructions.csv) measures encoding and decoding in distinct batches on Apple Silicon. Its native counts can differ slightly from the sustained test, which alternates encoding and decoding. Each number covers **four encodes and four decodes** with the same unchanged [IR960 gzip codec](https://github.com/mitgor/ir960/blob/34ad6790870142b133899958ed8d2f70cf93d54b/ports/rtems/gzip/codec.c). All compilers use `-O3`. Lower is better. Compare compilers within a row. Different architectures perform different amounts of work per instruction.
 
 <!-- benchmark:start -->
 | Platform | FTFTLC | FTLC¹ | Clang | GCC |
@@ -54,7 +66,7 @@ build/ftftlc-ilp32 -S -O3 --emit-mcu-fast=esp32s3 build/hello.c > build/s3.ll
 
 | Guide | What it covers |
 |---|---|
-| [Benchmark protocol](benchmarks/README.md) | Rebuild all 44 binaries, inspect raw samples and verify the tables |
+| [Benchmark protocol](benchmarks/README.md) | Reproduce five workloads across eleven targets, inspect raw samples and verify the charts |
 | [Apple Silicon](study/arm64/README.md) | ARM64 instruction selection, packed stores and native timing |
 | [80386, 80486 and Pentium](study/x86/README.md) | IA-32 assembly, string operations, pairing and cycle estimates |
 | [ESP32 LX6 and ESP32-S3 LX7](study/lx/README.md) | Xtensa hardware loops, shifts and CRC scheduling |
@@ -62,7 +74,7 @@ build/ftftlc-ilp32 -S -O3 --emit-mcu-fast=esp32s3 build/hello.c > build/s3.ll
 | [Nordic Bluetooth](study/nordic/README.md) | Cortex-M0, M4 and M33 with and without DSP |
 | [Research history](study/README.md) | Earlier experiments and intermediate compiler configurations |
 
-The platform studies retain their original labels and measurements from before the rename. In those reports “FTLC” can mean an earlier experimental build. The table above uses a new common benchmark run with explicitly identified controls.
+The platform studies retain their original labels and measurements from before the rename. In those reports “FTLC” can mean an earlier experimental build. The comparisons above identify the controls explicitly.
 
 ## Origin and license
 

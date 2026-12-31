@@ -10,7 +10,12 @@ if [ -z "${LLD:-}" ] && ! command -v ld.lld >/dev/null && [ ! -x build/local-lld
     export LLD="$(brew --prefix lld)/bin/ld.lld"
 fi
 sh study/mcu/tools.sh
+# Keep the timed processes separate from the compilation and emulator runs.
+python3 benchmarks/suite/native_run.py
 python3 benchmarks/apple.py
 python3 benchmarks/cross.py
+python3 benchmarks/suite/guest_run.py
 python3 benchmarks/report.py --write
 python3 benchmarks/report.py
+python3 benchmarks/suite/report_suite.py --write
+python3 benchmarks/suite/report_suite.py
