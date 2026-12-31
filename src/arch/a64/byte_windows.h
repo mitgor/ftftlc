@@ -225,13 +225,21 @@ struct Dots {
         Block *wide = f.new_block(), *tail = f.new_block();
         c.pre->take_last();
         IRBuilder init(f, c.pre), loop(f, wide), rest(f, tail);
-        const int group = stride <= 32 ? 8 : 4;
+        // For large distinct arrays amortize pointer updates across two
+        // paired stores. Keep the smaller threshold for unknown buffers.
+        const int group = stride > 32 ? 4 : capacity >= 16 ? 16 : 8;
         Inst* end = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -group)});
         Inst* safe = init.cmp(Op::Uge, c.bound, init.constant(Ty::I32, group));
         auto require = [&](Inst* test) { safe = init.make(Op::And, Ty::I32, {safe, test}); };
         Inst* second = init.offset(src, gap);
         if (capacity) {
-            require(init.cmp(Op::Ule, c.bound, init.constant(Ty::I32, capacity)));
+            // Reuse a dominating unsigned length check when present.
+            bool bounded = entry_decides(c.pre, true, [&](const Inst* g, bool taken) {
+                if (g->op != (taken ? Op::Ule : Op::Ugt) || g->ops[0] != c.bound ||
+                    !g->ops[1]->is_const()) return -1;
+                return u32(g->ops[1]->imm) <= capacity ? 1 : -1;
+            });
+            if (!bounded) require(init.cmp(Op::Ule, c.bound, init.constant(Ty::I32, capacity)));
         } else {
             Inst* n = init.make(Op::ZExt, Ty::I64, {c.bound});
             Inst* size = init.make(Op::Mul, Ty::I64, {n, init.constant(Ty::I64, stride)});
@@ -259,7 +267,7 @@ struct Dots {
         // halves of long SADs between two independent UDOT chains.
         const bool split = sad && stride >= 64;
         const int batch = min(stride / 16, 2);
-        Inst* results[2];
+        Inst* results[4];
         for (int j = 0; j < group; j += 4) {
             Inst* acc[4];
             for (Inst*& v : acc) v = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
