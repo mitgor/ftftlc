@@ -110,10 +110,17 @@ if __name__ == "__main__":
     if args.run:
         print(render(json.loads(args.run.read_text())), end="")
     else:
-        original = json.loads((saved / "apple.json").read_text())
-        tuned = json.loads((saved / "tuned.json").read_text())
-        assert tuned["compilers"]["previous"] == original["compilers"]["ftftlc"]
-        assert tuned["flags"] == original["flags"]
-        for data, table in [(original, "summary.md"), (tuned, "tuned.md")]:
+        builds = {}
+        # The paired-store and final scheduling trials share one control.
+        for raw, table, control in [
+            ("apple", "summary", None),
+            ("tuned", "tuned", "apple"),
+            ("paired", "paired", "tuned"),
+        ]:
+            data = json.loads((saved / (raw + ".json")).read_text())
             assert data["hardware_counters"] and len(data["compilers"]) == 5
-            assert render(data) == (saved / table).read_text()
+            assert data["flags"] == ["-O3"]
+            assert render(data) == (saved / (table + ".md")).read_text()
+            if control:
+                assert data["compilers"]["previous"] == builds[control]
+            builds[raw] = data["compilers"]["ftftlc"]
