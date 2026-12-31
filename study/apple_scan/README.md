@@ -1,6 +1,8 @@
 # Apple Silicon code generation for heapsort, JSON and gzip
 
-[All ten workloads](../windows/results/summary.md) · [Raw M4 Max counters](../windows/results/apple.json) · [Paired compiler samples](paired.json) · [Compiler changes](https://github.com/mitgor/ftftlc/commit/b74e4a827d623bb9607af54f5b68daeead07cf83)
+[All ten workloads](https://github.com/mitgor/ftftlc/blob/ba3cfb6bb373300cea467c62b77dabfa145b6c1e/study/windows/results/summary.md) · [Raw M4 Max counters](https://github.com/mitgor/ftftlc/blob/ba3cfb6bb373300cea467c62b77dabfa145b6c1e/study/windows/results/apple.json) · [Paired compiler samples](paired.json) · [Compiler changes](https://github.com/mitgor/ftftlc/commit/b74e4a827d623bb9607af54f5b68daeead07cf83)
+
+This study records [PR #3](https://github.com/mitgor/ftftlc/pull/3). See the [subsequent lookup and decimal measurements](../apple_probe/README.md) for the current compiler.
 
 On an Apple M4 Max, the revised compiler used 3.226 µs to scan a JSON document, 8.954 µs to sort 1,024 keys and 50.396 µs for four gzip round trips. It had the lowest median process CPU time on nine of ten workloads and the lowest retired instruction count on eight. Clang led lookup. The 0.11% CPU gap to FTLC on decimal was smaller than FTFTLC’s 0.30% median absolute deviation.
 
@@ -24,7 +26,7 @@ The earlier M4 Max results came from a different scheduling and clock regime. To
 
 Within each pair, the scheduled share differed by less than 0.7 percentage points. Both workers retired at least 98% of instructions on performance cores. The control worker matched the previous report’s SHA-256. The new worker matched the four-compiler run. The three other compilers produced the same worker hashes as in the previous report.
 
-The two-worker experiment and the four-compiler comparison have different contention. Compare within an experiment. These are repeated, cache-resident inputs with no affinity or frequency lock. Changes in clock speed, core assignment, branch history and memory pressure can affect CPU time. The [CSV](../windows/results/native.csv) includes elapsed time, median absolute deviation, clock rate inferred from cycles per CPU nanosecond and performance-core instruction share.
+The two-worker experiment and the four-compiler comparison have different contention. Compare within an experiment. These are repeated, cache-resident inputs with no affinity or frequency lock. Changes in clock speed, core assignment, branch history and memory pressure can affect CPU time. The [CSV](https://github.com/mitgor/ftftlc/blob/ba3cfb6bb373300cea467c62b77dabfa145b6c1e/study/windows/results/native.csv) includes elapsed time, median absolute deviation, clock rate inferred from cycles per CPU nanosecond and performance-core instruction share.
 
 ## What changed in the generated code
 
@@ -86,7 +88,7 @@ There is a space cost. Across the complete worker, Mach-O `__text` grew from 29,
 
 ## Reproduce
 
-Follow the [macOS instructions](../windows/README.md#macos) from the repository root. The run uses macOS 27.2.1, FTLC 0.5.9, Apple Clang 21.0.0 and Homebrew GCC 16.2.0. The worker build uses plain `-O3 -Ibuild` with each compiler's default CPU target.
+Check out `ba3cfb6` and follow the [macOS instructions](https://github.com/mitgor/ftftlc/blob/ba3cfb6bb373300cea467c62b77dabfa145b6c1e/study/windows/README.md#macos) from the repository root. The run uses macOS 27.2.1, FTLC 0.5.9, Apple Clang 21.0.0 and Homebrew GCC 16.2.0. The worker build uses plain `-O3 -Ibuild` with each compiler's default CPU target.
 
 For the paired test, first build commit `1baeb38` in a separate checkout with the same prepared codec. Compile the worker there with `FTLC_NOCACHE=1 build/ftftlc -O3 -Ibuild benchmarks/native10/worker.c -o build/cycles/ftftlc` after creating the output directory. Copy that executable to `build/apple-next/baseline` in this checkout. The four-compiler run supplies the current binary and counter library. Run `python3 study/apple_scan/compare.py --run` to collect fresh samples under `build/apple-next`. With no arguments the script checks the archived samples and worker hashes offline.
 

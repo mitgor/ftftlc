@@ -38,9 +38,10 @@ def measure():
 
 
 def audit(paired):
-    apple = json.loads(Path("study/windows/results/apple.json").read_text())
+    # Pin the tested worker from PR #3 as the live four-compiler report moves on.
     assert paired["binaries"] == dict(
-        baseline=BASE, current=apple["binaries"]["ftftlc"]
+        baseline=BASE,
+        current="5c2811006169acca4b91e939f956dd70d1f85c054aeb079f22e5c2aa1393551d",
     )
     assert set(paired["results"]) == set(TASKS)
     for name in TASKS:

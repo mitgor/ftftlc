@@ -165,9 +165,9 @@ bool drop_implied_tests(Function& f) {
     return changed;
 }
 
-bool fold_branch_conditions(Function& f, bool one_bit_ranges_only) {
+bool fold_branch_conditions(Function& f, bool one_bit_ranges_only, bool load_tests_only) {
     bool changed = false;
-    bool depths = !one_bit_ranges_only && bound_pairs(f);
+    bool depths = !load_tests_only && !one_bit_ranges_only && bound_pairs(f);
     auto bool_of = [](Inst* c) {
         return c->ty == Ty::I32 && (is_compare(c->op) || c->op == Op::And || c->op == Op::Or);
     };
@@ -229,6 +229,13 @@ bool fold_branch_conditions(Function& f, bool one_bit_ranges_only) {
             usize n = 0;
             if (!tests(b2, other, side, wide, n)) continue;
             Inst* t2 = b2->terminator();
+            // A late pass can combine a sentinel and an equality test
+            // on a single loaded word without speculating another load.
+            if (load_tests_only) {
+                Inst *a = t1->ops[0], *b = t2->ops[0];
+                if (n != 1 || side != 0 || a->op != Op::Ne || !a->ops[1]->is_const(0) ||
+                    a->ops[0]->op != Op::Load || b->op != Op::Ne || b->ops[0] != a->ops[0]) continue;
+            }
             if (side == 0 && !(is_boolean(t1->ops[0]) && is_boolean(t2->ops[0]))) continue;
             int shared = side == 0 ? 1 : 0;
             Inst *rx;
