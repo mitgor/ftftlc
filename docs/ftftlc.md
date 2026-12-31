@@ -1,6 +1,28 @@
 # Using FTFTLC
 
-Run `sh build.sh` in the checkout root. [The build script](../build.sh) selects a pinned FTLC 0.5.9 bootstrap for the host, verifies its SHA-256 against [the original manifest](../checksums.txt), embeds the runtime and builds two separate drivers. The hashes in that manifest identify upstream downloads. The new executables have different hashes.
+## Building on each host
+
+The entry points below build the native driver and optionally pass compiler arguments through to it. Run the command for your system from the checkout root. Omit the arguments after the script name to build only. The first run downloads the host's FTLC 0.5.9 bootstrap and checks its SHA-256 against [checksums.txt](../checksums.txt). The resulting FTFTLC executable has its own hash.
+
+```sh
+# Apple Silicon macOS
+sh build-macos.sh -O3 hello.c -o hello
+
+# Linux on x86-64 or ARM64
+sh build-linux.sh -O3 hello.c -o hello
+```
+
+The [macOS](../build-macos.sh) and [Linux](../build-linux.sh) scripts share [build.sh](../build.sh). Both produce `build/ftftlc` and the separate `build/ftftlc-ilp32` exporter. For offline use, place the verified bootstrap at `build/ftlc-a64-macos`, `build/ftlc-a64-linux` or `build/ftlc-x64-linux` before building.
+
+```powershell
+# Windows x64, from a 64-bit PowerShell session
+./build-windows.ps1 -Compile @('-O3', 'hello.c', '-o', 'hello.exe')
+./hello.exe
+```
+
+The [Windows script](../build-windows.ps1) produces the native driver `build/ftftlc.exe`. To use an existing upstream x64 Windows release, pass `-Bootstrap ./ftlc.exe`. It must match the pinned checksum. The default cache location for the downloaded bootstrap is `build/ftlc-x64-windows.exe`. The x64 host requires AVX2 and BMI2. The Windows build uses the experimental host runtime.
+
+To test a build without a sample program, compile [the edge cases](../study/windows/verify.c) at `-O3` in place of `hello.c` and run the output. The [native study](../study/windows/README.md) details the Windows and Apple optimizations.
 
 ## Native compiler
 

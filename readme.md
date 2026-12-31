@@ -2,48 +2,38 @@
 
 **Faster Than Faster Than Light** is an experimental C23 and C++23 compiler fork of [FTLC 0.5.9](https://github.com/rysana-os/ftlc/tree/299d60406e75694077feeba827a2e2b1acdf859a). Its Apple Silicon, Windows x64 and 32-bit code generation paths optimize packed data, variable-length fields, bounded byte comparisons and CRC loops.
 
-[Build](#build) · [Benchmark methods](benchmarks/README.md) · [Native results CSV](study/cycles/results/native.csv) · [Cross-platform results](benchmarks/extended/results/suite.csv) · [Platform guides](#documentation)
+[Build](#build) · [Benchmark methods](benchmarks/README.md) · [Native results CSV](study/windows/results/native.csv) · [Cross-platform results](benchmarks/extended/results/suite.csv) · [Platform guides](#documentation)
 
-## CPU time and cycles on Apple Silicon and Windows
+## Native benchmarks on Windows and Apple Silicon
 
-[All ten workloads and charts](study/cycles/results/summary.md) · [Assembly and timing study](study/cycles/README.md) · [Reproduce the measurements](study/cycles/README.md#reproduce)
+[Timing, instruction and cycle tables](study/windows/results/summary.md) · [Assembly and methodology](study/windows/README.md) · [Reproduce the measurements](study/windows/README.md#reproduce)
 
-FTFTLC now packs four opposing pairs of fluid populations into ARM64 NEON vectors, decodes variable-length integers with constant shifts on both targets and reuses the winning child value in x64 heapsort. The ten benchmark sources and standard inputs are unchanged.
+FTFTLC had the lowest median CPU time on **8 of 10 Windows workloads**. It sorted the standard 1,024-element heap in **4.628 µs**, 3.45% less CPU time than GCC. GCC won the additional heap tests near 2,816 elements, and Clang won at 4,096. FIR uses four independent AVX2 accumulators. The JSON scanner classifies 32 bytes at once and the lookup loop folds address arithmetic into its loads. Fluid dynamics packs the four opposing pairs in each lattice cell. GCC led on gzip. GCC and Clang were effectively tied for histogram.
 
-Each number below is **median process CPU time in µs per complete task**. Lower is better. All five compilers built the same worker at `-O3` and ran together on each host. The prior column is [FTFTLC at 8296fde](https://github.com/mitgor/ftftlc/commit/8296fdea08c0977ee8e0e023dc547236d0ac611e), rebuilt and measured alongside the new version.
+![CPU time on Windows Ryzen and Apple M4 Max](study/windows/results/cpu_us.svg)
 
-| Host and workload | FTFTLC | Prior | FTLC | Clang | GCC | Change vs prior |
-|---|---:|---:|---:|---:|---:|---:|
-| M4 Max fluid simulation | **15.076** | 22.522 | 22.226 | 18.916 | 18.538 | −33.1% |
-| M4 Max varints | **3.843** | 4.603 | 6.418 | 4.467 | 5.158 | −16.5% |
-| Ryzen 9 9950X3D heapsort | 11.264 | 15.631 | 15.680 | 11.063 | **4.807** | −27.9% |
-| Ryzen 9 9950X3D varints | **2.129** | 2.209 | 4.117 | 3.328 | 5.190 | −3.6% |
+### Windows x64 on Ryzen 9 9950X3D
 
-Fluid simulation on Apple fell from **67,909 to 45,564 cycles**. Varints fell from **14,262 to 11,877 cycles**. Windows reports process cycle accounting units. Each worker warms up for three CPU seconds and measures at least twenty more. The [full results](study/cycles/results/native.csv) include elapsed time, sample variability, scheduling share and instructions. Input order, core placement and competing load can change these comparisons.
+Each result is median process CPU time in **µs per complete task**. Lower is better. All four compilers built the same source at `-O3` and ran concurrently. Each worker used three CPU seconds to warm up and ten samples of at least two CPU seconds each. Clocks, scheduling and branch predictability can change the ranking, especially for small gaps.
 
-![CPU time and cycles across ten tasks on Apple Silicon](study/cycles/results/apple.svg)
-
-[Windows chart, timing tables and input sensitivity](study/cycles/results/summary.md#ryzen-9-9950x3d)
-
-## Earlier native benchmarks on Apple Silicon and Windows
-
-[Compare CPU time and instructions](benchmarks/native10/results/summary.md) · [Assembly and timing analysis](benchmarks/native10/README.md) · [Reproduce the measurements](benchmarks/native10/reproduce.md)
-
-FTFTLC now blends four pixels at a time, simplifies packed byte loads and turns eligible byte tests into a membership table. The original nine inputs and kernels are unchanged. A tenth test simulates liquid flow in a channel with a D2Q9 two-relaxation-time lattice Boltzmann solver.
-
-The table shows reductions against the previous FTFTLC build in the first concurrent run. All five versions ran together on each host. Each worker warmed up for three CPU seconds and then used at least 20 CPU seconds for measurement. Windows instruction counts come from separate DynamoRIO runs.
-
-| Task | M4 Max instructions | M4 Max CPU time | Ryzen 9 9950X3D instructions | Ryzen CPU time |
+<!-- windows-native -->
+| Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Alpha compositing | −78.0% | −82.0% | −83.6% | −82.4% |
-| JSON structural scan | −16.0% | −8.0% | −40.2% | −16.4% |
-| Varint decoding | −21.3% | −26.7% | −32.1% | −46.2% |
+| Heapsort | **4.628** | 15.614 | 11.054 | 4.794 |
+| FIR | **1.294** | 8.949 | 6.321 | 11.029 |
+| Fluid | **13.425** | 18.513 | 20.650 | 19.203 |
+| JSON scan | **3.003** | 9.722 | 7.274 | 7.064 |
+| Lookup | **2.047** | 2.584 | 2.353 | 2.525 |
+| Decimal | **2.949** | 6.196 | 4.950 | 5.639 |
+| Histogram | 3.049 | 3.048 | **2.561** | 2.567 |
+| Gzip | 115.825 | 129.408 | 118.733 | **105.647** |
+| Composite | **0.683** | 3.863 | 1.467 | 3.685 |
+| Varints | **2.117** | 4.084 | 3.306 | 5.154 |
+<!-- windows-native -->
 
-The Mac was heavily loaded. FIR, gzip and composite spent substantial time on efficiency cores. [Repeat runs](benchmarks/native10/results/summary.md#apple-repeats-for-mixed-and-efficiency-core-runs) show how placement changes the timings. With 96% of FTFTLC instructions on performance cores, the repeat took **0.893 µs** per 2,048 pixels against **1.184 µs** for Clang and **3.621 µs** for the prior fork. Apple varint decoding retired 22% fewer instructions than Clang while using about 2% more cycles. [The counter breakdown](benchmarks/native10/README.md#what-the-apple-counters-show) explains why.
+[See dynamic instructions on both hosts](study/windows/results/instructions.svg) and [download all measurements](study/windows/results/native.csv), including wall time, variability, scheduling share and Apple performance-core share. Windows cycle units come from the OS. Its instruction counts come from separate DynamoRIO runs. The Mac had substantial concurrent load. See the [additional Windows inputs](study/windows/results/summary.md#additional-windows-inputs) for heap size, key distribution and input order effects.
 
-![CPU time and dynamic instructions for ten tasks on Apple Silicon](benchmarks/native10/results/apple.svg)
-
-[Windows chart and tables](benchmarks/native10/results/summary.md#ryzen-9-9950x3d)
+The [previous native studies](study/cycles/README.md) preserve the earlier compiler comparisons and raw measurements.
 
 ## Earlier cross-platform benchmarks
 
@@ -97,18 +87,15 @@ Apple counts are rounded medians of hardware instructions retired by a native wo
 
 ## Build
 
-Run the following from the source root. The build downloads and checks the corresponding upstream FTLC bootstrap against [checksums.txt](checksums.txt). The reference host is Apple Silicon macOS. The script also has Linux x86-64 and AArch64 bootstrap paths.
+The build scripts fetch FTLC 0.5.9 if needed and verify the host bootstrap against [checksums.txt](checksums.txt). Use the script for your host from the checkout root. The optional second command compiles your own source.
 
-```sh
-sh build.sh
-build/ftftlc --version
-printf 'int main(void) { return 0; }\n' > build/hello.c
-build/ftftlc -O3 build/hello.c -o build/hello
-build/hello
-```
+| Host | Build FTFTLC | Compile a C program |
+|---|---|---|
+| Apple Silicon macOS | `sh build-macos.sh` | `build/ftftlc -O3 hello.c -o hello` |
+| Linux x86-64 or ARM64 | `sh build-linux.sh` | `build/ftftlc -O3 hello.c -o hello` |
+| Windows x64 PowerShell | `./build-windows.ps1` | `./build/ftftlc.exe -O3 hello.c -o hello.exe` |
 
-- **`build/ftftlc`** compiles native programs. On Apple Silicon the default build includes the speed profile.
-- **`build/ftftlc-ilp32`** emits LLVM IR for IA-32 and embedded targets. It supports a restricted freestanding integer subset. Use a matching `llc`, linker and target startup code to produce a binary.
+The x64 bootstrap requires AVX2 and BMI2. [Build options and examples](docs/ftftlc.md) cover local bootstrap files and compiling in one command. On macOS and Linux, `sh build.sh` selects the native host automatically and also builds `build/ftftlc-ilp32` for IA-32 and embedded targets. The exporter supports a restricted freestanding integer subset. Use a matching `llc`, linker and target startup code to produce a binary.
 
 ```sh
 build/ftftlc-ilp32 -S -O3 --emit-ia32=i486 build/hello.c > build/i486.ll
@@ -123,7 +110,7 @@ build/ftftlc-ilp32 -S -O3 --emit-mcu-fast=esp32s3 build/hello.c > build/s3.ll
 |---|---|
 | [Benchmark protocol](benchmarks/README.md) | Reproduce the original five workloads and verify the charts |
 | [Consumer and server study](benchmarks/extended/README.md) | Four additional tasks, workload research and combined results across eleven targets |
-| [Native benchmarks](benchmarks/native10/README.md) | Apple Silicon and Windows x64, assembly, CPU timing, input sensitivity and fluid dynamics |
+| [Native benchmarks](study/windows/README.md) | Apple Silicon and Windows x64, assembly, CPU timing, input sensitivity and fluid dynamics |
 | [Apple Silicon FIR and histogram](study/word_loops/README.md) | NEON vectorization, independent counters, code size and native timings |
 | [Apple Silicon gzip](study/arm64/README.md) | ARM64 instruction selection, packed stores and native timing |
 | [80386, 80486 and Pentium](study/x86/README.md) | IA-32 assembly, string operations, pairing and cycle estimates |
