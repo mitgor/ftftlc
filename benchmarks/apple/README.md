@@ -2,6 +2,8 @@
 
 [All 15 results](results.md) · [Raw counters and hashes](performance.json) · [Escape disassembly](escape.asm) · [Backend source](../../src/arch/byte_tables.h)
 
+This report covers the URI escape change. See the [subsequent Q8 study](q8/README.md) for early vector stores and [new measurements of all 15 workloads](q8/results.md).
+
 ## NGINX URI escaping
 
 The [C worker](../compute/kernels.c) applies the NGINX URI component rules to 8,192 bytes. It emits 12,432 bytes plus a length word. Of the 8,192 inputs, 2,120 expand to a percent sign and two hex digits. The [fixture](../compute/fixtures.py) includes every byte value, ASCII paths, query strings and UTF-8. Python's URI quoting function supplies the reference. These are repeated calls on resident data. The test measures one compute kernel and excludes HTTP processing and network I/O.

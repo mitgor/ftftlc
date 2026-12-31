@@ -20,6 +20,8 @@ On an Apple M4 Max, FTFTLC recorded the **lowest median process CPU time, cycles
 * **NGINX hashing** took 1.9079 µs for 512 field names, down 37.2%. The ARM64 backend uses four weighted lookup tables and one multiply-add per four bytes. This increased the size of the C worker.
 * **Q8** took 0.1196 µs per 256 blocks versus 0.1222 µs for both Clang and GCC. The 0.49% CPU-time change from the previous FTFTLC is within sample variation. In a separate [alternating test](study/apple_neon/README.md#q8-scheduling), earlier stores reduced cycles in all ten pairs.
 
+The [separate performance-core study](benchmarks/apple/q8/README.md) measured the same Q8 schedule with a different sampling rule. It found a [1.00% CPU-time reduction](benchmarks/apple/q8/results.md#paired-q8-cpu-time-in-ns-per-call) and a [0.79% reduction in a continuous control](benchmarks/apple/q8/results.md#continuous-q8-control). Compare each result with its own control.
+
 See the [assembly and control measurements](study/apple_neon/README.md), [URI escape study](benchmarks/apple/README.md) and [ARM64 target settings](benchmarks/compute/README.md#apple-silicon-and-linux).
 
 ### Windows x64

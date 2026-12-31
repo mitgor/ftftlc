@@ -51,6 +51,8 @@ The median fell from 47,599 to 39,690 instructions and from 9,395 to 5,923 cycle
 
 [Apple Clang](loops.asm#L792) and [GCC](loops.asm#L1080) use two `SDOT` instructions, a horizontal `ADDV` and one word store per output. FTFTLC already used paired loads and four independent dot products. The [old schedule](loops.asm#L482) retained four result vectors for two paired stores at the end of each 16-block group.
 
+The [parallel Q8 study](../../benchmarks/apple/q8/README.md) landed this same scheduling change on main while this comparison was underway. Our control is the PR #6 build, before either change. Rebuilding after integrating main reproduced the compiler and all three timed FTFTLC workers byte for byte.
+
 The [new schedule](../../src/arch/a64/byte_windows.h) releases each four-result vector immediately. At [the first store](loops.asm#L36), the same SIMD registers become available for the next group.
 
 ```asm

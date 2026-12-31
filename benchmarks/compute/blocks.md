@@ -6,6 +6,8 @@ The [final Q8 and SAD machine code](results/asm/blocks.asm) was extracted from t
 
 ## Q8 scheduling
 
+This section documents the paired-store build. The [subsequent P-core study](../apple/q8/README.md) retains the 16-block group and issues each vector store as soon as four dot products are ready.
+
 [Apple Clang](results/asm/clang.asm#L1) and [GCC](results/asm/gcc.asm#L1) both process one 32-byte block at a time with an `LDP` for one plane and two `LDR` instructions for the other. Two `SDOT` operations feed `ADDV`, followed by a single-lane store. The [previous FTFTLC](results/asm/ftftlc.asm#L1) already used paired loads on both planes and three `ADDP` operations to finish four sums. It still performed two separate vector stores for every eight blocks. The entry guard masked pointer tags and compared both input spans to the output, even for separately allocated global arrays.
 
 The [updated pass](../../src/arch/a64/byte_windows.h) computes a maximum safe block count for distinct global objects from the input size, second-plane offset, stride and output size. The count proves the input subscript cannot wrap and both reads stay within one object distinct from the output. Other pointers retain the full range checks. Short, overlapping or leftover blocks use the original loop. This allows adjacent 128-bit results to wait for a single paired store.

@@ -127,9 +127,11 @@ struct Dots {
         // halves of long SADs between two independent UDOT chains.
         const bool split = sad && stride >= 64;
         const int batch = min(stride / 16, 2);
-        // Release all four accumulators after each 32-byte dot group.
-        // The range check above proves stores cannot affect later reads.
-        const bool streaming = target_os_macos && !sad && stride == 32;
+        // A 32-byte dot consumes two load pairs per result. Issue each
+        // completed vector before starting the next eight load pairs,
+        // so the allocator can reuse all four accumulators immediately.
+        // The range guard excludes writes into either input plane.
+        const bool streaming = !sad && stride == 32;
         Inst* results[4];
         for (int j = 0; j < group; j += 4) {
             Inst* acc[4];

@@ -49,3 +49,18 @@ awk '
             !seen["other_mask"] || lengths["other_mask"]) exit 1
     }
 ' "$dir/edges.ir"
+
+# In the full-sized Q8 loop, each four-result vector is stored before
+# the next group of dot products. Ignore register choices and addresses.
+build/ftftlc -O3 benchmarks/compute/kernels.cpp -o "$dir/q8-schedule"
+otool -tvV "$dir/q8-schedule" > "$dir/q8-schedule.s"
+awk '
+    $2 == "sdot.4s" { dots++ }
+    dots && $2 == "addp.4s" { pairs++ }
+    dots && $2 == "str" && $3 ~ /^q/ {
+        if (dots != 8 || pairs != 3) exit 1
+        dots = pairs = 0
+        if (++groups == 4) exit
+    }
+    END { if (groups != 4) exit 1 }
+' "$dir/q8-schedule.s"

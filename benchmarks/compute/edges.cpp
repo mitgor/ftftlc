@@ -18,6 +18,19 @@ static Kernel volatile dot = q8, gradient = sobel, large = large_weights;
 
 int main() {
     static U storage[10000];
+    // A premature four-result store would replace bytes needed by the
+    // next quartet. Cover both planes and a disjoint, unaligned input.
+    static const U offsets[] = {32, 33, 2080, 2081, 4098};
+    static const U lengths[] = {3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 255, 256, 257};
+    for (U offset : offsets) {
+        for (U n : lengths) {
+            Byte *bytes = reinterpret_cast<Byte *>(storage);
+            for (U i = 0; i < 17424; ++i)
+                bytes[i] = (i / 32 + n) % 3 ? (Byte)(i * 13 + n) : (i < 8192 ? 128 : 127);
+            if (dot(bytes + 1, n, storage + offset) != (n > 256 ? 0u : n) ||
+                fwrite(bytes, 1, 17424, stdout) != 17424) return 4;
+        }
+    }
     for (U i = 0; i < 64; ++i) input[i] = 255;
     if (large(input, 1, output) != 125 || fwrite(output, 4, 126, stdout) != 126) return 3;
     for (U offset = 0; offset < 4; ++offset) {
