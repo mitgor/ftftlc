@@ -6,9 +6,9 @@
 
 ## Native benchmarks on Windows and Apple Silicon
 
-[Timing, instruction and cycle tables](study/windows/results/summary.md) · [Apple assembly](study/apple_scan/README.md) · [Windows assembly](study/windows/README.md) · [Reproduce the measurements](study/windows/README.md#reproduce)
+[Timing, instruction and cycle tables](study/windows/results/summary.md) · [Apple assembly](study/apple_probe/README.md) · [Windows assembly](study/windows/README.md) · [Reproduce the measurements](study/windows/README.md#reproduce)
 
-On the Apple M4 Max, FTFTLC had the lowest median CPU time on **nine of ten** tasks and the fewest retired instructions on **eight**. Decimal was effectively tied with FTLC. Clang led lookup. Against the fastest competing compiler on each task, FTFTLC used **71.1% less CPU time for JSON structural scanning**, **58.6% less for gzip** and **8.6% less for heapsort**. The [paired Apple test](study/apple_scan/README.md#isolating-the-change) measures how much of the gain came from the latest compiler changes.
+On the Apple M4 Max, FTFTLC recorded the **lowest median process CPU time, cycle count and retired instruction count on all ten standard tasks**. Lookup took **2.979 µs** per 2,048 queries, 9.6% less CPU time than Apple Clang. Decimal conversion took **2.322 µs** per 2,048 values, 52.2% less than upstream FTLC and 60.9% less than Clang. The [ARM64 study](study/apple_probe/README.md) compares the previous compiler on the same machine and tests two other table occupancies. FTFTLC used 2.9% more CPU time than Clang at 25% occupancy and 33.9% less at 87.5%. The standard heapsort instruction count was within 0.13% of Clang’s.
 
 On the Ryzen 9 9950X3D, FTFTLC recorded the lowest median process CPU time on **all ten standard workloads** and the lowest estimated instruction count on **nine**. Clang used fewer instructions on lookup. These results apply to the repeated inputs and compiler defaults tested here.
 
@@ -25,16 +25,16 @@ Each result is median process CPU time in **µs per complete task**. Lower is be
 <!-- apple-native -->
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **8.954** | 9.798 | 11.364 | 11.611 |
-| FIR | **1.458** | 9.461 | 1.815 | 7.569 |
-| Fluid | **11.495** | 17.024 | 14.405 | 14.408 |
-| JSON scan | **3.226** | 11.457 | 11.174 | 13.278 |
-| Lookup | 3.652 | 3.676 | **3.500** | 4.274 |
-| Decimal | **4.695** | 4.700 | 5.757 | 6.259 |
-| Histogram | **2.723** | 3.251 | 3.012 | 3.097 |
-| Gzip | **50.396** | 148.704 | 132.046 | 121.853 |
-| Composite | **0.733** | 2.906 | 0.966 | 2.879 |
-| Varints | **3.306** | 5.579 | 3.870 | 4.442 |
+| Heapsort | **10.240** | 11.033 | 12.777 | 13.126 |
+| FIR | **1.798** | 11.582 | 2.229 | 9.251 |
+| Fluid | **13.181** | 19.499 | 16.570 | 16.449 |
+| JSON scan | **3.668** | 12.612 | 12.144 | 14.649 |
+| Lookup | **2.979** | 3.487 | 3.297 | 4.064 |
+| Decimal | **2.322** | 4.858 | 5.945 | 6.457 |
+| Histogram | **3.805** | 4.571 | 4.227 | 4.354 |
+| Gzip | **59.411** | 172.888 | 153.126 | 142.701 |
+| Composite | **0.926** | 3.724 | 1.214 | 3.712 |
+| Varints | **3.378** | 5.663 | 4.005 | 4.599 |
 <!-- apple-native -->
 
 ### Windows x64 on Ryzen 9 9950X3D
@@ -136,6 +136,7 @@ build/ftftlc-ilp32 -S -O3 --emit-mcu-fast=esp32s3 build/hello.c > build/s3.ll
 | [Benchmark protocol](benchmarks/README.md) | Reproduce the original five workloads and verify the charts |
 | [Consumer and server study](benchmarks/extended/README.md) | Four additional tasks, workload research and combined results across eleven targets |
 | [Native benchmarks](study/windows/README.md) | Apple Silicon and Windows x64, assembly, CPU timing, input sensitivity and fluid dynamics |
+| [Apple Silicon lookup and decimal](study/apple_probe/README.md) | ARM64 probe loops, delimiter handling, table occupancy and measured time |
 | [Apple Silicon heapsort, JSON and gzip](study/apple_scan/README.md) | ARM64 conditional selects, NEON masks, CRC initialization and a paired timing test |
 | [Apple Silicon FIR and histogram](study/word_loops/README.md) | NEON vectorization, independent counters, code size and native timings |
 | [Apple Silicon gzip](study/arm64/README.md) | ARM64 instruction selection, packed stores and native timing |

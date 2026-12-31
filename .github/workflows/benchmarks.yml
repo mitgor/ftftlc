@@ -16,6 +16,7 @@ jobs:
       - run: python3 study/cycles/publish.py
       - run: python3 study/windows/publish.py
       - run: python3 study/apple_scan/compare.py
+      - run: python3 study/apple_probe/compare.py
       - run: python3 study/lx_words/report.py
       - run: sh -n benchmarks/extended/arm-link.sh
       - run: sh -n build.sh && sh -n build-linux.sh && sh -n build-macos.sh && sh -n benchmarks/run.sh
@@ -31,7 +32,7 @@ jobs:
           FTLC_VERIFY_IR: "1"
       - run: ./build/verify
   macos-arm64:
-    runs-on: macos-15
+    runs-on: macos-latest
     env:
       FTLC_NOCACHE: "1"
     steps:

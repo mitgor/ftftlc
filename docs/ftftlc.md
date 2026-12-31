@@ -40,7 +40,7 @@ build/version
 
 At `-O3` on Apple Silicon the compiler can vectorize a contiguous integer sum of products across neighboring outputs. It can also split a byte histogram across four counter arrays when it proves the full 256-bin initialization and checks the input range for overlap. The latter transformation adds 3 KiB of stack per invocation in the reference program, including calls that take the scalar path. For stack-constrained code, check the generated frame size. The [ARM64 study](../study/word_loops/README.md) includes the loop disassemblies, limits and results.
 
-The current macOS ARM64 build also recognizes bounded child selection, quoted byte scans and reflected IEEE CRC table initialization. The [Apple Silicon study](../study/apple_scan/README.md) shows the generated assembly, code size and results. Build from source for these changes.
+The current macOS ARM64 build also recognizes bounded child selection, quoted byte scans and reflected IEEE CRC table initialization. The [Apple Silicon study](../study/apple_scan/README.md) shows the generated assembly, code size and results. The [lookup and decimal study](../study/apple_probe/README.md) covers scaled byte offsets in linear probing and guarded unrolling for radix accumulation. Build from source for these changes.
 
 The 0.1 packages passed native smoke tests on macOS ARM64, Windows x64, Linux x64 and Linux ARM64. The exporter emitted LLVM IR for each listed target on each host. The current [native measurements](../study/windows/results/summary.md) cover Windows x64 and Apple Silicon. The [inherited build notes](build.md) describe their target conventions. Inherited examples use the original compiler name and original release assets.
 
