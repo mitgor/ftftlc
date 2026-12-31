@@ -43,7 +43,14 @@ build/ftftlc -O3 --emit-ir benchmarks/compute/edges.c > "$dir/edges.ir"
 awk '
     /^func / { fn = $2; sub(/[.(].*/, "", fn); seen[fn] = 1 }
     / = Shr .*, 24$/ { lengths[fn]++ }
+    /:i64 = Select .*, 0$/ { masked[fn]++ }
+    /:i64 = Mul .*, 4228250625$/ { grouped[fn]++ }
     END {
+        # Two four-byte windows with three optional terms in the last one.
+        # An extra live byte still requires a scalar exit after grouping.
+        if (lengths["nginx_hash"] != 2 || masked["nginx_hash"] != 3 ||
+            grouped["seeded"] != 1 || masked["seeded"] != 3 ||
+            grouped["last_byte"] != 1 || masked["last_byte"]) exit 1
         if (lengths["nginx_escape"] != 8 || lengths["plain"] != 8 ||
             !seen["mutable"] || lengths["mutable"] ||
             !seen["other_mask"] || lengths["other_mask"]) exit 1

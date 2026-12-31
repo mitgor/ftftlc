@@ -86,7 +86,63 @@ static int tails(void) {
     return 0;
 }
 
+/* Variable start, maximum grouped factor and nonzero seed.
+   The second loop also exposes its last translated byte at the exit. */
+#define REDUCE(name, extra)                                                \
+static U name(const Byte *data, U n, U *out) {                             \
+    uint64_t h = UINT64_MAX - n;                                           \
+    U x = 777;                                                             \
+    for (U i = data[0] & 7; i < n; ++i) {                                 \
+        x = data[i];                                                       \
+        if (x - 1 <= 30) x += 17;                                          \
+        h = h * 255 + x;                                                   \
+    }                                                                      \
+    out[0] = (U)h;                                                         \
+    out[1] = (U)(h >> 32);                                                 \
+    out[2] = extra;                                                        \
+    return 3;                                                              \
+}
+REDUCE(seeded, n)
+REDUCE(last_byte, x)
+#undef REDUCE
+static Kernel volatile reductions[] = {seeded, last_byte};
+
+static int hash_edges(void) {
+    for (U len = 0; len < 256; ++len) {
+        for (U offset = 0; offset < 4; ++offset) {
+            Byte *src = input + offset;
+            src[0] = (Byte)len;
+            for (U i = 0; i < len; ++i) src[i + 1] = (Byte)(i * 13 + len + offset);
+            src[len + 1] = 0;
+            src[len + 2] = 1;
+            src[len + 3] = 'Z';
+            if (hash(src, 3, output) != 6 || fwrite(output, 4, 6, stdout) != 6) return 1;
+            for (U j = 0; j < 2; ++j)
+                if (reductions[j](src, len + 3, output) != 3 || fwrite(output, 4, 3, stdout) != 3) return 1;
+        }
+    }
+
+    /* A field that ends exactly at the input limit, then two invalid batches. */
+    for (U i = 0; i < sizeof input; ++i) input[i] = 255;
+    if (hash(input, 64, output) != 128 || fwrite(output, 4, 128, stdout) != 128) return 1;
+    if (hash(input, 65, output) || hash(input, 513, output)) return 1;
+    input[0] = 254;
+    if (hash(input, 65, output)) return 1;
+
+    /* The first result overwrites the next length. A later field must
+       observe those stores even if the new length is larger. */
+    Byte *bytes = (Byte *)output;
+    for (U len = 5; len <= 12; ++len) {
+        for (U i = 0; i < 288; ++i) bytes[i] = (Byte)(i * 7);
+        Byte *src = bytes + 15 - len;
+        src[0] = (Byte)len;
+        if (hash(src, 2, output + 4) != 4 || fwrite(bytes, 1, 288, stdout) != 288) return 1;
+    }
+    return 0;
+}
+
 int main(void) {
+    if (hash_edges()) return 8;
     if (tails()) return 7;
     /* Check every tail, overlapping writes into future blocks of either
        plane, maximum differences, and an unaligned but disjoint input. */
