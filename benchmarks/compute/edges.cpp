@@ -21,10 +21,10 @@ int main() {
     for (U i = 0; i < 64; ++i) input[i] = 255;
     if (large(input, 1, output) != 125 || fwrite(output, 4, 126, stdout) != 126) return 3;
     for (U offset = 0; offset < 4; ++offset) {
-        for (U n = 0; n <= 17; ++n) {
+        for (U n = 0; n <= (offset ? 255u : 256u); ++n) {
             for (U i = 0; i < sizeof input; ++i) input[i] = (Byte)(i * 73 + i / 7);
             U count = dot(input + offset, n, output);
-            if (count != n || fwrite(output, 4, 18, stdout) != 18) return 1;
+            if (count != n || fwrite(output, 4, 257, stdout) != 257) return 1;
         }
         for (U where = 0; where < 4; ++where) {
             // Write over a future pixel, the next row, the bottom row or outside the image.

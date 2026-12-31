@@ -1,5 +1,7 @@
 # Ten C workloads on Apple Silicon and Windows x64
 
+For current runs, the [standard suite](../README.md#standard-native-suite) includes these ten tasks and five application kernels. The measurements below preserve the original ten-task comparison.
+
 [Tables and charts](results/summary.md) · [Per-operation CSV](results/native.csv) · [Apple samples](results/apple.json) · [Windows samples](results/windows.json) · [Windows instruction counts](results/trace.json)
 
 All four compilers built the [same worker](worker.c) at `-O3` on each machine. A fifth build measures the [previous FTFTLC](https://github.com/mitgor/ftftlc/commit/9ffe706434315aae56d10de224352108bcfb6b36) under the same conditions. The [first five](../suite/kernels.c), the [four additional kernels](../extended/operations.c), the [pinned gzip implementation](../../study/prepare.py) and their existing fixture generators are unchanged. The new driver combines them with one new fluid simulation. There is no profile feedback or explicit target tuning in the worker build.

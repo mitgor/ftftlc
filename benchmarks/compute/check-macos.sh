@@ -34,3 +34,5 @@ for lang in c cpp; do
     cmp "$dir/reference.bin" "$dir/no-dot.bin"
 done
 grep -Eq '[[:space:]]zip1\.8h' "$dir/edges.cpp.s"
+# The wide SAD loop processes four 256-byte blocks, 16 vectors each.
+test "$(grep -Ec '[[:space:]]uabd[.[:space:]]' "$dir/edges.c.s")" -ge 64
