@@ -1,5 +1,9 @@
 # Using FTFTLC
 
+## Release downloads
+
+[FTFTLC 0.1](https://github.com/mitgor/ftftlc/releases/tag/v0.1.0) includes four host archives. Match the archive to the computer that runs the compiler. Compare its SHA-256 with the published `SHA256SUMS` before extracting it. Each package includes a native driver and a separate exporter. The drivers retain the upstream-based build identifier `0.5.9-ftftlc.1`. The 0.1 tag predates the new Windows histogram, checksum and heap passes. Build this checkout to reproduce the current measurements.
+
 ## Building on each host
 
 The entry points below build the native driver and optionally pass compiler arguments through to it. Run the command for your system from the checkout root. Omit the arguments after the script name to build only. The first run downloads the host's FTLC 0.5.9 bootstrap and checks its SHA-256 against [checksums.txt](../checksums.txt). The resulting FTFTLC executable has its own hash.
@@ -20,7 +24,7 @@ The [macOS](../build-macos.sh) and [Linux](../build-linux.sh) scripts share [bui
 ./hello.exe
 ```
 
-The [Windows script](../build-windows.ps1) produces the native driver `build/ftftlc.exe`. To use an existing upstream x64 Windows release, pass `-Bootstrap ./ftlc.exe`. It must match the pinned checksum. The default cache location for the downloaded bootstrap is `build/ftlc-x64-windows.exe`. The x64 host requires AVX2 and BMI2. The Windows build uses the experimental host runtime.
+The [Windows script](../build-windows.ps1) produces the native driver `build/ftftlc.exe`. Run `./build-windows.ps1 -ExportILP32` to also build `build/ftftlc-ilp32.exe` with the same options used for the Windows release package. To use an existing upstream x64 Windows release, pass `-Bootstrap ./ftlc.exe`. It must match the pinned checksum. The default cache location for the downloaded bootstrap is `build/ftlc-x64-windows.exe`. The x64 host requires AVX2 and BMI2. The Windows build uses the experimental host runtime.
 
 To test a build without a sample program, compile [the edge cases](../study/windows/verify.c) at `-O3` in place of `hello.c` and run the output. The [native study](../study/windows/README.md) details the Windows and Apple optimizations.
 
@@ -36,7 +40,7 @@ build/version
 
 At `-O3` on Apple Silicon the compiler can vectorize a contiguous integer sum of products across neighboring outputs. It can also split a byte histogram across four counter arrays when it proves the full 256-bin initialization and checks the input range for overlap. The latter transformation adds 3 KiB of stack per invocation in the reference program, including calls that take the scalar path. For stack-constrained code, check the generated frame size. The [ARM64 study](../study/word_loops/README.md) includes the loop disassemblies, limits and results.
 
-The native reference build was tested on macOS ARM64. Linux x86-64 and AArch64 bootstrap cases are included and untested in this release. The upstream source also retains its Windows and WASI backends. Those hosts have no rows in this gzip study. The [inherited build notes](build.md) describe their target conventions. Inherited examples use the original compiler name and original release assets.
+The 0.1 packages passed native smoke tests on macOS ARM64, Windows x64, Linux x64 and Linux ARM64. The exporter emitted LLVM IR for each listed target on each host. The current [native measurements](../study/windows/results/summary.md) cover Windows x64 and Apple Silicon. The [inherited build notes](build.md) describe their target conventions. Inherited examples use the original compiler name and original release assets.
 
 ## Experimental ILP32 exporter
 
