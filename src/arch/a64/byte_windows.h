@@ -1,6 +1,6 @@
 // MIT License, see LICENSE
 #pragma once
-#include "arch/a64/differences.h"
+#include "arch/differences.h"
 
 namespace Ftl::Backend::ByteWindows {
 // Combine four independent dot products or SADs into one word-vector store.

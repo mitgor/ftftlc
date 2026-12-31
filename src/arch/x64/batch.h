@@ -1,6 +1,6 @@
 // MIT License, see LICENSE
 #pragma once
-#include "arch/byte_window.h"
+#include "arch/differences.h"
 
 namespace Ftl::Backend::ByteWindows {
 // Fuse the horizontal sums of four consecutive reductions. A pair of
@@ -114,15 +114,25 @@ struct Batch {
                 require(separate(init, p, size, dst, output));
         }
         Inst* limit = plus(init, dst, output);
+        // A 32-byte signed dot fits in two YMM loads. Split x into
+        // (x & 127) - (x & 128) to avoid four widening loads.
+        const bool split = !sad && stride == 32;
+        auto splat = [&](i32 word) -> Inst* {
+            if (!split) return nullptr;
+            Inst* v = init.make(Op::Splat, Ty::V256, {init.constant(Ty::I32, word)});
+            v->mem = Ty::I32;
+            return v;
+        };
+        Inst *low = splat(0x7f7f7f7f), *high = splat(i32(0x80808080)), *ones = splat(0x10001);
         init.end(safe, wide, c.body);
         wide->preds = {c.pre, wide};
         Inst* a = loop.make(Op::Phi, Ty::I64, {src});
         Inst* out = loop.make(Op::Phi, Ty::I64, {dst});
         auto load = [&](i64 off) {
-            Ty t = sad ? Ty::V256 : Ty::V128;
+            Ty t = sad || split ? Ty::V256 : Ty::V128;
             Inst* l = loop.load(t, t, loop.offset(a, off));
             l->set_align(1);
-            if (sad) return l;
+            if (sad || split) return l;
             Inst* w = loop.make(Op::VOp, Ty::V256, {l});
             w->imm = x86_vop_pmovx_ymm(true, 0);
             w->mem = Ty::I16;
@@ -135,21 +145,37 @@ struct Batch {
             return v;
         };
         auto pairs = [&](Inst* x, Inst* y) { return bin(Op::VOp, ymm | (1 << vop_map_shift) | 2, Ty::I32, x, y); };
-        Inst* acc[4];
+        Inst* acc[2];
+        Inst* halves[2];
         for (int j = 0; j < 4; ++j) {
             Inst* r = nullptr;
-            for (int k = 0; k < stride; k += sad ? 32 : 16) {
+            for (int k = 0; k < stride; k += sad || split ? 32 : 16) {
                 int at = j * stride + k;
                 Inst *x = load(at), *y = load(gap + at);
+                if (split) {
+                    // VPMADDUBSW is exact here: each pair lies in
+                    // [-32768, 32512]. Widen before subtracting because
+                    // two (-128)*(-128) terms already sum to 32768.
+                    auto sum = [&](Inst* mask) {
+                        Inst* part = bin(Op::And, 0, Ty::I32, x, mask);
+                        Inst* prod = bin(Op::VOp, ymm | (1 << vop_map_shift) | 4, Ty::I16, part, y);
+                        return bin(Op::VOp, ymm | 0xf5, Ty::I32, prod, ones);
+                    };
+                    Inst* lo = sum(low);
+                    Inst* hi = sum(high);
+                    r = bin(Op::Sub, 0, Ty::I32, lo, hi);
+                    break;
+                }
                 Inst* term = sad ? bin(Op::VSad, 0, Ty::I8, x, y) : bin(Op::VOp, ymm | 0xf5, Ty::I32, x, y);
                 r = r ? bin(Op::Add, 0, sad ? Ty::I64 : Ty::I32, r, term) : term;
             }
-            acc[j] = r;
+            // Reduce each adjacent pair promptly to free a YMM register.
+            acc[j & 1] = r;
+            if (j & 1) halves[j / 2] = pairs(acc[0], acc[1]);
         }
         // Each SAD qword sums at most 64 byte differences. Its upper
         // dword is zero so the same horizontal adds work for both forms.
-        Inst *l = pairs(acc[0], acc[1]), *r = pairs(acc[2], acc[3]);
-        Inst* z = pairs(l, r);
+        Inst* z = pairs(halves[0], halves[1]);
         Inst* hi = vec(loop, x86_vop_high128, {z}, Ty::I32);
         Inst* lo = vec(loop, x86_vop_low128, {z}, Ty::I32);
         Inst* result = loop.make(Op::Add, Ty::V128, {lo, hi});
@@ -170,9 +196,13 @@ inline void lower_avx2(const Module& m, Function& f) {
         Window w{};
         Batch d{};
         if (b->in_handler) continue;
-        if (w.match(b))
-            w.emit(f);
-        else if (d.match(f, b))
+        if (w.match(b)) {
+            Differences diffs;
+            if (diffs.match(f, w))
+                diffs.emit(f, w);
+            else
+                w.emit(f);
+        } else if (d.match(f, b))
             d.emit(m, f);
         else
             continue;

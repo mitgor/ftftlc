@@ -16,7 +16,7 @@ These medians include every interval. The [earlier escape study](../../benchmark
 
 ## Sobel
 
-The [old loop](loops.asm#L615) computed eight horizontal and vertical derivatives per iteration. It widened four corner loads independently, performed separate combinations for each derivative and finished six pixels per row in scalar code. The new [ARM64 pass](../../src/arch/a64/differences.h) collects the coefficients of each byte in the two linear expressions. Opposite coefficient pairs share a widening subtraction.
+The [old loop](loops.asm#L615) computed eight horizontal and vertical derivatives per iteration. It widened four corner loads independently, performed separate combinations for each derivative and finished six pixels per row in scalar code. The new [ARM64 pass](../../src/arch/differences.h) collects the coefficients of each byte in the two linear expressions. Opposite coefficient pairs share a widening subtraction.
 
 For example, the top-right and bottom-left samples have coefficients (+1, −1) and (−1, +1) respectively. The compiler can use the same difference with opposite signs in the two outputs. For the [unchanged source](../../benchmarks/compute/kernels.cpp), the resulting arithmetic is
 
