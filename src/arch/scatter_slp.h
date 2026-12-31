@@ -2,6 +2,7 @@
 #pragma once
 #include "arch/word_loops.h"
 #include "ir/neon_vops.h"
+#include "ir/x86_vops.h"
 #include "ir/passes.h"
 
 namespace Ftl::Backend::ScatterSLP {
@@ -188,6 +189,36 @@ struct Builder {
         return v;
     }
 
+    // Join the two halves of a packed butterfly when the adjacent inputs
+    // use a common correction. Keep the final opposite operations separate
+    // to preserve signed zero and the exact operand order.
+    void join_halves(Inst** v) {
+        if (v[0]->op != Op::FSub || v[1]->op != Op::FAdd || v[0]->ops[1] != v[1]->ops[1]) return;
+        Inst *x = v[0]->ops[0], *y = v[1]->ops[0];
+        if (x->op != Op::FSub || y->op != Op::FSub || x->ops[1] != y->ops[1]) return;
+        Inst *lo = x->ops[0], *hi = y->ops[0];
+        if (lo->op != Op::Load || hi->op != Op::Load || lo->ty != Ty::V128 || hi->ty != Ty::V128) return;
+        Inst *a = lo->ops[0], *b = hi->ops[0];
+        if (a->op != Op::Add || b->op != Op::Add || a->ops[0] != b->ops[0] || !a->ops[1]->is_const() ||
+            !b->ops[1]->is_const() || u64(b->ops[1]->imm) - u64(a->ops[1]->imm) != 16)
+            return;
+        Inst* data = ib.load(Ty::V256, Ty::V256, a);
+        data->set_align(1);
+        Inst* correction = x->ops[1];
+        Inst* lower = ib.make(Op::VOp, Ty::V256, {correction});
+        lower->imm = 0x6F | vop_unary | vop_vex | vop_d256;
+        Inst* full = ib.make(Op::VOp, Ty::V256, {lower, correction});
+        full->imm = x86_vop_inserti128_hi;
+        Inst* diff = ib.make(Op::FSub, Ty::V256, {data, full});
+        diff->mem = Ty::F32;
+        for (int j = 0; j < 2; ++j) {
+            Inst* part = ib.make(Op::VOp, Ty::V128, {diff});
+            part->imm = j ? x86_vop_high128 : x86_vop_low128;
+            v[j] = ib.make(v[j]->op, Ty::V128, {part, v[j]->ops[1]});
+            v[j]->mem = Ty::F32;
+        }
+    }
+
     Inst* vector(Pack p) {
         if (--budget < 0) return nullptr;
         for (Inst*& i : p.v) {
@@ -210,14 +241,12 @@ struct Builder {
             p.result = broadcast(a);
         } else if (constants) {
             u32 bits[4];
-            for (int k = 0; k < 4; ++k)
-                bits[k] = std::bit_cast<u32>(f32_value(p.v[k]->fimm));
+            for (int k = 0; k < 4; ++k) bits[k] = std::bit_cast<u32>(f32_value(p.v[k]->fimm));
             p.result = ib.make(Op::VConst, Ty::V128);
             p.result->imm = pool_constant(module, ib.f, reinterpret_cast<const u8*>(bits), sizeof(bits));
         } else if (arithmetic) {
             Pack a{}, b{};
-            for (int k = 0; k < 4; ++k)
-                a.v[k] = p.v[k]->ops[0], b.v[k] = p.v[k]->ops[1];
+            for (int k = 0; k < 4; ++k) a.v[k] = p.v[k]->ops[0], b.v[k] = p.v[k]->ops[1];
             Inst *left = vector(a), *right = vector(b);
             if (!left || !right) return nullptr;
             p.result = ib.make(x->op, Ty::V128, {left, right});
@@ -243,8 +272,10 @@ struct Builder {
                     if (!elt) return nullptr;
                     Inst* v = broadcast(elt);
                     p.result = ib.make(Op::VOp, Ty::V128, {p.result, v});
-                    // Insert one pair of 16-bit lanes at a time.
-                    p.result->imm = 0x0e | (2 << vop_map_shift) | vop_has_imm | (i64(3) << (2 * k + vop_imm_shift));
+                    if constexpr (target_is_x64)
+                        p.result->imm = 0x0c | (2 << vop_map_shift) | vop_has_imm | (i64(1) << (k + vop_imm_shift));
+                    else
+                        p.result->imm = 0x0e | (2 << vop_map_shift) | vop_has_imm | (i64(3) << (2 * k + vop_imm_shift));
                 }
             }
         }
@@ -265,11 +296,11 @@ inline void lower(const Module& m, Function& f) {
         Inst* vectors[2];
         for (int j = 0; j < 2; ++j) {
             Pack p{};
-            for (int k = 0; k < 4; ++k)
-                p.v[k] = r.stores[first + 2 * k + j]->ops[1];
+            for (int k = 0; k < 4; ++k) p.v[k] = r.stores[first + 2 * k + j]->ops[1];
             vectors[j] = gen.vector(p);
         }
         if (!vectors[0] || !vectors[1] || gen.packed < 10) continue;
+        if constexpr (target_is_x64) gen.join_halves(vectors);
         // Materializing a nonuniform vector literal can take several MOVK
         // instructions. Keep it outside the inner loop.
         usize used = 0;
@@ -286,7 +317,10 @@ inline void lower(const Module& m, Function& f) {
             Inst* v = vectors[j % 2];
             if (j >= 2) {
                 v = ib.make(Op::VOp, Ty::V128, {v});
-                v->imm = neon_vop_dup_lane(2, j / 2);
+                if constexpr (target_is_x64)
+                    v->imm = 0x70 | vop_unary | vop_has_imm | (i64(0x55 * (j / 2)) << vop_imm_shift);
+                else
+                    v->imm = neon_vop_dup_lane(2, j / 2);
             }
             Inst* lane = ib.make(Op::VToInt, Ty::F32, {v});
             lane->imm = i64(VToIntKind::LowF32);

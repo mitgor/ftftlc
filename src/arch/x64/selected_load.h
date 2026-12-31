@@ -6,6 +6,123 @@
 namespace Ftl::Backend::SelectedLoad {
 using namespace IR;
 
+// Specialize a bounded binary-tree traversal. At small depths a branch lets
+// the predicted child start the next address calculation early. Retain the
+// paired conditional moves for deeper trees. Dispatch once per descent.
+inline void tree(Function& f, Block* test, Block* single, Block* both, Block* join, Inst* idx, Inst* value, Inst* pick,
+                 Inst* a, Inst* b, usize k) {
+    using WordLoops::rhs;
+    if (test->preds.size() != 2 || test->count_leading(Op::Phi) != 1 || join->terminator()->op != Op::CondBr ||
+        join->count_leading(Op::Phi) != 2)
+        return;
+    Block *pre = test->preds[0], *latch = test->preds[1], *exit = join->succs[0];
+    if (pre->terminator()->op != Op::Br || latch->preds.size() != 1 || latch->preds[0] != join ||
+        latch->terminator()->op != Op::CondBr || latch->succs[0] != test || latch->succs[1] != exit ||
+        join->succs[1] != latch)
+        return;
+    Inst *cmp = test->terminator()->ops[0], *root = test->insts.front(), *left = pick->ops[2], *right = pick->ops[1];
+    if (cmp->op != Op::Ult || cmp->ops[0] != right || !rhs(left, Op::Add, 1) || !rhs(right, Op::Add, 2) ||
+        left->ops[0] != right->ops[0] || !rhs(left->ops[0], Op::Shl, 1) || left->ops[0]->ops[0] != root ||
+        root->ops[1] != idx)
+        return;
+    if (left->block != test || right->block != test || root->ty != Ty::I32 || test->succs[0] != both) return;
+    Inst* bound = cmp->ops[1];
+    // Recover the original extent of a shrinking range to avoid changing
+    // strategies partway through a large input.
+    if (bound->op != Op::Phi || bound->ops.size() != 2) return;
+    Inst* n = bound->ops[0];
+    if (n->op != Op::Phi || n->ops.size() != 2 || n->ops[1] != bound || n->ops[0]->op != Op::Arg ||
+        !rhs(bound->ops[1], Op::Add, -1) || bound->ops[1]->ops[0] != n)
+        return;
+    Inst* length = n->ops[0];
+    if (length->ty != Ty::I32) return;
+    // Bound the cloned region and exclude instructions with implicit
+    // control flow or live-outs that would need a new merge.
+    Vec<Block*> body = {test, single, both, join, latch};
+    auto inside = [&](Block* p) { return contains(body, p); };
+    if (inside(pre) || inside(exit) || pre == exit || !dominates(length->block, pre)) return;
+    for (Block* p : body) {
+        if (p->insts.size() > 32 || p->in_handler) return;
+        for (Inst* i : p->insts)
+            if (!is_pure(i->op) && i->op != Op::Load && i->op != Op::Store && i->op != Op::Phi && i != p->terminator())
+                return;
+    }
+    for (Inst* i : insts_of(f))
+        if (!inside(i->block))
+            for (usize j = 0; j < i->ops.size(); ++j)
+                if (inside(i->ops[j]->block) && (i->block != exit || i->op != Op::Phi || !inside(exit->preds[j])))
+                    return;
+    Vec<Block*> map(f.blocks.size(), nullptr);
+    ValueMap vm(usize(f.next_id));
+    clone_region(f, body, map, vm);
+    for (Block* from : {join, latch}) {
+        usize edge = pred_index(exit, from);
+        exit->preds.push_back(map[from->id]);
+        for (Inst* i : exit->phis()) add_operand(i, vm.get(i->ops[edge]));
+    }
+    pre->take_last();
+    IRBuilder ib(f, pre);
+    // On a Ryzen 9950X3D, repeated random trees crossed over near
+    // 2.8k nodes. This is a cost heuristic only. Both paths are exact.
+    constexpr int max_branch_nodes = 2816;
+    ib.end(ib.cmp(Op::Ule, length, ib.constant(Ty::I32, max_branch_nodes)), test, map[test->id]);
+    Block* take = f.new_block();
+    both->take_last();
+    IRBuilder(f, both).end(pick->ops[0], take, join);
+    take->preds = {both};
+    IRBuilder(f, take).branch(nullptr, join);
+    set_operand(idx, k, left);
+    add_operand(idx, right);
+    set_operand(value, k, a);
+    add_operand(value, b);
+    // The latch already checked the next left index. Carry that value
+    // and read the first child before testing for a second child.
+    Inst* tail = latch->terminator()->ops[0];
+    if (tail->op == Op::Ult && rhs(tail->ops[0], Op::Add, 1) && rhs(tail->ops[0]->ops[0], Op::Shl, 1) &&
+        tail->ops[0]->ops[0]->ops[0] == idx && left->block == test && right->block == test &&
+        a->ops[0]->ops[0]->block != test && !inside(a->ops[0]->ops[0]->block)) {
+        Inst* first = nullptr;
+        if (pre->preds.size() == 1 && pre->preds[0]->terminator()->op == Op::CondBr) {
+            Inst* check = pre->preds[0]->terminator()->ops[0];
+            if (check->op == Op::Ult && rhs(check->ops[0], Op::Add, 1) && rhs(check->ops[0]->ops[0], Op::Shl, 1) &&
+                check->ops[0]->ops[0]->ops[0] == root->ops[0])
+                first = check->ops[0];
+        }
+        if (!first) {
+            auto setup = IRBuilder(f).before_terminator(pre);
+            auto start = setup.make(Op::Shl, Ty::I32, {root->ops[0], setup.constant(Ty::I32, 1)});
+            first = setup.make(Op::Add, Ty::I32, {start, setup.constant(Ty::I32, 1)});
+        }
+        Inst* child = IRBuilder(f).after_phis(test).make(Op::Phi, Ty::I32, {first, tail->ops[0]});
+        auto access = IRBuilder(f).before_terminator(test);
+        Inst* ext = access.make(Op::ZExt, Ty::I64, {child});
+        Inst* off = access.make(Op::Shl, Ty::I64, {ext, access.constant(Ty::I64, 2)});
+        Inst* addr = access.make(Op::Add, Ty::I64, {a->ops[0]->ops[0], off});
+        Inst* always = access.load(Ty::I32, Ty::I32, addr);
+        always->set_align(1);
+        set_operand(right, 0, child);
+        set_operand(right, 1, IRBuilder(f).entry_const(Ty::I32, 1));
+        Replacer repl(f);
+        repl.set(left, child);
+        repl.set(a, always);
+        repl.set(value->ops[1 - k], always);
+        repl.apply(f);
+        // A missing second child and an unsuccessful comparison take
+        // exactly the same path after lifting the left load.
+        both->succs.replace(join, single);
+        single->preds.push_back(both);
+        remove_pred(join, both);
+    }
+    f.cfg_changed();
+    compute_rpo(f);
+    compute_dominators(f);
+    eliminate_dead_code(f);
+    if (verify_enabled()) {
+        verify(f);
+        verify_dominance(f, "bounded tree");
+    }
+}
+
 // If a diamond compares a[i] and a[j] and then reads a[chosen],
 // carry the winning value alongside the index. The bypass edge might
 // only have permission to read one element. Keep that load on its edge.
@@ -51,6 +168,7 @@ inline bool forward(Function& f, Inst* load) {
     r.apply(f);
     compute_rpo(f);
     compute_dominators(f);
+    tree(f, test, single, both, join, idx, value, pick, a, b, k);
     eliminate_dead_code(f);
     if (verify_enabled()) verify_dominance(f, "selected load");
     return true;

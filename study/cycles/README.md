@@ -6,7 +6,7 @@ We rebuilt [FTFTLC at 8296fde](https://github.com/mitgor/ftftlc/commit/8296fdea0
 
 ## ARM64 fluid simulation
 
-The [D2Q9 channel](../../benchmarks/native10/fluid.c) advances 256 cells through eight time steps. Each cell has one stationary population and four pairs of opposing directions. Although the destinations can wrap around or bounce off a wall, the four pairs share the same arithmetic. [ScatterSLP](../../src/arch/a64/scatter_slp.h) packs those independent expressions across branches that compute **addresses**. This vectorizes four directions within one cell. Each lane retains the source expression's order of floating-point operations.
+The [D2Q9 channel](../../benchmarks/native10/fluid.c) advances 256 cells through eight time steps. Each cell has one stationary population and four pairs of opposing directions. Although the destinations can wrap around or bounce off a wall, the four pairs share the same arithmetic. [ScatterSLP](../../src/arch/scatter_slp.h) packs those independent expressions across branches that compute **addresses**. This vectorizes four directions within one cell. Each lane retains the source expression's order of floating-point operations.
 
 The pass looks for an induction variable with a constant bound, adjacent input floats and alternating source and destination planes. It carries a common row term symbolically and bounds the remaining byte offsets, including wraparound choices. A four-byte source range must be disjoint from every intervening store before we reuse its value. Unknown bounds, extra memory effects or conditional stores prevent the transformation. Mixed vector constants move outside the inner loop. The density reduction, divisions and ordered scatter stores stay scalar.
 
