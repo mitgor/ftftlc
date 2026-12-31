@@ -19,7 +19,10 @@ binaries = {
     for label in ("ftftlc", "baseline")
 }
 assert binaries["ftftlc"] == manifest["binaries"]["ftftlc"]
-assert binaries["baseline"] == "968d23c3879286ae6286ebbdaffe48fd4162c31739e59faf3d4abfc1b15be3dc"
+assert (
+    binaries["baseline"]
+    == "968d23c3879286ae6286ebbdaffe48fd4162c31739e59faf3d4abfc1b15be3dc"
+)
 data = dict(binaries=binaries, inputs={}, results={})
 with ThreadPoolExecutor(2) as pool:
     for i, name in enumerate(("lookup", "decimal")):

@@ -21,6 +21,16 @@ TITLES = dict(zip(native.NAMES, native.TITLES))
 ORDER = "heapsort fir fluid structural lookup decimal histogram gzip composite varints".split()
 
 
+COMPUTE = {
+    "q8": "Q8 dot",
+    "sobel": "Sobel",
+    "sad": "Block SAD",
+    "nginx_hash": "NGINX hash",
+    "nginx_escape": "NGINX escape",
+}
+TITLES.update(COMPUTE)
+
+
 def read(name):
     return json.loads((D / (name + ".json")).read_text())
 
@@ -33,7 +43,7 @@ def save(path, text):
 
 
 def chart(data, key, title):
-    width, height = 1080, 1016
+    width, height = 1080, 1016 + 86 * len(COMPUTE)
     svg = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img">',
         f"<title>{title} on Windows and macOS</title>",
@@ -58,7 +68,7 @@ def chart(data, key, title):
         label(x + 24, 88, c, 15, 600)
     for x, host in zip((148, 620), HOSTS.values()):
         label(x, 122, host, 17, 650)
-    for i, name in enumerate(ORDER):
+    for i, name in enumerate([*ORDER, *COMPUTE]):
         y = 134 + 86 * i
         if not i % 2:
             svg.append(
@@ -76,7 +86,11 @@ def chart(data, key, title):
                 label(
                     round(x + length + 6, 2),
                     top + 11,
-                    f"{v:.3f}" if key == "cpu_us" else f"{v:,.0f}",
+                    (
+                        f"{v:.4f}"
+                        if key == "cpu_us" and name in COMPUTE
+                        else f"{v:.3f}" if key == "cpu_us" else f"{v:,.0f}"
+                    ),
                     13,
                     700 if j == 0 else 400,
                 )
@@ -88,10 +102,103 @@ def chart(data, key, title):
 def table(rows, fmt):
     lines = ["| Workload | FTFTLC | FTLC | Clang | GCC |", "|---|---:|---:|---:|---:|"]
     for name, row in rows.items():
+        fmt_row = ".4f" if fmt == ".3f" and name in COMPUTE else fmt
         vals = [row[cc] for cc in COMPILERS]
-        cells = [f"**{v:{fmt}}**" if v == min(vals) else f"{v:{fmt}}" for v in vals]
+        cells = [
+            f"**{v:{fmt_row}}**" if v == min(vals) else f"{v:{fmt_row}}" for v in vals
+        ]
         lines.append("| " + " | ".join([TITLES.get(name, name), *cells]) + " |")
     return lines
+
+
+def cpu_us(item):
+    samples = item["samples"]
+    assert item["max_error"] == 0 and len(samples) == 10
+    assert all(s["cpu_ns"] >= 2e9 and s["repeats"] > 0 for s in samples)
+    return median(s["cpu_ns"] / s["repeats"] for s in samples) / 1000
+
+
+def windows_control():
+    control = read("control")
+    current = read("windows")
+    assert control["binaries"] == {
+        "ftftlc": current["binaries"]["ftftlc"],
+        "baseline": "968d23c3879286ae6286ebbdaffe48fd4162c31739e59faf3d4abfc1b15be3dc",
+    }
+    assert set(control["results"]) == set(control["inputs"]) == {"lookup", "decimal"}
+    lines = [
+        "## Windows compiler change",
+        "",
+        "In a [separate two-process run](control.json), the previous and current workers ran together on the same inputs. Each had three CPU seconds to warm up and ten intervals of at least two CPU seconds. These percentages compare only the paired run.",
+        "",
+    ]
+    for name, row in control["results"].items():
+        assert control["inputs"][name] == current["sources"][name + ".bin"]
+        before, now = cpu_us(row["baseline"]), cpu_us(row["ftftlc"])
+        lines.append(
+            f"* {TITLES[name]} went from {before:.3f} to {now:.3f} µs "
+            f"({100 * (now / before - 1):+.2f}% CPU time)."
+        )
+    return lines + [""]
+
+
+def compute_results():
+    run = read("compute")
+    trace = read("compute-trace")
+    assert not run["smoke"] and run["flags"] == ["-O3"]
+    assert run["binaries"] == trace["binaries"]
+    assert set(run["compilers"]) == set(run["binaries"]) == set(COMPILERS)
+    assert (
+        set(run["results"])
+        == set(run["workers"])
+        == set(trace["totals"])
+        == set(COMPUTE)
+    )
+    for path, digest in run["sources"].items():
+        if path.startswith("benchmarks/"):
+            assert (
+                hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest
+            ), path
+    sys.path.insert(0, str(ROOT / "benchmarks/compute"))
+    from fixtures import fixtures
+
+    for n, lang, data, ref in fixtures():
+        assert run["workers"][n] == lang
+        for suffix, blob in [(".bin", data), (".ref", ref)]:
+            key = "build/standard/fixtures/" + n + suffix
+            assert hashlib.sha256(blob).hexdigest() == run["sources"][key]
+    apple = json.loads((ROOT / "benchmarks/compute/results/blocks.json").read_text())
+    assert (
+        apple["hardware_counters"] and not apple["smoke"] and apple["flags"] == ["-O3"]
+    )
+    assert set(apple["results"]) == set(COMPUTE)
+    for path, digest in run["sources"].items():
+        name = Path(path).name
+        if name != "standard.py":
+            assert apple["sources"][name] == digest, name
+    data = {h: {} for h in HOSTS}
+    for n in COMPUTE:
+        assert set(run["results"][n]) == set(trace["totals"][n]) == set(COMPILERS)
+        lang = run["workers"][n]
+        # The controller has one executable per language. Select the
+        # corresponding digest for the native ten-interval checks.
+        workers = {cc: r[lang] for cc, r in run["binaries"].items()}
+        selected = dict(run, binaries=workers)
+        for host in HOSTS:
+            data[host][n] = {}
+        for cc in COMPILERS:
+            pairs = trace["totals"][n][cc]
+            assert len(pairs) == 3 and all(b > a > 0 for a, b in pairs)
+            estimate = median((b - a) / 256 for a, b in pairs)
+            counter = {
+                cc: {
+                    "binary": trace["binaries"][cc][lang],
+                    "results": {n: {"totals": pairs, "instructions": estimate}},
+                }
+            }
+            data["windows"][n][cc] = native.summarize(selected, n, cc, counter)
+            data["apple"][n][cc] = native.summarize(apple, n, cc)
+    return data
 
 
 def main():
@@ -110,6 +217,7 @@ def main():
     data = {}
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
+    compute = compute_results()
     header = True
     for host in HOSTS:
         run = read(host)
@@ -133,6 +241,9 @@ def main():
             for cc in COMPILERS:
                 r = native.summarize(run, name, cc, traces)
                 data[host][name][cc] = r
+        data[host].update(compute[host])
+        for name, row in data[host].items():
+            for cc, r in row.items():
                 if header:
                     writer.writerow(["host", "task", "compiler", *r])
                     header = False
@@ -150,7 +261,11 @@ def main():
         "",
         "[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](apple.json) · [Windows instruction traces](trace.json)",
         "",
-        "Each result is a median per task at `-O3`. The lowest median is bold. Small differences may reflect clock changes or scheduling. The charts use independent scales per workload and host.",
+        "The first ten tasks use the original worker. The five additional tasks use separate C and C++ workers. The Mac was heavily loaded for those five. Q8 ran on efficiency cores and SAD ran mostly on them. Compare compilers within each row. The [Apple study](../../../benchmarks/compute/blocks.md) includes an earlier trial on performance cores.",
+        "",
+        "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Apple compute samples](../../../benchmarks/compute/results/blocks.json)",
+        "",
+        "Each result is a median per task at `-O3`. Bold marks the lowest unrounded median. Displayed values can tie after rounding. Small differences may reflect clock changes or scheduling. The charts use independent scales per workload and host.",
     ]
     for key, title, fmt in [
         ("cpu_us", "Process CPU time in µs", ".3f"),
@@ -187,6 +302,7 @@ def main():
                         [before, "\n" + "\n".join(table(rows, fmt)) + "\n", after]
                     ),
                 )
+    lines += windows_control()
     extra = read("windows-extra")
     assert extra["binaries"] == read("windows")["binaries"]
     assert (
@@ -218,10 +334,7 @@ def main():
         costs[name] = {}
         assert set(rows) == set(COMPILERS)
         for cc, item in rows.items():
-            samples = item["samples"]
-            assert item["max_error"] == 0 and len(samples) == 10
-            assert all(s["cpu_ns"] >= 2e9 and s["repeats"] > 0 for s in samples)
-            costs[name][cc] = median(s["cpu_ns"] / s["repeats"] for s in samples) / 1000
+            costs[name][cc] = cpu_us(item)
     lines += [
         "## Additional Windows inputs",
         "",
@@ -250,7 +363,7 @@ def main():
     ]
     save(D / "summary.md", "\n".join(lines) + "\n")
     print(
-        "Verified 80 native results, 64 instruction estimates and 48 additional measurements."
+        "Verified 120 native results, 84 instruction estimates, 4 controls and 48 additional measurements."
     )
 
 

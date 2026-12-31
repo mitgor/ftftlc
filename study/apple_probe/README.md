@@ -57,7 +57,7 @@ Block order mattered. In the first unrolled version, even an immediate hit jumpe
 
 ## What changed in decimal conversion
 
-The [decimal loop](../../benchmarks/suite/kernels.c) consumes 11,057 bytes and emits 2,048 unsigned values. The [shared matcher](../../src/arch/byte_fields.h) recognizes the induction variable, accumulator, output count and both loop exits. The [ARM64 pass](../../src/arch/a64/radix.h) extracts the radix, byte adjustment and separator from the IR.
+The [decimal loop](../../benchmarks/suite/kernels.c) consumes 11,057 bytes and emits 2,048 unsigned values. The [shared matcher](../../src/arch/byte_fields.h) recognizes the induction variable, accumulator, output count and both loop exits. The [ARM64 pass](../../src/arch/radix.h) extracts the radix, byte adjustment and separator from the IR.
 
 The original loop used `MADD` followed by a dependent subtraction and a length check on every digit. The revised loop tests whether ten bytes remain, then lets each nonseparator fall through to the next position. The byte adjustment can execute independently of the preceding accumulator.
 

@@ -26,6 +26,8 @@ for name, worker in manifest["workers"].items():
     totals = data["totals"][name] = {}
     for label, digest in manifest["binaries"].items():
         assert run.sha((trace.D / (label + ".exe")).read_bytes()) == digest[worker]
-        totals[label] = [[trace.count(label, name, n) for n in (32, 288)] for _ in range(3)]
+        totals[label] = [
+            [trace.count(label, name, n) for n in (32, 288)] for _ in range(3)
+        ]
     print(name, "verified", flush=True)
 (root / "compute-trace.json").write_text(json.dumps(data, indent=2) + "\n")

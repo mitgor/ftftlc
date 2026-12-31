@@ -21,16 +21,23 @@ def inspect(source, checks):
         print("PASS", name)
 
 
-inspect("benchmarks/native10/worker.c", [
-    ("decimal", "Load.i8", 11),  # ten guarded lanes and scalar tail
-    ("lookup", ", 1023\n", 3),  # three masked retries
-])
-inspect(variants, [
-    *((f"base{r}", "Load.i8", 11) for r in (7, 12, 17, 36)),
-    *((f"slots{n}", f", {n - 1}\n", 3) for n in (128, 256, 512)),
-])
+inspect(
+    "benchmarks/native10/worker.c",
+    [
+        ("decimal", "Load.i8", 11),  # ten guarded lanes and scalar tail
+        ("lookup", ", 1023\n", 3),  # three masked retries
+    ],
+)
+inspect(
+    variants,
+    [
+        *((f"base{r}", "Load.i8", 11) for r in (7, 12, 17, 36)),
+        *((f"slots{n}", f", {n - 1}\n", 3) for n in (128, 256, 512)),
+    ],
+)
 
 with TemporaryDirectory() as tmp:
+
     def output(compiler, level):
         exe = Path(tmp) / ("variants" + level + ".exe")
         sp.run([compiler, level, variants, "-o", exe], check=True)
@@ -41,5 +48,7 @@ with TemporaryDirectory() as tmp:
         actual = output(cc, level)
         # The Windows CRT expands LF on stdout in text mode. FTFTLC writes raw bytes.
         if actual.replace(b"\n", b"\r\n") != expected:
-            raise RuntimeError(f"Variant mismatch at {level}: {len(actual)} vs {len(expected)} bytes")
+            raise RuntimeError(
+                f"Variant mismatch at {level}: {len(actual)} vs {len(expected)} bytes"
+            )
         print("PASS", level, len(actual), "bytes")
