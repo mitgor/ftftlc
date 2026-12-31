@@ -1,6 +1,6 @@
-# Apple Silicon byte loops on M4 Max
+# Apple Silicon byte loops on M4 Max in PR #7
 
-[15 workloads and charts](../windows/results/summary.md) · [Paired compiler results](../windows/results/summary.md#apple-compiler-change) · [Raw ten](ten.json) · [Raw five](five.json) · [Assembly](loops.asm) · [Scheduling and variability CSV](../windows/results/native.csv)
+[Current Apple study](../apple_packed/README.md) · [Paired compiler results](../windows/results/summary.md#earlier-apple-comparison-with-pr-6) · [Raw ten](ten.json) · [Raw five](five.json) · [Assembly](loops.asm) · [Scheduling and variability CSV](https://github.com/mitgor/ftftlc/blob/bd2e748/study/windows/results/native.csv)
 
 The [Windows x64 study](../windows/bytes.md) suggested two ways to reduce dependencies on ARM64. Combine independent weighted byte lookups, and calculate more adjacent image outputs from each load. On the M4 Max, the biggest gains came from changing the arithmetic inside those loops. Changing the store schedule in the already vectorized Q8 loop had a smaller effect.
 

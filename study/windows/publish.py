@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 from statistics import median
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
@@ -429,6 +430,23 @@ def apple_rerun():
     return data, controls
 
 
+def apple_packed():
+    folder = ROOT / "study/apple_packed"
+    subprocess.run([sys.executable, folder / "verify.py"], check=True)
+    run = json.loads((folder / "run.json").read_text())
+    rows, comparisons = {}, []
+    for name in [*ORDER, *COMPUTE]:
+        rows[name] = {cc: native.summarize(run, name, cc) for cc in COMPILERS}
+        old = native.summarize(run, name, "previous")
+        new = rows[name]["ftftlc"]
+        change = 100 * (new["cpu_us"] / old["cpu_us"] - 1)
+        comparisons.append(
+            f"| {TITLES[name]} | {old['cpu_us']:.4f} | {new['cpu_us']:.4f} | {change:+.2f}% | "
+            f"{old['cycles']:,.0f} | {new['cycles']:,.0f} | {old['instructions']:,.0f} | {new['instructions']:,.0f} |"
+        )
+    return rows, comparisons
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Enable Python assertions")
@@ -482,7 +500,8 @@ def main():
             cc: native.summarize(windows, name, cc, traces) for cc in COMPILERS
         }
     data["windows"].update(compute)
-    data["apple"], controls = apple_rerun()
+    _, historical = apple_rerun()
+    data["apple"], controls = apple_packed()
     header = True
     for host in HOSTS:
         for name, row in data[host].items():
@@ -502,11 +521,11 @@ def main():
     lines = [
         "# Four compilers on two native hosts",
         "",
-        "[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_neon/ten.json) · [Windows instruction traces](trace.json)",
+        "[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_packed/run.json) · [Windows instruction traces](trace.json)",
         "",
-        "The first ten tasks use the original worker. The five additional tasks use separate C and C++ workers. All 15 Apple tasks were rerun under concurrent load. Every measured interval is included, with no core selection. See the [Apple assembly study](../../apple_neon/README.md) for scheduling, guards and the control build. All 15 Windows workloads were rerun on the Ryzen 9 9950X3D. The [x64 assembly study](../simd.md) explains the separate comparison with PR #7.",
+        "The first ten tasks use the original worker. The five additional tasks use separate C and C++ workers. All 15 Apple tasks ran alongside the PR #8 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_packed/README.md) includes the raw batches, timing including migrations, and the control build. All 15 Windows workloads were rerun on the Ryzen 9 9950X3D. The [x64 assembly study](../simd.md) explains the separate comparison with PR #7.",
         "",
-        "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple compute samples](../../apple_neon/five.json) · [Final Apple rebuild](../../apple_neon/rebuild.json)",
+        "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple comparisons and raw batches](../../apple_packed/results.md) · [Final Apple rebuild](../../apple_packed/rebuild.json)",
         "",
         "Each result is a median per task at `-O3`. Bold marks the lowest unrounded median. Displayed values can tie after rounding. Small differences may reflect clock changes or scheduling. The charts use independent scales per workload and host.",
     ]
@@ -548,11 +567,21 @@ def main():
     lines += [
         "## Apple compiler change",
         "",
+        "The PR #8 and new FTFTLC workers ran on the same fixtures with FTLC, Clang and GCC. Negative changes indicate lower CPU time. The ten original tasks have identical FTFTLC instruction listings, so their small differences show timing variation.",
+        "",
+        "| Workload | PR #8 µs | New µs | Change | PR #8 cycles | New cycles | PR #8 instructions | New instructions |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
+        *controls,
+        "",
+        "## Earlier Apple comparison with PR #6",
+        "",
+        "[PR #7 assembly study](../../apple_neon/README.md) · [Five workloads](../../apple_neon/five.json) · [Earlier rebuild](../../apple_neon/rebuild.json)",
+        "",
         "These five M4 Max workloads ran alongside the FTFTLC build from PR #6. Both columns use the same inputs and batch protocol. Negative percentages indicate lower process CPU time. The ten original workloads have identical FTFTLC executables across the two builds.",
         "",
         "| Workload | Prior µs | New µs | Change | Prior cycles | New cycles | Prior instructions | New instructions |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
-        *controls,
+        *historical,
         "",
     ]
     lines += byte_control()
@@ -627,7 +656,7 @@ def main():
     ]
     save(D / "summary.md", "\n".join(lines) + "\n")
     print(
-        "Verified 120 native results, 5 Apple controls, 14 Windows byte controls, 40 AVX2 results, 134 Windows instruction estimates, 4 controls and 48 additional measurements."
+        "Verified 120 native results, 15 Apple controls, 5 historical Apple controls, 14 Windows byte controls, 40 AVX2 results, 134 Windows instruction estimates, 4 controls and 48 additional measurements."
     )
 
 

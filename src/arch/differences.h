@@ -72,6 +72,32 @@ struct Differences {
         return true;
     }
 
+    // Recognize a center row and neighbors at +/- the same unsigned
+    // stride. One enclosing interval can cover all three input halos.
+    static Inst* row_span(IRBuilder& ib, const Window& w, Inst* out) {
+        if (w.rows.size() != 3) return nullptr;
+        for (auto first : w.rows) {
+            if (first.base->op != Op::Sub) continue;
+            Inst *mid = first.base->ops[0], *stride = first.base->ops[1];
+            if (stride->op != Op::ZExt || stride->ops[0]->ty != Ty::I32) continue;
+            bool center = false, last = false;
+            for (auto row : w.rows) {
+                if (row.lo != first.lo || row.hi != first.hi) return nullptr;
+                center |= row.base == mid;
+                last |= row.base->op == Op::Add && row.base->ops[0] == mid && row.base->ops[1] == stride;
+            }
+            if (!center || !last) continue;
+            Inst* p = ib.offset(first.base, w.c.start->imm + first.lo);
+            Inst* size = ib.offset(plus(ib, stride, stride), w.count + first.hi - first.lo);
+            Inst* apart = separate(ib, p, size, out, ib.constant(Ty::I64, 8 * w.count));
+            // Reject a span that crosses the top-byte tag boundary.
+            Inst* low = ib.make(Op::And, Ty::I64, {p, ib.constant(Ty::I64, (i64{1} << 56) - 1)});
+            Inst* fits = ib.cmp(Op::Ule, plus(ib, low, size), ib.constant(Ty::I64, i64{1} << 56));
+            return ib.make(Op::And, Ty::I32, {apart, fits});
+        }
+        return nullptr;
+    }
+
     // Window::match already bounds the sum of absolute weights by 128.
     // Reassociation and pairing can only decrease that bound.
     void emit(Function& f, const Window& w) {
@@ -84,11 +110,25 @@ struct Differences {
         Inst* start = w.cursor->ops[c.pre_idx];
         Inst* out = plus(init, w.dst, bytes(init, start));
         Inst* safe = init.cmp(Op::Ule, start, init.constant(Ty::I32, -2 * w.count));
-        for (auto row : w.rows) {
-            Inst* p = init.offset(row.base, c.start->imm + row.lo);
-            Inst* apart = separate(init, p, init.constant(Ty::I64, w.count + row.hi - row.lo), out,
-                                   init.constant(Ty::I64, 8 * w.count));
-            safe = init.make(Op::And, Ty::I32, {safe, apart});
+        Inst* span = avx ? nullptr : row_span(init, w, out);
+        if (span) {
+            safe = init.make(Op::And, Ty::I32, {safe, span});
+        } else {
+            for (auto row : w.rows) {
+                Inst* p = init.offset(row.base, c.start->imm + row.lo);
+                Inst* apart = separate(init, p, init.constant(Ty::I64, w.count + row.hi - row.lo), out,
+                                       init.constant(Ty::I64, 8 * w.count));
+                safe = init.make(Op::And, Ty::I32, {safe, apart});
+            }
+        }
+        Inst* twice = nullptr;
+        if constexpr (!avx) {
+            for (auto t : terms)
+                if (t.load && (t.coeff[0] == 2 || t.coeff[1] == 2)) {
+                    // Both halfwords of the replicated word are 2.
+                    twice = WordLoops::splat(init, init.constant(Ty::I32, 0x00020002));
+                    break;
+                }
         }
         Inst* after = init.make(Op::Add, Ty::I32, {start, init.constant(Ty::I32, 2 * w.count)});
         init.end(safe, wide, c.body);
@@ -134,6 +174,11 @@ struct Differences {
                             int m = terms[t].coeff[k] * sign;
                             if (!delta[h][t] || m <= 0) continue;
                             Inst* v = delta[h][t];
+                            // MLA folds the shift and add into a single halfword operation.
+                            if (twice && m == 2 && sign > 0 && sums[k]) {
+                                sums[k] = vec(loop, neon_vop_mla(1), {sums[k], v, twice}, Ty::I16);
+                                continue;
+                            }
                             if (m > 1) v = op(Op::Shl, v, loop.constant(Ty::I32, std::countr_zero(u32(m))));
                             sums[k] = sums[k] ? op(sign > 0 ? Op::Add : Op::Sub, sums[k], v) : v;
                         }

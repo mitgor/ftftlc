@@ -56,9 +56,9 @@ awk '
     }
     END { if (windows != 16 || diffs != 64 || dots != 64) exit 1 }
 ' "$dir/edges.c.s"
-# The URI loop and alternate immutable alphabet each add four packed
-# length pairs per eight input bytes. The mutable alphabet stays scalar.
-test "$(grep -Ec '[[:space:]]add[[:space:]].*lsr #24$' "$dir/edges.c.s")" -eq 8
+# Per immutable alphabet, four shifted adds address second stores
+# and four advance by packed pair lengths. Mutable digits stay scalar.
+test "$(grep -Ec '[[:space:]]add[[:space:]].*lsr #24$' "$dir/edges.c.s")" -eq 16
 build/ftftlc -O3 "$edges" --emit-ir benchmarks/compute/edges.c > "$dir/edges.ir"
 awk '
     /^func / { fn = $2; sub(/[.(].*/, "", fn); seen[fn] = 1 }
@@ -71,7 +71,8 @@ awk '
         if (lengths["nginx_hash"] != 2 || masked["nginx_hash"] != 3 ||
             grouped["seeded"] != 1 || masked["seeded"] != 3 ||
             grouped["last_byte"] != 1 || masked["last_byte"]) exit 1
-        if (lengths["nginx_escape"] != 8 || lengths["plain"] != 8 ||
+        # Eight length extracts plus the high byte of each input word.
+        if (lengths["nginx_escape"] != 10 || lengths["plain"] != 10 ||
             !seen["mutable"] || lengths["mutable"] ||
             !seen["other_mask"] || lengths["other_mask"]) exit 1
     }
