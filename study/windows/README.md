@@ -125,7 +125,7 @@ Each worker was single-threaded. All four versions of a task ran together, with 
 
 The [counter protocol](../../benchmarks/native10/README.md#counters-and-comparability) distinguishes user plus kernel CPU time from elapsed time. Windows build 26300 reports process cycle units via QueryProcessCycleTime. These can follow a fixed-rate clock. We leave Windows CPI blank. Separate DynamoRIO runs estimate instructions on the same SHA-256-checked binaries by subtracting totals for 32 calls from totals for 288, dividing by 256 and taking the median of three pairs. Apple uses process counters. There is no frequency or core-affinity lock. CPU time includes on-core stalls. Wall time also includes descheduling. The Mac had substantial concurrent load. Use the CSV for scheduling share, performance-core share and median absolute deviation.
 
-All results apply to these resident inputs, repeated in batches. The Windows compilers were FTFTLC, FTLC 0.5.9, LLVM-MinGW Clang 23.1.8 and w64devkit GCC 16.2.0. On the M4 Max they were FTFTLC, FTLC 0.5.9, Apple Clang 21.0.0 and GNU GCC 16.2.0. The [Apple Silicon study](../apple_scan/README.md) reran all ten tasks after the Windows work. All 27 source and fixture hashes match across hosts. FTFTLC recorded the lowest median CPU time in nine M4 Max rows, with decimal effectively tied. Its scheduled share ranged from 77.4% to 99.5% of one core. At least 97.7% of its measured instructions ran on performance cores in each task. The Windows measurements in this report are from [PR #2](https://github.com/mitgor/ftftlc/pull/2).
+All results apply to these resident inputs, repeated in batches. The Windows compilers were FTFTLC, FTLC 0.5.9, LLVM-MinGW Clang 23.1.8 and w64devkit GCC 16.2.0. On the M4 Max they were FTFTLC, FTLC 0.5.9, Apple Clang 21.0.0 and GNU GCC 16.2.0. The [Apple Silicon study](../apple_probe/README.md) reran all ten tasks after the lookup and decimal changes. All 27 source and fixture hashes match across hosts. FTFTLC led all ten standard M4 Max tasks by median CPU time, cycles and retired instructions. Its scheduled share ranged from 57.7% to 97.6% of one core. Over 89.8% of its measured instructions ran on performance cores in every task. The Windows measurements in this report are from [PR #2](https://github.com/mitgor/ftftlc/pull/2).
 
 ## Reproduce
 
@@ -138,7 +138,7 @@ sh build-macos.sh -O3 study/windows/verify.c -o build/verify
 ./build/verify
 python3 study/prepare.py
 python3 benchmarks/native10/fixtures.py
-python3 study/cycles/measure.py --labels ftftlc ftlc clang gcc --names heapsort structural gzip fir fluid lookup decimal histogram composite varints --out apple-next
+python3 study/cycles/measure.py --labels ftftlc ftlc clang gcc --names lookup decimal heapsort structural gzip fir fluid histogram composite varints --out apple-probe
 ```
 
 ### Windows
@@ -162,4 +162,4 @@ The [regression test](verify.c) covers heap lengths around the cutoff, overlappi
 
 ### Offline report
 
-Copy the Mac's `build/cycles/apple-next.json` into `study/windows/results/apple.json`. Copy the Windows files `windows.json`, `trace.json`, `windows-extra.json`, `probes.json` and `heap-trace.json` from `build/cycles` into that same results directory. Run `python3 study/windows/publish.py --write` to regenerate the charts, tables, CSV and both root tables. Without `--write` the script verifies them offline.
+Copy the Mac's `build/cycles/apple-probe.json` into `study/windows/results/apple.json`. Copy the Windows files `windows.json`, `trace.json`, `windows-extra.json`, `probes.json` and `heap-trace.json` from `build/cycles` into that same results directory. Run `python3 study/windows/publish.py --write` to regenerate the charts, tables, CSV and both root tables. Without `--write` the script verifies them offline.

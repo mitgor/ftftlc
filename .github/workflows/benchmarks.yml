@@ -17,6 +17,7 @@ jobs:
       - run: python3 study/cycles/publish.py
       - run: python3 study/windows/publish.py
       - run: python3 study/apple_scan/compare.py
+      - run: python3 study/apple_probe/compare.py
       - run: python3 study/lx_words/report.py
       - run: sh -n benchmarks/extended/arm-link.sh
       - run: sh -n build.sh && sh -n build-linux.sh && sh -n build-macos.sh && sh -n benchmarks/run.sh
@@ -32,8 +33,15 @@ jobs:
           FTLC_VERIFY_IR: "1"
       - run: ./build/verify
       - run: python3 benchmarks/compute/bench.py --smoke --labels ftftlc
-  apple-arm64:
-    runs-on: macos-15
+  macos-arm64:
+    # Avoid requesting two Mac runners for a push to an open pull request.
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    concurrency:
+      group: macos-arm64-${{ github.ref }}
+      cancel-in-progress: true
+    runs-on: macos-latest
+    env:
+      FTLC_NOCACHE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -41,3 +49,13 @@ jobs:
       - run: sh build-macos.sh
       - run: sh benchmarks/compute/check-macos.sh
       - run: python3 benchmarks/compute/bench.py --smoke --labels ftftlc clang
+      - run: python3 study/prepare.py
+      - run: python3 study/apple_probe/check.py
+      - name: Check decoding, overlap and probe wraparound
+        env:
+          FTLC_VERIFY_IR: "1"
+        run: |
+          build/ftftlc -O3 study/apple_probe/check.c -o build/probe-check
+          ./build/probe-check
+          build/ftftlc -O3 benchmarks/native10/regress.c -o build/regress
+          ./build/regress

@@ -85,7 +85,7 @@ bool extreme_update(const Block* s);
 bool fold_branch_selects(Function& f);
 bool recognize_bit_loops(Function& f, bool popcnt);
 bool unroll_and_jam(const Module& m, Function& f);
-bool fold_branch_conditions(Function& f, bool one_bit_ranges_only = false);
+bool fold_branch_conditions(Function& f, bool one_bit_ranges_only = false, bool load_tests_only = false);
 bool merge_narrow_stores(Function& f);
 bool split_combined_stores(Function& f);
 bool split_reloaded_copies(Function& f);

@@ -1,6 +1,6 @@
 # Four compilers on two native hosts
 
-[Windows study](../README.md) · [Apple Silicon study](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](apple.json) · [Windows instruction traces](trace.json)
+[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](apple.json) · [Windows instruction traces](trace.json)
 
 Each result is a median per task at `-O3`. The lowest median is bold. Small differences may reflect clock changes or scheduling. The charts use independent scales per workload and host.
 
@@ -27,16 +27,16 @@ Each result is a median per task at `-O3`. The lowest median is bold. Small diff
 
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **8.954** | 9.798 | 11.364 | 11.611 |
-| FIR | **1.458** | 9.461 | 1.815 | 7.569 |
-| Fluid | **11.495** | 17.024 | 14.405 | 14.408 |
-| JSON scan | **3.226** | 11.457 | 11.174 | 13.278 |
-| Lookup | 3.652 | 3.676 | **3.500** | 4.274 |
-| Decimal | **4.695** | 4.700 | 5.757 | 6.259 |
-| Histogram | **2.723** | 3.251 | 3.012 | 3.097 |
-| Gzip | **50.396** | 148.704 | 132.046 | 121.853 |
-| Composite | **0.733** | 2.906 | 0.966 | 2.879 |
-| Varints | **3.306** | 5.579 | 3.870 | 4.442 |
+| Heapsort | **10.240** | 11.033 | 12.777 | 13.126 |
+| FIR | **1.798** | 11.582 | 2.229 | 9.251 |
+| Fluid | **13.181** | 19.499 | 16.570 | 16.449 |
+| JSON scan | **3.668** | 12.612 | 12.144 | 14.649 |
+| Lookup | **2.979** | 3.487 | 3.297 | 4.064 |
+| Decimal | **2.322** | 4.858 | 5.945 | 6.457 |
+| Histogram | **3.805** | 4.571 | 4.227 | 4.354 |
+| Gzip | **59.411** | 172.888 | 153.126 | 142.701 |
+| Composite | **0.926** | 3.724 | 1.214 | 3.712 |
+| Varints | **3.378** | 5.663 | 4.005 | 4.599 |
 
 
 ## Dynamic instructions
@@ -64,16 +64,16 @@ Windows uses separate DynamoRIO estimates. Apple uses process counters. Compare 
 
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **168,896** | 175,994 | 169,102 | 206,514 |
-| FIR | **26,833** | 248,936 | 37,796 | 232,604 |
-| Fluid | **309,906** | 415,159 | 341,054 | 336,918 |
-| JSON scan | **51,717** | 184,176 | 247,333 | 212,040 |
-| Lookup | 67,001 | 66,999 | **64,779** | 73,679 |
-| Decimal | 92,598 | **92,597** | 145,828 | 147,880 |
-| Histogram | **69,500** | 82,141 | 82,056 | 90,252 |
-| Gzip | **654,076** | 1,541,884 | 1,767,518 | 1,660,639 |
-| Composite | **14,899** | 67,620 | 18,987 | 67,612 |
-| Varints | **54,461** | 102,623 | 103,717 | 107,921 |
+| Heapsort | **168,934** | 176,038 | 169,152 | 206,569 |
+| FIR | **26,843** | 249,028 | 37,813 | 232,669 |
+| Fluid | **309,983** | 415,259 | 341,144 | 337,000 |
+| JSON scan | **51,701** | 184,127 | 247,281 | 211,964 |
+| Lookup | **58,970** | 66,989 | 64,770 | 73,670 |
+| Decimal | **67,652** | 92,628 | 145,865 | 147,910 |
+| Histogram | **69,544** | 82,193 | 82,104 | 90,305 |
+| Gzip | **654,576** | 1,543,321 | 1,768,772 | 1,661,934 |
+| Composite | **14,908** | 67,658 | 18,999 | 67,658 |
+| Varints | **54,455** | 102,612 | 103,705 | 107,911 |
 
 
 ## Process cycles and Windows cycle units
@@ -99,16 +99,16 @@ Windows reports QueryProcessCycleTime units. They can track a fixed-rate clock. 
 
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **34,784** | 38,064 | 44,152 | 45,142 |
-| FIR | **5,439** | 35,228 | 6,774 | 28,236 |
-| Fluid | **41,098** | 61,265 | 51,809 | 51,387 |
-| JSON scan | **12,539** | 44,688 | 43,468 | 51,637 |
-| Lookup | 13,670 | 13,778 | **13,078** | 15,994 |
-| Decimal | **18,234** | 18,235 | 22,345 | 24,290 |
-| Histogram | **10,137** | 12,099 | 11,180 | 11,506 |
-| Gzip | **196,852** | 581,267 | 515,400 | 476,348 |
-| Composite | **2,839** | 11,231 | 3,737 | 11,111 |
-| Varints | **11,155** | 18,820 | 13,015 | 14,894 |
+| Heapsort | **35,931** | 38,573 | 44,730 | 46,101 |
+| FIR | **5,576** | 36,041 | 6,944 | 28,670 |
+| Fluid | **41,102** | 61,201 | 51,871 | 51,262 |
+| JSON scan | **12,689** | 44,266 | 42,563 | 51,247 |
+| Lookup | **11,678** | 13,649 | 12,908 | 15,894 |
+| Decimal | **8,756** | 18,486 | 22,488 | 24,432 |
+| Histogram | **11,148** | 13,459 | 12,467 | 12,725 |
+| Gzip | **204,576** | 596,604 | 531,940 | 495,151 |
+| Composite | **2,900** | 11,595 | 3,824 | 11,413 |
+| Varints | **11,048** | 18,667 | 12,952 | 14,845 |
 
 ## Additional Windows inputs
 
