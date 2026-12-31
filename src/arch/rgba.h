@@ -19,18 +19,13 @@ inline Inst* plus(IRBuilder& ib, Inst* base, Inst* delta) {
 
 // Compare canonical byte ranges, including the last input element.
 // Mask top-byte tags for the test only. Lengths are bounded by 32-bit counts.
-inline Inst* separate(IRBuilder& ib, Inst* a, Inst* n, Inst* b, Inst* m, bool check_input_end = false) {
+inline Inst* separate(IRBuilder& ib, Inst* a, Inst* n, Inst* b, Inst* m) {
     Inst* mask = ib.constant(Ty::I64, 0x00ffffffffffffffLL);
     a = ib.make(Op::And, Ty::I64, {a, mask});
     b = ib.make(Op::And, Ty::I64, {b, mask});
-    Inst* end = plus(ib, a, n);
-    Inst* left = ib.cmp(Op::Ule, end, b);
+    Inst* left = ib.cmp(Op::Ule, plus(ib, a, n), b);
     Inst* right = ib.cmp(Op::Ule, plus(ib, b, m), a);
-    Inst* apart = ib.make(Op::Or, Ty::I32, {left, right});
-    if (!check_input_end) return apart;
-    // A span enclosing multiple input rows must also fit below the tag.
-    Inst* fits = ib.cmp(Op::Ule, end, ib.constant(Ty::I64, i64{1} << 56));
-    return ib.make(Op::And, Ty::I32, {apart, fits});
+    return ib.make(Op::Or, Ty::I32, {left, right});
 }
 
 inline Inst* splat(IRBuilder& ib, Inst* s) {

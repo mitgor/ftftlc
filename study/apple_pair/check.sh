@@ -1,0 +1,32 @@
+#!/bin/sh
+# From the repository root, after build-macos.sh.
+set -eu
+export FTLC_NOCACHE=1 FTLC_VERIFY_IR=1
+d=build/pair-tests
+mkdir -p "$d"
+for src in study/windows/packed_edges.c study/apple_pair/remainders.c; do
+    clang -O0 "$src" -o "$d/ref"
+    "$d/ref" > "$d/expected"
+    for opt in -O2 -Os -O3 -march=armv8-a+nodotprod; do
+        build/ftftlc -O3 "$opt" "$src" -o "$d/test"
+        "$d/test" > "$d/actual"
+        cmp "$d/expected" "$d/actual"
+        echo "PASS $src $opt"
+    done
+done
+build/ftftlc -O3 study/apple_pair/remainders.c -o "$d/dots"
+otool -tvV "$d/dots" > "$d/dots.s"
+for op in sdot udot; do
+    # 32 blocks, then four, then one. Two dot products per block.
+    test "$(grep -c "[[:space:]]$op[.]4s" "$d/dots.s")" -ge 74
+done
+clang -O0 study/apple_pair/tagged.cpp -o "$d/ref"
+"$d/ref" > "$d/expected"
+build/ftftlc -O3 -DTAG_INPUT study/apple_pair/tagged.cpp -o "$d/test"
+"$d/test" > "$d/actual"
+cmp "$d/expected" "$d/actual"
+otool -tvV "$d/test" > "$d/tagged.s"
+grep -q 'usubl2.8h' "$d/tagged.s"
+grep -q "#0x1ef" "$d/tagged.s"
+grep -q "#0x22f" "$d/tagged.s"
+echo "PASS tagged Sobel aliases"

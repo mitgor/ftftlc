@@ -1447,6 +1447,12 @@ class FuncGen : public FuncAlloc<FuncGen> {
                         fold_reader(i, Fold::Address);
                     continue;
                 }
+                // A store cannot encode a right-shifted index. When the
+                // shift has no other use, fold it into ADD and let the
+                // store use a base register without an index.
+                if (target_os_macos && optimized_ && x->op == Op::Shr && x->ops[1]->is_const() &&
+                    sole_use(x, b) && users.size() == 1 && users[0]->op == Op::Store && users[0]->block == b)
+                    continue;
                 auto scales = [&](const Inst* s) {
                     return s->op == Op::Shl && s->ops[1]->op == Op::Const && s->ops[0] != s && std::ranges::all_of(uses_[s->id], [&](const Inst* a) {
                         return a->op == Op::Add && a->ty == Ty::I64 && a->ops[1] == s && a->ops[0] != s && !uses_[a->id].empty()

@@ -89,16 +89,76 @@ struct Dots {
         });
     }
 
+    static Inst* read_vector(IRBuilder& loop, Inst* plane, int offset) {
+        Inst* x = loop.load(Ty::V128, Ty::V128, loop.offset(plane, offset));
+        x->set_align(1);
+        return x;
+    }
+
+    static Inst* reduce_pair(IRBuilder& loop, Inst* x, Inst* y) {
+        return vec(loop, neon_vop(false, 2, 23), {x, y}, Ty::I32); // ADDP.4S
+    }
+
+    void store_dots(IRBuilder& loop, Inst* a, Inst* b, Inst* out, int j) const {
+        Inst* acc[4];
+        for (Inst*& v : acc) v = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
+        // Start all four independent dots before consuming their
+        // high halves. Collapse each pair as soon as both finish.
+        Inst *x[4][2], *y[4][2], *half[2];
+        for (int k = 0; k < 4; ++k) {
+            int at = (j + k) * stride;
+            for (int h = 0; h < 2; ++h) x[k][h] = read_vector(loop, a, at + 16 * h);
+            for (int h = 0; h < 2; ++h) y[k][h] = read_vector(loop, b, at + 16 * h);
+        }
+        for (int k = 0; k < 4; ++k)
+            acc[k] = vec(loop, enc, {acc[k], x[k][0], y[k][0]}, Ty::I32);
+        for (int k = 0; k < 4; ++k) {
+            acc[k] = vec(loop, enc, {acc[k], x[k][1], y[k][1]}, Ty::I32);
+            if (k & 1) half[k / 2] = reduce_pair(loop, acc[k - 1], acc[k]);
+        }
+        loop.store(Ty::V128, loop.offset(out, 4 * j), reduce_pair(loop, half[0], half[1]))->set_align(1);
+    }
+
+    // Large, statically disjoint planes can bypass the scalar loop
+    // even when the run falls short of a full unrolled iteration.
+    void cleanup(Function& f, Block* entry, Inst* end, Inst* limit) {
+        Block *four = f.new_block(), *tail = f.new_block();
+        IRBuilder init(f, entry), loop(f, four), rest(f, tail);
+        Inst* aligned = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -4)});
+        Inst* stop = plus(init, dst, bytes(init, aligned));
+        Inst* offset = init.make(Op::Shl, Ty::I64, {init.make(Op::ZExt, Ty::I64, {end}), init.constant(Ty::I64, 5)});
+        Inst* first = plus(init, src, offset);
+        Inst* other = init.offset(first, gap);
+        init.end(init.cmp(Op::Ne, aligned, end), four, c.body);
+        c.body->preds.set(c.pre_idx, entry);
+        set_operand(c.iv, c.pre_idx, end);
+        four->preds = {entry, four};
+        Inst* a = loop.make(Op::Phi, Ty::I64, {first});
+        Inst* b = loop.make(Op::Phi, Ty::I64, {other});
+        Inst* out = loop.make(Op::Phi, Ty::I64, {limit});
+        store_dots(loop, a, b, out, 0);
+        add_operand(a, loop.offset(a, 128));
+        add_operand(b, loop.offset(b, 128));
+        Inst* next = loop.offset(out, 16);
+        add_operand(out, next);
+        loop.end(loop.cmp(Op::Ne, next, stop), four, tail);
+        tail->preds = {four};
+        rest.branch(rest.cmp(Op::Ult, aligned, c.bound), c.body, c.exit);
+        add_operand(c.iv, aligned);
+    }
+
     void emit(Function& f) {
         Block *wide = f.new_block(), *tail = f.new_block();
         c.pre->take_last();
         IRBuilder init(f, c.pre), loop(f, wide), rest(f, tail);
-        // Amortize pointer updates across four result vectors when the
-        // arrays are large and distinct. Keep the lower threshold otherwise.
-        // For short dot-product runs, a sixteen-block loop can never
-        // execute. Use one result vector per trip and at most three tails.
+        // Use one result vector per trip for runs known to be short.
         const bool small = !sad && stride == 32 && bounded_by(15);
-        const int group = stride > 32 || small ? 4 : capacity >= 16 ? 16 : 8;
+        // 32 blocks use all nonnegative paired Q-load offsets through 992.
+        // Only grow the loop with a proven capacity and no dynamic
+        // alias check. A rejected alias check must always stay scalar.
+        const bool large = target_os_macos && !sad && stride == 32 && capacity >= 64 && !bounded_by(31) &&
+                           bounded_by(min(capacity, i64{1} << 27));
+        const int group = large ? 32 : stride > 32 || small ? 4 : capacity >= 16 ? 16 : 8;
         Inst* end = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -group)});
         // The aligned count is zero exactly when no full group fits.
         Inst* safe = init.cmp(Op::Ne, end, init.constant(Ty::I32, 0));
@@ -119,17 +179,12 @@ struct Dots {
             ones->mem = Ty::I64;
         }
         Inst* limit = plus(init, dst, bytes(init, end));
-        init.end(safe, wide, c.body);
+        Block* fallback = large ? f.new_block() : c.body;
+        init.end(safe, wide, fallback);
         wide->preds = {c.pre, wide};
         Inst* a = loop.make(Op::Phi, Ty::I64, {src});
         Inst* b = loop.make(Op::Phi, Ty::I64, {second});
         Inst* out = loop.make(Op::Phi, Ty::I64, {dst});
-        auto load = [&](Inst* plane, int offset) {
-            Inst* x = loop.load(Ty::V128, Ty::V128, loop.offset(plane, offset));
-            x->set_align(1);
-            return x;
-        };
-        auto pairs = [&](Inst* x, Inst* y) { return vec(loop, neon_vop(false, 2, 23), {x, y}, Ty::I32); }; // ADDP.4S
         // Keep adjacent loads together on both planes for LDP. Alternate
         // halves of long SADs between two independent UDOT chains.
         const bool split = sad && stride >= 64;
@@ -142,38 +197,24 @@ struct Dots {
         const bool streaming = !sad && stride == 32;
         Inst* results[4];
         for (int j = 0; j < group; j += 4) {
-            Inst* acc[4];
-            for (Inst*& v : acc) v = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
             if (streaming) {
-                // Start all four independent dots before consuming their
-                // high halves. Collapse each pair as soon as both finish.
-                Inst *x[4][2], *y[4][2], *half[2];
-                for (int k = 0; k < 4; ++k) {
-                    int at = (j + k) * stride;
-                    for (int h = 0; h < 2; ++h) x[k][h] = load(a, at + 16 * h);
-                    for (int h = 0; h < 2; ++h) y[k][h] = load(b, at + 16 * h);
-                }
-                for (int k = 0; k < 4; ++k)
-                    acc[k] = vec(loop, enc, {acc[k], x[k][0], y[k][0]}, Ty::I32);
-                for (int k = 0; k < 4; ++k) {
-                    acc[k] = vec(loop, enc, {acc[k], x[k][1], y[k][1]}, Ty::I32);
-                    if (k & 1) half[k / 2] = pairs(acc[k - 1], acc[k]);
-                }
-                loop.store(Ty::V128, loop.offset(out, 4 * j), pairs(half[0], half[1]))->set_align(1);
+                store_dots(loop, a, b, out, j);
                 continue;
             }
+            Inst* acc[4];
+            for (Inst*& v : acc) v = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
             for (int k = 0; k < 4; ++k) {
                 Inst* other = split ? WordLoops::splat(loop, loop.constant(Ty::I32, 0)) : nullptr;
                 for (int t = 0; t < stride; t += 16 * batch) {
                     int at = (j + k) * stride + t;
                     Inst *x[4], *y[4];
-                    for (int u = 0; u < batch; ++u) x[u] = load(a, at + 16 * u);
+                    for (int u = 0; u < batch; ++u) x[u] = read_vector(loop, a, at + 16 * u);
                     // For a 16x16 SAD, load A[0:32], A[32:64], B[32:64],
                     // B[0:32]. Reverse only the order of the two B pairs.
                     // The slot still names the same byte range in both planes.
                     for (int u = 0; u < batch; ++u) {
                         int slot = two_pairs ? (u ^ 2) : u;
-                        y[slot] = load(b, at + 16 * slot);
+                        y[slot] = read_vector(loop, b, at + 16 * slot);
                     }
                     for (int u = 0; u < batch; ++u) {
                         if (sad) {
@@ -189,7 +230,7 @@ struct Dots {
                     acc[k]->mem = Ty::I32;
                 }
             }
-            results[j / 4] = pairs(pairs(acc[0], acc[1]), pairs(acc[2], acc[3]));
+            results[j / 4] = reduce_pair(loop, reduce_pair(loop, acc[0], acc[1]), reduce_pair(loop, acc[2], acc[3]));
         }
         if (!streaming)
             for (int i = 0; i < group / 4; ++i)
@@ -200,6 +241,12 @@ struct Dots {
         add_operand(out, next);
         loop.end(loop.cmp(Op::Ne, next, limit), wide, tail);
         tail->preds = {wide};
+        if (large) {
+            fallback->preds = {c.pre};
+            rest.branch(rest.cmp(Op::Ult, end, c.bound), fallback, c.exit);
+            cleanup(f, fallback, end, limit);
+            return;
+        }
         rest.branch(rest.cmp(Op::Ult, end, c.bound), c.body, c.exit);
         add_operand(c.iv, end);
     }
