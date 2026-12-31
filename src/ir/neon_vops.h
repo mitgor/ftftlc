@@ -20,6 +20,8 @@ constexpr u32 neon_gt = 6, neon_ge = 7, neon_eq = 17, neon_halving_add = 0, neon
 
 [[nodiscard]] constexpr i64 neon_vop_pair_sums(bool uns, int lane) { return neon_vop(uns, lane, 6) | 3 << vop_map_shift; }
 [[nodiscard]] constexpr i64 neon_vop_misc(bool uns, int lane, u32 opc) { return neon_vop(uns, lane, opc) | 3 << vop_map_shift; }
+[[nodiscard]] constexpr i64 neon_byte_dot(bool uns) { return neon_vop_misc(uns, 2, 24); }
+constexpr i64 neon_sum_words = neon_vop_misc(false, 2, 25);
 [[nodiscard]] constexpr i64 neon_word_product(bool accumulate, int index) {
     return neon_vop_misc(false, 2, accumulate ? 15 : 14) | i64(index) << vop_imm_shift;
 }

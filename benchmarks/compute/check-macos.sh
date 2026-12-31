@@ -1,0 +1,38 @@
+#!/bin/sh
+# Run from the checkout root after build-macos.sh.
+set -eu
+export FTLC_NOCACHE=1 FTLC_VERIFY_IR=1
+dir=build/compute
+mkdir -p "$dir"
+check_codegen() {
+    build/ftftlc -O3 "$@" benchmarks/compute/check.c -o "$dir/check"
+    "$dir/check"
+    otool -tvV "$dir/check" > "$dir/check.s"
+}
+check_codegen -march=armv8-a+dotprod+nodotprod
+if grep -E '[[:space:]](s|u)dot[.[:space:]]' "$dir/check.s"; then
+    echo "Unexpected DotProd instruction with +nodotprod" >&2
+    exit 1
+fi
+check_codegen
+for op in sdot udot addv; do
+    grep -Eq "[[:space:]]$op[.[:space:]]" "$dir/check.s"
+done
+
+# Compare full byte streams, including untouched words around the output.
+for lang in c cpp; do
+    src=benchmarks/compute/edges.$lang
+    clang -O0 "$src" -o "$dir/reference"
+    "$dir/reference" > "$dir/reference.bin"
+    build/ftftlc -O3 "$src" -o "$dir/edges"
+    "$dir/edges" > "$dir/edges.bin"
+    cmp "$dir/reference.bin" "$dir/edges.bin"
+    otool -tvV "$dir/edges" > "$dir/edges.$lang.s"
+    grep -Eq '[[:space:]]addp\.4s' "$dir/edges.$lang.s"
+    build/ftftlc -O3 -march=armv8-a+nodotprod "$src" -o "$dir/no-dot"
+    "$dir/no-dot" > "$dir/no-dot.bin"
+    cmp "$dir/reference.bin" "$dir/no-dot.bin"
+done
+grep -Eq '[[:space:]]zip1\.8h' "$dir/edges.cpp.s"
+# The wide SAD loop processes four 256-byte blocks, 16 vectors each.
+test "$(grep -Ec '[[:space:]]uabd[.[:space:]]' "$dir/edges.c.s")" -ge 64

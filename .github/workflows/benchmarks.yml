@@ -13,6 +13,7 @@ jobs:
       - run: python3 benchmarks/suite/report_suite.py
       - run: python3 benchmarks/extended/summary.py
       - run: python3 benchmarks/native10/report.py
+      - run: python3 benchmarks/compute/summary.py
       - run: python3 study/cycles/publish.py
       - run: python3 study/windows/publish.py
       - run: python3 study/apple_scan/compare.py
@@ -31,6 +32,7 @@ jobs:
           FTLC_NOCACHE: "1"
           FTLC_VERIFY_IR: "1"
       - run: ./build/verify
+      - run: python3 benchmarks/compute/bench.py --smoke --labels ftftlc
   macos-arm64:
     # Avoid requesting two Mac runners for a push to an open pull request.
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
@@ -45,7 +47,9 @@ jobs:
         with:
           persist-credentials: false
       - run: sh build-macos.sh
+      - run: sh benchmarks/compute/check-macos.sh
       - run: python3 study/prepare.py
+      - run: python3 benchmarks/standard.py --smoke --labels ftftlc clang
       - run: python3 study/apple_probe/check.py
       - name: Check decoding, overlap and probe wraparound
         env:
