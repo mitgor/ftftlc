@@ -1,7 +1,7 @@
 // MIT License, see LICENSE
 #pragma once
 
-#include "arch/word_loops.h"
+#include "arch/rgba.h"
 #include "ir/passes.h"
 
 namespace Ftl::Backend::ByteTables {
@@ -19,6 +19,161 @@ inline Inst* lookup(const Module& m, Function& f, IRBuilder& ib, Inst* key, cons
     return ib.load(Ty::I32, Ty::I8, addr);
 }
 
+inline const u8* constant_bytes(const Module& m, Inst* base, usize n) {
+    if (base->op != Op::GlobalAddr || usize(base->imm) >= m.written_globals.size() || m.written_globals[base->imm])
+        return nullptr;
+    const Global& gl = m.globals[base->imm];
+    if (gl.tls || !gl.relocs.empty() || gl.zero || gl.data.size() < n || gl.size < n) return nullptr;
+    return gl.data.data();
+}
+
+// A bitmap selects either the input byte or a prefix followed by two
+// digit lookups. Both arms advance the input once and test the same end.
+struct Expansion {
+    Block *pre, *head, *triple, *single;
+    Inst *src, *dst, *iv, *cursor, *bound = nullptr;
+    const u8* digits;
+    u8 prefix;
+
+    static Inst* subscript(Inst* addr) {
+        if (addr->op != Op::Add || addr->ty != Ty::I64 || addr->ops[1]->op != Op::ZExt) return nullptr;
+        return addr->ops[1]->ops[0];
+    }
+
+    bool invariant(Inst* x) const {
+        return x->block != head && x->block != triple && x->block != single;
+    }
+
+    bool latch(Block* b, int step) {
+        if (b->preds.size() != 1 || b->preds[0] != head || b->terminator()->op != Op::CondBr ||
+            b->succs[0] != head || b->count_leading(Op::Phi)) return false;
+        int k = head->preds[0] == b ? 0 : head->preds[1] == b ? 1 : 2;
+        if (head->preds[k] != b) return false;
+        Inst *next = iv->ops[k], *advance = cursor->ops[k], *test = b->terminator()->ops[0];
+        if (!rhs(next, Op::Add, 1) || next->ops[0] != iv || !rhs(advance, Op::Add, step) ||
+            advance->ops[0] != cursor || test->op != Op::Ult || test->ops[0] != next) return false;
+        if (bound && bound != test->ops[1]) return false;
+        bound = test->ops[1];
+        return invariant(bound);
+    }
+
+    bool write(Inst* i, int offset) const {
+        if (i->op != Op::Store || i->mem != Ty::I8) return false;
+        Inst* idx = subscript(i->ops[0]);
+        if (!idx || i->ops[0]->ops[0] != dst) return false;
+        return offset ? rhs(idx, Op::Add, offset) && idx->ops[0] == cursor : idx == cursor;
+    }
+
+    bool match(const Module& m, Block* b, Inst* key, Inst* bits) {
+        head = b;
+        triple = b->succs[0];
+        single = b->succs[1];
+        if (b->preds.size() != 3 || b->count_leading(Op::Phi) != 2 || triple == single) return false;
+        iv = subscript(key->ops[0]);
+        if (iv != b->insts[0] && iv != b->insts[1]) return false;
+        cursor = b->insts[iv == b->insts[0] ? 1 : 0];
+        if (iv->ty != Ty::I32 || cursor->ty != Ty::I32 || !latch(triple, 3) || !latch(single, 1)) return false;
+        pre = nullptr;
+        for (int k = 0; k < 3; ++k) {
+            Block* p = b->preds[k];
+            if (p == triple || p == single) continue;
+            if (p->terminator()->op != Op::Br || !iv->ops[k]->is_const(0) || !cursor->ops[k]->is_const(0))
+                return false;
+            pre = p;
+        }
+        if (!pre) return false;
+        // Account for every memory operation, including the order of stores.
+        for (Inst* i : head->insts)
+            if (i != key && i != bits && i != iv && i != cursor && i != head->terminator() && !is_pure(i->op))
+                return false;
+        Inst* copy = nullptr;
+        for (Inst* i : single->insts) {
+            if (is_pure(i->op) || i == single->terminator()) continue;
+            if (copy || i->op != Op::Store) return false;
+            copy = i;
+        }
+        if (!copy || !subscript(copy->ops[0]) || copy->ops[1] != key) return false;
+        src = key->ops[0]->ops[0];
+        dst = copy->ops[0]->ops[0];
+        if (!invariant(src) || !invariant(dst) || !write(copy, 0)) return false;
+        Vec<Inst*> ops;
+        for (Inst* i : triple->insts)
+            if (i != triple->terminator() && !is_pure(i->op)) ops.push_back(i);
+        if (ops.size() != 5 || !write(ops[0], 0) || !ops[0]->ops[1]->is_const() ||
+            !byte(ops[1]) || !write(ops[2], 1) || ops[2]->ops[1] != ops[1] ||
+            !byte(ops[3]) || !write(ops[4], 2) || ops[4]->ops[1] != ops[3]) return false;
+        Inst *hi = subscript(ops[1]->ops[0]), *lo = subscript(ops[3]->ops[0]);
+        if (!hi || !lo || !rhs(hi, Op::Shr, 4) || hi->ops[0] != key || !rhs(lo, Op::And, 15) ||
+            lo->ops[0] != key || ops[1]->ops[0]->ops[0] != ops[3]->ops[0]->ops[0]) return false;
+        digits = constant_bytes(m, ops[1]->ops[0]->ops[0], 16);
+        prefix = u8(ops[0]->ops[1]->imm);
+        return digits != nullptr;
+    }
+
+    void emit(const Module& m, Function& f, const u8* member) {
+        using namespace WordLoops;
+        u8 packed[256][4];
+        for (int k = 0; k < 256; ++k) {
+            packed[k][0] = member[k] ? prefix : u8(k);
+            packed[k][1] = digits[k >> 4];
+            packed[k][2] = digits[k & 15];
+            packed[k][3] = member[k] ? 3 : 1;
+        }
+        // Every remaining input produces at least one byte. Leave three
+        // or more scalar iterations to overwrite all extra store bytes.
+        constexpr int width = 8;
+        Block* wide = f.new_block();
+        pre->take_last();
+        IRBuilder init(f, pre), loop(f, wide);
+        Inst* table = init.make(Op::GlobalAddr, Ty::I64);
+        set_imm(table, pool_constant(m, f, &packed[0][0], sizeof packed));
+        Inst* n = init.make(Op::ZExt, Ty::I64, {bound});
+        Inst* span = init.make(Op::Mul, Ty::I64, {n, init.constant(Ty::I64, 3)});
+        Inst* safe = separate(init, src, n, dst, span);
+        auto enough = init.cmp(Op::Uge, bound, init.constant(Ty::I32, width + 3));
+        auto fits = init.cmp(Op::Ule, bound, init.constant(Ty::I32, 0x55555555));
+        safe = init.make(Op::And, Ty::I32, {safe, init.make(Op::And, Ty::I32, {fits, enough})});
+        Inst* limit = init.make(Op::And, Ty::I64, {init.offset(n, -3), init.constant(Ty::I64, -width)});
+        Inst* zero = init.constant(Ty::I64, 0);
+        Inst* start = init.constant(Ty::I32, 0);
+        init.end(safe, wide, head);
+        wide->preds = {pre, wide};
+        Inst* j = loop.make(Op::Phi, Ty::I64, {zero});
+        Inst* pos = loop.make(Op::Phi, Ty::I32, {start});
+        Inst* out = pos;
+        Inst* in = plus(loop, src, j);
+        Inst* words[width];
+        for (int k = 0; k < width; ++k) {
+            Inst* x = loop.load(Ty::I32, Ty::I8, loop.offset(in, k));
+            words[k] = loop.load(Ty::I32, Ty::I32, plus(loop, table, bytes(loop, x)));
+        }
+        Inst* shift = loop.constant(Ty::I32, 24);
+        // Compute each pair's total length independently. Only the sum
+        // advances the loop-carried cursor, halving its dependency chain.
+        auto store = [&](Inst* index, Inst* word) {
+            Inst* addr = plus(loop, dst, loop.make(Op::ZExt, Ty::I64, {index}));
+            loop.store(Ty::I32, addr, word)->set_align(1);
+        };
+        for (int k = 0; k < width; k += 2) {
+            Inst* a = loop.make(Op::Shr, Ty::I32, {words[k], shift});
+            Inst* b = loop.make(Op::Shr, Ty::I32, {words[k + 1], shift});
+            Inst* both = loop.make(Op::Add, Ty::I32, {a, b});
+            Inst* second = loop.make(Op::Add, Ty::I32, {out, a});
+            store(out, words[k]);
+            store(second, words[k + 1]);
+            out = loop.make(Op::Add, Ty::I32, {out, both});
+        }
+        Inst* next = loop.offset(j, width);
+        add_operand(j, next);
+        add_operand(pos, out);
+        Inst* tail = loop.make(Op::Trunc, Ty::I32, {next});
+        loop.end(loop.cmp(Op::Ne, next, limit), wide, head);
+        head->preds.push_back(wide);
+        add_operand(iv, tail);
+        add_operand(cursor, out);
+    }
+};
+
 // Replace (bits[x >> 5] & (1u << (x & 31))) != 0 with a pooled
 // byte predicate. Only the boolean result is interchangeable.
 inline Inst* bitmap(const Module& m, Function& f, Inst* test) {
@@ -30,11 +185,12 @@ inline Inst* bitmap(const Module& m, Function& f, Inst* test) {
     Inst* idx = WordLoops::index_of(load->ops[0]);
     if (!byte(key) || !idx || !rhs(idx, Op::Shr, 5) || idx->ops[0] != key) return nullptr;
     Inst* base = load->ops[0]->ops[0];
-    if (base->op != Op::GlobalAddr || usize(base->imm) >= m.written_globals.size() || m.written_globals[base->imm]) return nullptr;
-    const Global& gl = m.globals[base->imm];
-    if (gl.tls || !gl.relocs.empty() || gl.zero || gl.data.size() < 32 || gl.size < 32) return nullptr;
+    const u8* data = constant_bytes(m, base, 32);
+    if (!data) return nullptr;
     u8 table[256];
-    for (int k = 0; k < 256; ++k) table[k] = (gl.data[k / 8] >> (k & 7)) & 1;
+    for (int k = 0; k < 256; ++k) table[k] = (data[k / 8] >> (k & 7)) & 1;
+    Expansion plan{};
+    if (plan.match(m, test->block, key, load)) plan.emit(m, f, table);
     auto ib = IRBuilder(f).before(test);
     return lookup(m, f, ib, key, table);
 }
@@ -97,7 +253,9 @@ inline bool combine_halves(Block* b) {
 
 inline void lower(const Module& m, Function& f) {
     bool changed = false;
-    for (Block* b : f.blocks) {
+    usize count = f.blocks.size();
+    for (usize i = 0; i < count; ++i) {
+        Block* b = f.blocks[i];
         if (b->terminator()->op != Op::CondBr) continue;
         Inst* test = b->terminator()->ops[0];
         if (Inst* member = test->block == b ? bitmap(m, f, test) : nullptr) {
@@ -107,6 +265,14 @@ inline void lower(const Module& m, Function& f) {
         if (translate(m, f, b)) {
             combine_halves(b->succs[1]);
             changed = true;
+        }
+    }
+    if (count != f.blocks.size()) {
+        compute_rpo(f);
+        compute_dominators(f);
+        if (verify_enabled()) {
+            verify(f);
+            verify_dominance(f, "byte expansion");
         }
     }
     if (changed) eliminate_dead_code(f);
