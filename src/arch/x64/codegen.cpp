@@ -2030,7 +2030,14 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 for (usize k : {1, 2})
                     if (!skip_[i->ops[k]->id]) iv.add_hint(i->ops[k]->id);
         }
-        if (i->ops.size() != 3 || !(i->imm & vop_dst_src) || (i->imm & vop_evex) || !fma3_opcode(i->imm)) return;
+        if (i->ops.size() != 3 || !ds || (enc & vop_evex)) return;
+        // Unlike FMA3, VEX dot products cannot exchange the accumulator
+        // with a multiplicand. Reuse its register to avoid two copies.
+        if (!fma3_opcode(enc)) {
+            if (!skip_[i->ops[0]->id]) iv.add_hint(i->ops[0]->id, true);
+            avoid(1, 3);
+            return;
+        }
         for (int k : {2, 0, 1})
             if (!skip_[i->ops[k]->id]) iv.add_hint(i->ops[k]->id);
     }

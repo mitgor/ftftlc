@@ -97,4 +97,13 @@ with TemporaryDirectory() as work:
         for token in required:
             if token not in asm:
                 raise RuntimeError(f"Missing {token} in {lang}")
+        if lang == "cpp":
+            lines = asm.splitlines()
+            dots = [j for j, line in enumerate(lines) if "vpdpbusd" in line]
+            assert len(dots) == 4
+            for j in dots:
+                # The correction must feed the destructive dot product
+                # directly, without a move through a temporary YMM.
+                assert "vpmaddwd" in lines[j - 1]
+                assert lines[j - 1].split()[-1] == lines[j].split()[-1]
         print("PASS", lang, "assembly")
