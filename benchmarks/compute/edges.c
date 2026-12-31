@@ -100,8 +100,12 @@ int main(void) {
                 fwrite(bytes, 1, 16640, stdout) != 16640) return 6;
         }
     }
+    /* A store at word 32 or 288 would overlap block four of the
+       first or second unsigned input plane respectively. */
+    static const U positions[] = {8, 32, 264, 288, 520};
     for (U n = 0; n <= 17; ++n) {
-        for (U pos = 8; pos <= 520; pos += 256) {
+        for (U j = 0; j < sizeof positions / sizeof positions[0]; ++j) {
+            U pos = positions[j];
             Byte *bytes = (Byte *)output;
             for (U i = 0; i < 2304; ++i) bytes[i] = (Byte)(i * 13 + n);
             if (dot(bytes + 1, n, output + pos) != n || fwrite(bytes, 1, 2304, stdout) != 2304) return 1;

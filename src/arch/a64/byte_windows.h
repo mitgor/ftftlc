@@ -85,8 +85,8 @@ struct Dots {
         Block *wide = f.new_block(), *tail = f.new_block();
         c.pre->take_last();
         IRBuilder init(f, c.pre), loop(f, wide), rest(f, tail);
-        // For large distinct arrays amortize pointer updates across two
-        // paired stores. Keep the smaller threshold for unknown buffers.
+        // Amortize pointer updates across four result vectors when the
+        // arrays are large and distinct. Keep the lower threshold otherwise.
         const int group = stride > 32 ? 4 : capacity >= 16 ? 16 : 8;
         Inst* end = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -group)});
         Inst* safe = init.cmp(Op::Uge, c.bound, init.constant(Ty::I32, group));
@@ -127,6 +127,11 @@ struct Dots {
         // halves of long SADs between two independent UDOT chains.
         const bool split = sad && stride >= 64;
         const int batch = min(stride / 16, 2);
+        // A 32-byte dot consumes two load pairs per result. Issue each
+        // completed vector before starting the next eight load pairs,
+        // so the allocator can reuse all four accumulators immediately.
+        // The range guard excludes writes into either input plane.
+        const bool streaming = !sad && stride == 32;
         Inst* results[4];
         for (int j = 0; j < group; j += 4) {
             Inst* acc[4];
@@ -152,11 +157,15 @@ struct Dots {
                     acc[k]->mem = Ty::I32;
                 }
             }
-            results[j / 4] = pairs(pairs(acc[0], acc[1]), pairs(acc[2], acc[3]));
+            Inst* result = pairs(pairs(acc[0], acc[1]), pairs(acc[2], acc[3]));
+            if (streaming)
+                loop.store(Ty::V128, loop.offset(out, 4 * j), result)->set_align(1);
+            else
+                results[j / 4] = result;
         }
-        // The guard proves the stores can wait until all inputs are read.
-        for (int i = 0; i < group / 4; ++i)
-            loop.store(Ty::V128, loop.offset(out, 16 * i), results[i])->set_align(1);
+        if (!streaming)
+            for (int i = 0; i < group / 4; ++i)
+                loop.store(Ty::V128, loop.offset(out, 16 * i), results[i])->set_align(1);
         add_operand(a, loop.offset(a, group * stride));
         add_operand(b, loop.offset(b, group * stride));
         Inst* next = loop.offset(out, 4 * group);

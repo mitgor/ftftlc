@@ -10,19 +10,15 @@ The [standard suite](benchmarks/README.md#standard-native-suite) runs **15 workl
 
 ### Apple Silicon performance cores
 
-On the Apple M4 Max, FTFTLC recorded **lower median process CPU time than Apple Clang 21 and GCC 16.2 on all 15 standard workloads** at `-O3`. Each of the 750 selected intervals had at least 99% of instructions on P cores. The combined share was 99.749%. The [full results](benchmarks/apple/results.md) include variability, cycles, instructions and scheduling for each compiler. The [raw data](benchmarks/apple/performance.json) retain all 2,000 intervals.
+In the [latest M4 Max run](benchmarks/apple/q8/results.md), FTFTLC used **less median CPU time than Apple Clang 21 and GCC 16.2 on all 15 workloads** at `-O3`. Across 750 samples, 99.973% of instructions ran on performance cores. The [measurement guide](benchmarks/apple/q8/README.md#measurement) explains the paired samples, core migration checks and how to reproduce the run.
 
-**NGINX URI escaping took 2.2545 µs per 8 KiB**, down from 4.3687 µs with the previous FTFTLC. The CPU time saved against Clang rose from 9.0% to 53.0% and against GCC from 15.3% to 56.3%. The [assembly study](benchmarks/apple/README.md) shows how a packed lookup and paired cursor updates remove per-byte branches while preserving scalar behavior for overlapping buffers.
+**The llama.cpp-style Q8 kernel took 119.81 ns per 256 dot products**, down from 121.02 ns in the prior build. Apple Clang 21 took 123.20 ns and GCC 16.2 took 122.99 ns. The CPU time saved rose from 1.77% to 2.75% against Clang and from 1.61% to 2.59% against GCC.
 
-| Application kernel | FTFTLC | Prior FTFTLC | Clang | GCC |
-|---|---:|---:|---:|---:|
-| llama.cpp Q8 | 0.0919 | 0.0918 | 0.0940 | 0.0933 |
-| OpenCV Sobel | 1.1240 | 1.1410 | 3.8541 | 3.8209 |
-| FFmpeg block SAD | 0.1165 | 0.1159 | 0.2637 | 0.1338 |
-| NGINX hash | 3.0878 | 3.0970 | 3.5215 | 3.8722 |
-| NGINX escape | 2.2545 | 4.3687 | 4.8003 | 5.1555 |
+The [new ARM64 loop](benchmarks/apple/q8/README.md) stores each vector as soon as four results are ready. It executes 32 extra instructions per call and saves about three cycles. The 1.00% CPU improvement is small relative to run variability, though the new build led in all [ten paired samples](benchmarks/apple/q8/results.md#paired-q8-cpu-time-in-ns-per-call).
 
-Times are µs per call on resident inputs. Other processes were active. The narrowest lead was Q8 at 1.6% against GCC, with median absolute deviations of 0.69% for FTFTLC and 0.49% for GCC. The [earlier Q8 and SAD run](benchmarks/compute/results/blocks.md) used mostly efficiency cores for these two workloads. See the [P-core reproduction steps](benchmarks/apple/README.md#reproduce) for a matched comparison.
+An [independent Q8 run](benchmarks/apple/q8/results.md#continuous-q8-control) using continuous two-second intervals confirmed a 0.79% CPU time reduction against the same prior build.
+
+The [earlier URI escape study](benchmarks/apple/README.md) measured a 48.4% reduction in CPU time for 8 KiB of input after adding packed lookups. Its [results](benchmarks/apple/results.md) used a different core placement check. Compare each build with its control in the same run.
 
 The ARM64 backend now emits NEON `SDOT` and `UDOT` for eligible byte reductions. [Apple and Linux target notes](benchmarks/compute/README.md#apple-silicon-and-linux) explain the defaults and Linux capability check.
 

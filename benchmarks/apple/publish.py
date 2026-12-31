@@ -15,18 +15,22 @@ HEADER = "| Workload | FTFTLC | Prior FTFTLC | FTLC | Clang | GCC |"
 RULE = "|---|---:|---:|---:|---:|---:|"
 
 
-def check_inputs(data, archived):
+def check_inputs(data, archived, *, grouped=False):
     assert not data["smoke"] and data["flags"] == ["-O3"]
     assert "arm64" in data["os"]
     if archived:
         assert data["cpu"] == "Apple M4 Max"
-    assert list(data["rounds"]) == list(data["workers"]) == list(NAMES)
+    assert list(data["workers"]) == list(NAMES)
+    if grouped:
+        assert set(data["results"]) == set(data["batches"]) == set(NAMES)
+    else:
+        assert list(data["rounds"]) == list(NAMES)
     assert set(data["binaries"]) == set(data["compilers"]) == set(LABELS)
-    asm = (HERE / "escape.asm").read_text()
+    asm = (HERE / ("q8/loops.asm" if grouped else "escape.asm")).read_text()
     for label in LABELS:
         assert set(data["binaries"][label]) == {"native", "cpp", "c"}
         if archived and label != "ftlc":
-            assert data["binaries"][label]["c"] in asm
+            assert data["binaries"][label]["cpp" if grouped else "c"] in asm
     sources = data["sources"]
     assert {
         "benchmarks/" + name
@@ -109,25 +113,34 @@ def render(data, archived):
             f"Of {total} recorded intervals, {rejected} fell below 99% and {total - rejected - len(selected)} "
             "were extra qualifying intervals from concurrent reruns."
         ),
-        "",
-        "## Median CPU time per call in µs",
-        "",
-        "Savings use the faster of Clang and GCC as the denominator. Negative values mean FTFTLC took longer.",
-        "",
-        HEADER + " Savings | Rounds |",
-        RULE + "---:|---:|",
     ]
+    return tables(
+        lines, stats, "nginx_escape", {n: len(r) for n, r in data["rounds"].items()}
+    )
+
+
+def tables(lines, stats, focus, rounds=None):
+    lines.extend(
+        [
+            "",
+            "## Median CPU time per call in µs",
+            "",
+            "Savings use the faster of Clang and GCC as the denominator. Negative values mean FTFTLC took longer.",
+            "",
+            HEADER + " Savings |" + (" Rounds |" if rounds else ""),
+            RULE + "---:|" + ("---:|" if rounds else ""),
+        ]
+    )
     for name, row in stats.items():
         times = [r["cpu_us"] for r in row.values()]
         saved = 100 * (1 - times[0] / min(times[-2:]))
         values = " | ".join(f"{v:.4f}" for v in times)
-        lines.append(
-            f"| {NAMES[name]} | {values} | {saved:.1f}% | {len(data['rounds'][name])} |"
-        )
+        extra = f" {rounds[name]} |" if rounds else ""
+        lines.append(f"| {NAMES[name]} | {values} | {saved:.1f}% |" + extra)
     lines.extend(
         [
             "",
-            "## NGINX escape",
+            "## " + NAMES[focus],
             "",
             (
                 "The first four columns compare the two FTFTLC builds with Clang and GCC in the same run. "
@@ -138,7 +151,7 @@ def render(data, archived):
             "|---|---:|---:|---:|---:|---:|",
         ]
     )
-    row = stats["nginx_escape"]
+    row = stats[focus]
     for metric, title in [
         ("cpu_us", "CPU time"),
         ("cycles", "Cycles"),
