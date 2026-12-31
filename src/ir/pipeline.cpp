@@ -24,6 +24,8 @@
 #ifdef FTL_A64_UNROLL
 #include "arch/a64/word_loops.h"
 #include "arch/a64/crc32.h"
+#include "arch/a64/record.h"
+#include "arch/a64/radix.h"
 #endif
 #include "ir/alias.h"
 #include "ir/cfg.h"
@@ -613,6 +615,12 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             if constexpr (target_os_macos) {
 #ifdef FTL_A64_UNROLL
                 Backend::IeeeCrc::prepare(m, f);
+                Backend::Radix::lower(f);
+                if (fold_branch_conditions(f, false, true)) {
+                    compute_rpo(f);
+                    compute_dominators(f);
+                    Backend::Record::lower(f);
+                }
 #endif
                 Backend::SelectedLoad::lower(f);
                 Backend::QuotedScan::lower(f);

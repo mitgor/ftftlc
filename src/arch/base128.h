@@ -1,94 +1,17 @@
 // MIT License, see LICENSE
 #pragma once
-#include "arch/word_loops.h"
-#include "ir/passes.h"
+#include "arch/byte_fields.h"
 
 namespace Ftl::Backend::Base128 {
 using namespace IR;
-using WordLoops::rhs;
 
 // Version a byte recurrence that resets its shift and value at every
 // terminator. Keep the scalar path for short tails and long continuations.
-struct Decoder {
-    Block *head, *pre, *more, *emit, *exit;
-    Inst *src, *dst, *n, *pos, *count, *value, *shift, *next_count;
-    usize entry;
-
-    bool local(Block* b) const { return b == head || b == more || b == emit; }
-    bool match(Function& f, Block* h) {
-        if (h->preds.size() != 3 || h->count_leading(Op::Phi) != 4 || h->terminator()->op != Op::CondBr) return false;
-        head = h;
-        more = h->succs[0];
-        emit = h->succs[1];
-        if (more == emit || more == h || emit == h) return false;
-        for (Block* b : {more, emit}) {
-            if (b->preds.size() != 1 || b->terminator()->op != Op::CondBr || b->succs[0] != h) return false;
-        }
-        exit = more->succs[1];
-        if (emit->succs[1] != exit || local(exit) || exit->count_leading(Op::Phi) != 1) return false;
-        for (Block* b : h->preds)
-            if (!local(b)) pre = b;
-        if (!pre || pre->terminator()->op != Op::Br) return false;
-        entry = pred_index(h, pre);
-        usize a = pred_index(h, more), b = pred_index(h, emit);
-        for (Inst* i : h->phis()) {
-            if (i->ty != Ty::I32 || !i->ops[entry]->is_const(0)) return false;
-            Inst *m = i->ops[a], *e = i->ops[b];
-            if (m == i && rhs(e, Op::Add, 1) && e->ops[0] == i)
-                count = i, next_count = e;
-            else if (e->is_const(0) && rhs(m, Op::Add, 7) && m->ops[0] == i)
-                shift = i;
-            else if (e->is_const(0) && m->op == Op::Or && m->ops[0] == i)
-                value = i;
-            else if (rhs(e, Op::Add, 1) && rhs(m, Op::Add, 1) && e->ops[0] == i && m->ops[0] == i)
-                pos = i;
-        }
-        if (!count || !shift || !value || !pos) return false;
-        for (Block* l : {more, emit}) {
-            Inst* test = l->terminator()->ops[0];
-            if (test->op != Op::Ult || test->ops[0] != pos->ops[l == more ? a : b] || (n && test->ops[1] != n))
-                return false;
-            n = test->ops[1];
-        }
-        Inst* part = value->ops[a]->ops[1];
-        if (part->op != Op::Shl || part->ops[1] != shift || !rhs(part->ops[0], Op::And, 127)) return false;
-        Inst* byte = part->ops[0]->ops[0];
-        Inst* t = h->terminator()->ops[0];
-        if (!rhs(t, Op::Ne, 0) || !rhs(t->ops[0], Op::And, 128) || t->ops[0]->ops[0] != byte || byte->op != Op::Load ||
-            byte->block != h || byte->mem != Ty::I8 || byte->ty != Ty::I32 || byte->mem_signed)
-            return false;
-        Inst* addr = byte->ops[0];
-        if (addr->op != Op::Add || addr->ops[1]->op != Op::ZExt || addr->ops[1]->ops[0] != pos) return false;
-        src = addr->ops[0];
-        for (Block* block : {head, more, emit})
-            for (Inst* i : block->insts) {
-                if (i->op == Op::Store) {
-                    if (block != emit || dst || i->mem != Ty::I32 || WordLoops::index_of(i->ops[0]) != count ||
-                        i->ops[1] != value->ops[a])
-                        return false;
-                    dst = i->ops[0]->ops[0];
-                } else if (i != byte && i != block->terminator() && !(block == head && i->op == Op::Phi) &&
-                           !is_pure(i->op))
-                    return false;
-            }
-        if (!dst || local(src->block) || local(dst->block) || local(n->block)) return false;
-        Inst* result = exit->insts.front();
-        if (result->ops[pred_index(exit, more)] != count || result->ops[pred_index(exit, emit)] != next_count)
-            return false;
-        for (usize k = 0; k < exit->preds.size(); ++k)
-            if (!local(exit->preds[k]) && local(result->ops[k]->block)) return false;
-        for (Inst* i : insts_of(f))
-            if (!local(i->block) && i != result)
-                for (Inst* o : i->ops)
-                    if (local(o->block)) return false;
-        return true;
-    }
-
+struct Decoder : ByteFields::Stream {
     void lower(Function& f) {
         Block *loop = f.new_block(), *put = f.new_block(), *tail = f.new_block(), *fallback = f.new_block();
         Block* lanes[5] = {loop};
-        for (int j = 1; j < 5; ++j)
-            lanes[j] = f.new_block();
+        for (int j = 1; j < 5; ++j) lanes[j] = f.new_block();
         pre->take_last();
         IRBuilder init(f, pre);
         Inst* zero = init.constant(Ty::I32, 0);
@@ -149,7 +72,7 @@ struct Decoder {
 inline void lower(Function& f) {
     for (Block* h : f.blocks) {
         Decoder d{};
-        if (d.match(f, h)) {
+        if (d.match(f, h, Decoder::Kind::Base128)) {
             d.lower(f);
             return;
         }
