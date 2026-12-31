@@ -49,6 +49,20 @@ WINDOW(w34, 34)
 WINDOW(w65, 65)
 static Window volatile windows[] = {w16, w17, w18, w32, w33, w34, w65};
 
+// A second block width with an unaligned base. Overlapping outputs
+// must see writes from earlier iterations, including across batch boundaries.
+static U dots64(const Byte* src, U* out, U n) {
+    for (U j = 0; j < n; ++j) {
+        const signed char* a = (const signed char*)src + 64 * j;
+        const signed char* b = a + 960;
+        int sum = 0;
+        for (size_t i = 0; i < 64; ++i) sum += a[i] * b[i];
+        out[j] = (U)sum;
+    }
+    return n;
+}
+static Window volatile dot = dots64;
+
 int main(void) {
     Byte* p = (Byte*)words;
     for (U j = 0; j < sizeof words; ++j) p[j] = (Byte)(j * 173 + 11);
@@ -67,5 +81,12 @@ int main(void) {
                 if (fwrite(&used, 4, 1, stdout) != 1 || fwrite(words, 1, sizeof words, stdout) != sizeof words)
                     return 2;
             }
+    for (U n = 0; n <= 15; ++n)
+        for (U where = 0; where < 4; ++where) {
+            const U dest[] = {17, 257, 490, 489};
+            for (U j = 0; j < sizeof words; ++j) p[j] = where == 3 ? 128 : (Byte)(j * 71 + j / 3);
+            if (dot(p + 1, words + dest[where], n) != n || fwrite(words, 1, sizeof words, stdout) != sizeof words)
+                return 3;
+        }
     return 0;
 }

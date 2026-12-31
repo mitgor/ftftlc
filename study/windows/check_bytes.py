@@ -39,13 +39,22 @@ with TemporaryDirectory() as work:
         Path("study/windows/byte_variants.c"),
     ):
         check_outputs(tmp, source)
-    for source in (suite / "check.c",):
-        exe = tmp / "reductions.exe"
-        compile_one(cc, "-O3", source, exe)
-        sp.run([exe], check=True, timeout=30)
+    exe = tmp / "reductions.exe"
+    compile_one(cc, "-O3", suite / "check.c", exe)
+    sp.run([exe], check=True, timeout=30)
     for lang, required in [
-        ("c", ["vpsadbw", "0xe1781"]),
-        ("cpp", ["vpmovsxbw", "vpmaddwd", "vpmovzxbw", "vpunpcklwd", "vpunpckhwd"]),
+        ("c", ["vpsadbw", "vphaddd", "0xe1781"]),
+        (
+            "cpp",
+            [
+                "vphaddd",
+                "vpmovsxbw",
+                "vpmaddwd",
+                "vpmovzxbw",
+                "vpunpcklwd",
+                "vpunpckhwd",
+            ],
+        ),
     ]:
         exe = tmp / (lang + ".exe")
         compile_one(cc, "-O3", suite / ("kernels." + lang), exe)

@@ -19,7 +19,7 @@
 #endif
 #ifdef FTL_ARCH_X64
 #include "arch/x64/fir.h"
-#include "arch/byte_window.h"
+#include "arch/x64/batch.h"
 #include "arch/x64/byte_reduction.h"
 #include "arch/x64/histogram.h"
 #include "arch/x64/scaled_access.h"
@@ -658,7 +658,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             if (vectors_free(m, f)) {
                 if constexpr (target_os_windows) {
                     fold_zero_accumulators(f);
-                    Backend::ByteWindows::lower_avx2(f);
+                    Backend::ByteWindows::lower_avx2(m, f);
                 }
                 Backend::WordLoops::lower_windows(f);
                 Backend::QuotedScan::lower(f);

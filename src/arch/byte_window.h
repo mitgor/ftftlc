@@ -189,18 +189,4 @@ struct Window {
     }
 };
 
-inline void lower_avx2(Function& f) {
-    auto blocks = f.blocks;
-    for (Block* b : blocks) {
-        Window w{};
-        if (b->in_handler || !w.match(b)) continue;
-        w.emit(f);
-        compute_rpo(f);
-        compute_dominators(f);
-        if (verify_enabled()) {
-            verify(f);
-            verify_dominance(f, "AVX2 byte windows");
-        }
-    }
-}
 } // namespace Ftl::Backend::ByteWindows
