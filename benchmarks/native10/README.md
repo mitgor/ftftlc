@@ -1,6 +1,6 @@
 # Ten C workloads on Apple Silicon and Windows x64
 
-For current runs, the [standard suite](../README.md#standard-native-suite) includes these ten tasks and five application kernels. The measurements below preserve the original ten-task comparison.
+See the [0.2 comparison](../../study/windows/results/summary.md) for current results. The [standard suite](../README.md#standard-native-suite) includes these ten tasks and five application kernels. The measurements below preserve the original ten-task comparison.
 
 [Tables and charts](results/summary.md) · [Per-operation CSV](results/native.csv) · [Apple samples](results/apple.json) · [Windows samples](results/windows.json) · [Windows instruction counts](results/trace.json)
 

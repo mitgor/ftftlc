@@ -1,14 +1,60 @@
 # Native Windows x64 optimizations
 
-[All ten workloads](results/summary.md) · [CPU chart](results/cpu_us.svg) · [Instruction chart](results/instructions.svg) · [Full CSV](results/native.csv) · [Raw Windows samples](results/windows.json) · [Instruction estimates](results/trace.json) · [Apple samples](results/apple.json)
+[Results](results/summary.md) · [CPU chart](results/cpu_us.svg) · [Instruction chart](results/instructions.svg) · [CSV](results/native.csv) · [Windows samples](results/windows.json) · [Instruction estimates](results/trace.json) · [Apple samples](results/apple.json)
 
-On a Ryzen 9 9950X3D, FTFTLC recorded the lowest median process CPU time in all ten standard workloads. Histogram used **2.224 µs**, 13.7% less time than the faster of GCC and Clang. Gzip used **70.488 µs**, 33.8% less. The standard 1,024-element sort took **4.582 µs**, 4.9% less than GCC. For each of these three tasks, the slowest FTFTLC interval average was below the fastest GCC and Clang interval averages. All comparisons use repeated resident data on one Windows machine.
+On a Ryzen 9 9950X3D, FTFTLC 0.2 had the lowest median process CPU time on each of the ten original inputs. Decimal took **1.901 µs** per 2,048 values, 61.8% less time than Clang and 66.6% less than GCC. Lookup took **1.999 µs** per 2,048 queries, 15.3% less time than Clang and 20.8% less than GCC. Heapsort was close at 4.592 µs versus GCC's 4.820 µs. Small margins can change with scheduling and frequency.
 
-The four Windows builds used the [same worker](../../benchmarks/native10/worker.c), original kernels and original fixtures. [The Windows compiler revision](https://github.com/mitgor/ftftlc/commit/33ed9bda2142374954912868c0c4b1cfab66e0b0) changes the speed-oriented optimization pipeline. The matchers use IR operations, control flow and data dependencies. They have no source-name, benchmark-dispatch or input-hash checks.
+All four compilers built the [same worker](../../benchmarks/native10/worker.c) at plain `-O3`. All 27 source and input digests match the preceding run. The two FTFTLC executables each occupy 77,312 bytes on disk. The new worker SHA-256 is `df606992d8513395eead47d74e9ead4e07c5c6629e432edee666da4f7c45d0a7`. The two x64 FTLC compilers require AVX2 and BMI2. Compiler defaults can target different ISA levels.
 
-## Windows assembly
+## What changed in 0.2
 
-The examples use AT&T operand order from the measured PE executable. The virtual addresses below refer to that build. SIMD lowering requires the function's ISA to allow AVX2. The worker at SHA-256 `968d23c3879286ae6286ebbdaffe48fd4162c31739e59faf3d4abfc1b15be3dc` is the FTFTLC binary in the timing and instruction logs. All workers used plain `-O3` without additional tuning flags. The x64 FTLC toolchain requires AVX2 and BMI2. Compiler defaults can target different ISA levels, so the results compare out-of-the-box builds.
+The [x64 changes](https://github.com/mitgor/ftftlc/compare/f771bcd...de6325c) recognize control flow, types, addresses and data dependencies. These passes run on speed-optimized Windows builds. Source names, benchmark dispatch numbers and fixture hashes play no role in the optimizer.
+
+### Decimal conversion
+
+The [shared radix pass](../../src/arch/radix.h) uses the [byte stream matcher](../../src/arch/byte_fields.h) from the Apple work. One length test covers up to ten bytes. A delimiter branches out before the next load, writes the completed field and resets the accumulator. An unterminated partial field carries into the next group. Short inputs and the tail use the scalar loop.
+
+For radix ten the Windows backend computes the bias **after** adding the byte to the product. That makes −48 the displacement of the second `lea`. Both address calculations execute as 32-bit arithmetic with the original wraparound. Here is a digit from the measured executable in AT&T order.
+
+```asm
+movzbl  (%rdi,%r9), %eax
+cmpl    $0x2c, %eax
+je      delimiter
+leal    (%rcx,%rcx,4), %ecx
+leal    -0x30(%rax,%rcx,2), %ecx
+```
+
+The first `lea` computes five times the old value. The second doubles that, adds the byte and subtracts ASCII zero. On ARM64 the pass still adjusts the byte independently so the accumulator can use a multiply-add. The [variant check](check_probes.py) compares bases 7, 12, 17 and 36 and three table sizes against scalar Clang at three FTFTLC optimization levels.
+
+### Key-value lookup
+
+The [x64 emitter](../../src/arch/x64/codegen.cpp) can now omit a separate zero extension when the defining operation is known to clear the high half and every use folds into a scaled address with an argument base and an eight-byte stride. The following instructions at `0x40afd2` use the slot as an eight-byte index. The adjacent payload is four bytes beyond the key.
+
+```asm
+imull   $0x9e3779b1, %r9d, %r10d
+shrl    $22, %r10d
+movl    (%rdi,%r10,8), %ecx
+cmpl    %r9d, %ecx
+je      payload
+testl   %ecx, %ecx
+jne     retry
+payload:
+movl    4(%rdi,%r10,8), %r9d
+```
+
+The [probe pass](../../src/arch/x64/scaled_access.h) tests equality first only when the two comparisons are private and their exits select the same value. A nonzero mismatch enters a group of three retries away from the straight-line payload path. Each retry increments and masks the slot and tests the loaded word before any subsequent load. Even a long collision chain can wrap without reading beyond the table. The transform requires a small loop with one carried index, one load and one selected exit value.
+
+The [extra inputs](results/summary.md#additional-windows-inputs) vary occupancy and use equally many hits and misses. At 25% occupancy, FTFTLC used 0.826 µs and Clang used 0.969 µs. At 87.5%, they took 8.561 and 10.011 µs respectively. These measurements reflect repeated resident queries. Branch history and cache behavior can differ on a live request stream. The traces count executed instructions and cannot attribute time to specific branch misses.
+
+### Why the stride matters
+
+An experimental build also removed zero extensions from four-byte array accesses. It lowered the heapsort instruction count but slowed the extra 2,816-element sort to 31.3 µs. A short same-host comparison pointed to the broader addressing change. The release restricts the new fold to eight-byte strides. That brought the 2,816-element case to 22.856 µs versus 23.972 µs for GCC. The 4,096-element sort took 45.152 µs against Clang’s 54.040 µs and GCC’s 114.923 µs. The [release timings](results/summary.md#additional-windows-inputs) and [instruction counts](results/summary.md#additional-heapsort-instructions) use that narrower rule. We did not isolate the effect of register allocation, branch alignment or individual hardware stalls.
+
+In the [two-worker control](results/summary.md#windows-compiler-change), lookup fell from 2.025 to 1.971 µs and decimal from 2.925 to 1.863 µs. The four-compiler tables use a separate run. Against the [previous worker traces](https://github.com/mitgor/ftftlc/blob/f771bcd/study/windows/results/trace.json), estimated instructions per task dropped 13.4% for lookup (72,858 to 63,108) and 26.9% for decimal (92,573 to 67,627). The broader experimental fold yielded fewer instructions again, at the cost of the slowdown on larger heaps. Process CPU time accounts for time actually scheduled, but shared caches, boost frequency and simultaneous work can still affect it.
+
+## Earlier Windows assembly study
+
+The sections below preserve the assembly addresses, worker sizes and measurements from [PR #2](https://github.com/mitgor/ftftlc/pull/2). See its [archived tables and extra inputs](https://github.com/mitgor/ftftlc/blob/f771bcd/study/windows/results/summary.md) for the corresponding raw data. The [current tables](results/summary.md) replace those timings for release 0.2.
 
 ### Histogram
 
@@ -68,7 +114,7 @@ selected:
 cmpl    %r10d, %ebx
 ```
 
-The 1,024-element fixture used about 167,246 instructions versus 197,439 for GCC. At 4,096 elements FTFTLC used 45.212 µs versus 54.042 for Clang and 116.235 for GCC. The [additional inputs](results/summary.md#additional-windows-inputs) use the same timed executables and range from 1,024 through 4,096 elements, the maximum supported by this worker. At 4,096 elements the instruction estimates were 825,546 for FTFTLC, 964,499 for Clang and 961,703 for GCC. GCC and Clang had similar instruction counts here with very different timings. Child selection changes the balance between branch mispredictions and serial data dependencies. These traces cannot isolate either cost.
+The 1,024-element fixture used about 167,246 instructions versus 197,439 for GCC. At 4,096 elements FTFTLC used 45.212 µs versus 54.042 for Clang and 116.235 for GCC. The [additional inputs](https://github.com/mitgor/ftftlc/blob/f771bcd/study/windows/results/summary.md#additional-windows-inputs) use the same timed executables and range from 1,024 through 4,096 elements, the maximum supported by this worker. At 4,096 elements the instruction estimates were 825,546 for FTFTLC, 964,499 for Clang and 961,703 for GCC. GCC and Clang had similar instruction counts here with very different timings. Child selection changes the balance between branch mispredictions and serial data dependencies. These traces cannot isolate either cost.
 
 The extra 1,024-element array differs from the main fixture. FTFTLC led on median CPU time at all six additional sizes. The margins over GCC were only 2.0% at 2,816 elements and 2.7% at 2,817. Both interval ranges overlapped GCC's, so the ranking near this crossover could change on a repeat run. See also the [earlier branch experiment](../cycles/README.md#why-keep-the-two-conditional-moves).
 
@@ -113,19 +159,13 @@ The [quoted scan pass](../../src/arch/quoted_scan.h) recognizes the quote, escap
 
 The standard scan took 3.002 µs and approximately 60,053 instructions. GCC took 7.037 µs and 266,234 instructions. The separate grouped and shuffled cases use the same strings in different orders. FTFTLC took 2.115 and 2.114 µs respectively, compared with 6.027 and 5.939 µs for GCC.
 
-### Key-value lookup
-
-The [scaled-address pass](../../src/arch/x64/scaled_access.h) combines nested pointer shifts and proves the selected slot fits 31 bits before widening `2*slot+1`. The two relevant memory operands are `(%rdi,%rcx,8)` and `4(%rdi,%r10,8)`. They fetch a key and its associated value. Probing order, wraparound and the empty-slot check are unchanged. The result needs no extra speculative read.
-
-FTFTLC took 2.049 µs against Clang's 2.351 µs on 2,048 queries. Clang executed slightly fewer instructions, about 72,270 against 72,858. Removing address arithmetic on the dependency chain is a plausible contributor to the time difference. Extra tests with equal numbers of hits and misses show that the advantage over Clang shrank from 11.6% with 256 occupied slots to 0.8% with 896 occupied slots. Treat this last difference as a near tie. These counters do not isolate the cost of individual instructions or branch misses.
-
 ## Measurement
 
-Each worker was single-threaded. All four versions of a task ran together, with rotating launch order. After at least three CPU seconds of warm-up, each process contributed ten intervals of at least two CPU seconds each. The report takes the median of the per-call ratios. Each interval checks the accumulated return value. The original runner verifies the complete defined output before and after timing, including independent gzip decompression and the flow tolerance and mass checks.
+Each worker was single-threaded. All four versions of a task ran together, with rotating launch order. The five additional Apple tasks also included a prior FTFTLC control. The charts show the current worker and the three comparison compilers. After at least three CPU seconds of warm-up, each process contributed ten intervals of at least two CPU seconds each. The report takes the median of the per-call ratios. Each interval checks the accumulated return value. The original runner verifies the complete defined output before and after timing, including independent gzip decompression and the flow tolerance and mass checks.
 
 The [counter protocol](../../benchmarks/native10/README.md#counters-and-comparability) distinguishes user plus kernel CPU time from elapsed time. Windows build 26300 reports process cycle units via QueryProcessCycleTime. These can follow a fixed-rate clock. We leave Windows CPI blank. Separate DynamoRIO runs estimate instructions on the same SHA-256-checked binaries by subtracting totals for 32 calls from totals for 288, dividing by 256 and taking the median of three pairs. Apple uses process counters. There is no frequency or core-affinity lock. CPU time includes on-core stalls. Wall time also includes descheduling. The Mac had substantial concurrent load. Use the CSV for scheduling share, performance-core share and median absolute deviation.
 
-All results apply to these resident inputs, repeated in batches. The Windows compilers were FTFTLC, FTLC 0.5.9, LLVM-MinGW Clang 23.1.8 and w64devkit GCC 16.2.0. On the M4 Max they were FTFTLC, FTLC 0.5.9, Apple Clang 21.0.0 and GNU GCC 16.2.0. The [Apple Silicon study](../apple_probe/README.md) reran all ten tasks after the lookup and decimal changes. All 27 source and fixture hashes match across hosts. FTFTLC led all ten standard M4 Max tasks by median CPU time, cycles and retired instructions. Its scheduled share ranged from 57.7% to 97.6% of one core. Over 89.8% of its measured instructions ran on performance cores in every task. The Windows measurements in this report are from [PR #2](https://github.com/mitgor/ftftlc/pull/2).
+All results apply to these resident inputs, repeated in batches. The Windows compilers were FTFTLC, FTLC 0.5.9, LLVM-MinGW Clang 23.1.8 and w64devkit GCC 16.2.0. On the M4 Max they were FTFTLC, FTLC 0.5.9, Apple Clang 21.0.0 and GNU GCC 16.2.0. The [Apple Silicon study](../apple_probe/README.md) reran all ten tasks after the lookup and decimal changes. All 27 source and fixture hashes match across hosts. FTFTLC led all ten standard M4 Max tasks by median CPU time, cycles and retired instructions. Its scheduled share ranged from 57.7% to 97.6% of one core. Over 89.8% of its measured instructions ran on performance cores in every task. The Apple ten-task results are from [PR #4](https://github.com/mitgor/ftftlc/pull/4). The 0.2 rebuild produces an identical Apple worker. The five additional Apple results come from the [block reduction study](../../benchmarks/compute/blocks.md) under heavy load. The C and C++ workers also match the 0.2 rebuild byte for byte. The Windows results were collected afresh for 0.2.
 
 ## Reproduce
 
@@ -149,7 +189,8 @@ Use the same generated `build/codec.c` and `build/native10/fixtures` as on macOS
 ./build-windows.ps1 -Bootstrap ./ftlc.exe -Compile @('-O3','study/windows/verify.c','-o','build/verify.exe')
 ./build/verify.exe
 Copy-Item build/ftftlc.exe ./ftftlc.exe
-python study/cycles/measure.py --labels ftftlc ftlc clang gcc --names heapsort fir fluid structural lookup decimal histogram gzip composite varints
+python study/windows/check_probes.py
+python study/cycles/measure.py --labels ftftlc ftlc clang gcc --names lookup decimal heapsort fir fluid structural histogram gzip composite varints
 python study/cycles/sensitivity.py
 ./benchmarks/native10/count.ps1
 python study/cycles/trace_windows.py
@@ -160,6 +201,10 @@ llvm-mingw-20261215-ucrt-x86_64/bin/llvm-objdump.exe -d --no-show-raw-insn build
 
 The [regression test](verify.c) covers heap lengths around the cutoff, overlapping FIR buffers, partial vectors, escape sequences that cross chunk boundaries, in-place JSON scans, collision chains, overlapping histograms, all 65,536 low-halfword reversals, a second checksum polynomial and a nonlinear table. For the extra flow comparison follow the [earlier check instructions](../cycles/README.md#reproduce) with a separate control driver.
 
+For the separate old and new timing comparison, compile the unchanged worker at `-O3 -Ibuild` with the Windows driver from [PR #4](https://github.com/mitgor/ftftlc/tree/f771bcd) into `build/cycles/baseline.exe`. Run `python study/windows/control.py`. The script requires the previous worker digest. It compares two processes, so compare those medians within the control run.
+
+Run the additional kernels with `python benchmarks/standard.py --names q8 sobel sad nginx_hash nginx_escape`, followed by `python study/windows/trace_compute.py` after the counter DLL has been built. These use separate C and C++ workers with the same timing and counting protocol.
+
 ### Offline report
 
-Copy the Mac's `build/cycles/apple-probe.json` into `study/windows/results/apple.json`. Copy the Windows files `windows.json`, `trace.json`, `windows-extra.json`, `probes.json` and `heap-trace.json` from `build/cycles` into that same results directory. Run `python3 study/windows/publish.py --write` to regenerate the charts, tables, CSV and both root tables. Without `--write` the script verifies them offline.
+Copy the Mac's `build/cycles/apple-probe.json` into `study/windows/results/apple.json`. Copy the Windows files `windows.json`, `trace.json`, `windows-extra.json`, `probes.json` and `heap-trace.json` from `build/cycles` into that same results directory. Copy `build/cycles/control.json` and `build/standard/compute-trace.json` there as well, and save `build/standard/run.json` as `compute.json`. Run `python3 study/windows/publish.py --write` to regenerate the charts, tables, CSV and both root tables. Without `--write` the script verifies them offline.

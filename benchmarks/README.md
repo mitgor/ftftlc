@@ -2,6 +2,8 @@
 
 ## Standard native suite
 
+[All 15 results on Windows and Apple Silicon](../study/windows/results/summary.md) · [Timing and instruction CSV](../study/windows/results/native.csv) · [Apple compute measurements](compute/README.md) · [Release 0.2 methodology](../study/windows/README.md#measurement)
+
 The [standard runner](standard.py) measures 15 tasks by default. It runs the [original ten](native10/README.md) together with the five [application kernels](compute/README.md) using the same controller, three CPU seconds of warm-up and ten samples of at least two CPU seconds per compiler and task. The C and C++ workers retain their independent reference outputs. Every measured batch checks the return sum and each worker checks all defined output bytes before and after timing.
 
 | Tasks | Worker | Input per call |

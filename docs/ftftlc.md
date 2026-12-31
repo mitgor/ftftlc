@@ -2,7 +2,7 @@
 
 ## Release downloads
 
-[FTFTLC 0.1](https://github.com/mitgor/ftftlc/releases/tag/v0.1.0) includes four host archives. Match the archive to the computer that runs the compiler. Compare its SHA-256 with the published `SHA256SUMS` before extracting it. Each package includes a native driver and a separate exporter. The drivers retain the upstream-based build identifier `0.5.9-ftftlc.1`. The 0.1 tag predates the new Windows histogram, checksum and heap passes. Build this checkout to reproduce the current measurements.
+[FTFTLC 0.2](https://github.com/mitgor/ftftlc/releases/tag/v0.2.0) includes four host archives. Match the archive to the computer that runs the compiler. Compare its SHA-256 with the published `SHA256SUMS` before extracting it. Each package includes a native driver and a separate exporter. The drivers retain the upstream-based build identifier `0.5.9-ftftlc.2`.
 
 ## Building on each host
 
@@ -30,6 +30,8 @@ To test a build without a sample program, compile [the edge cases](../study/wind
 
 ## Native compiler
 
+Windows x64 at `-O3` can group guarded byte-to-integer updates for fixed radices and specialize small masked probe loops over pairs of 32-bit words. [Windows assembly and checks](../study/windows/README.md) cover the exit conditions, collision paths and code-size tradeoffs. The [native suite](../benchmarks/README.md#standard-native-suite) includes the ten original tasks and five additional C and C++ kernels.
+
 The Apple Silicon build combines the ARM64 table, packed-field, helper-sharing and unrolling passes. Use `build/ftftlc --version` and `build/ftftlc help all` to inspect it. The compiler defines `__FTFTLC__` and keeps `__FTLC__` and the existing `FTLC_*` environment variables for compatibility. Its default cache lives in `$XDG_CACHE_HOME/ftftlc` or `~/.cache/ftftlc`. Update from this repository and rebuild. The upstream self-updater and tool installer are disabled to avoid replacing the fork.
 
 ```sh
@@ -48,7 +50,7 @@ On Apple ARM64, `-O3` also vectorizes bounded byte windows, batches short dot re
 
 The [standard native suite](../benchmarks/README.md#standard-native-suite) includes 15 workloads. On macOS, run `sh benchmarks/run.sh --native --smoke` to validate the build or omit `--smoke` to measure it.
 
-The 0.1 packages passed native smoke tests on macOS ARM64, Windows x64, Linux x64 and Linux ARM64. The exporter emitted LLVM IR for each listed target on each host. The current [native measurements](../study/windows/results/summary.md) cover Windows x64 and Apple Silicon. The [inherited build notes](build.md) describe their target conventions. Inherited examples use the original compiler name and original release assets.
+The 0.2 packages passed native smoke tests on macOS ARM64, Windows x64, Linux x64 and Linux ARM64. The exporter emitted LLVM IR for each listed target on each host. The current [native measurements](../study/windows/results/summary.md) cover Windows x64 and Apple Silicon. The [inherited build notes](build.md) describe their target conventions. Inherited examples use the original compiler name and original release assets.
 
 ## Experimental ILP32 exporter
 
