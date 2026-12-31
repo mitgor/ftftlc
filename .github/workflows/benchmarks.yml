@@ -32,6 +32,11 @@ jobs:
           FTLC_VERIFY_IR: "1"
       - run: ./build/verify
   macos-arm64:
+    # Avoid requesting two Mac runners for a push to an open pull request.
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    concurrency:
+      group: macos-arm64-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: macos-latest
     env:
       FTLC_NOCACHE: "1"
