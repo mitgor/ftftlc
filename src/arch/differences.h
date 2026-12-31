@@ -93,6 +93,25 @@ struct Differences {
         Inst* after = init.make(Op::Add, Ty::I32, {start, init.constant(Ty::I32, 2 * w.count)});
         init.end(safe, wide, c.body);
         wide->preds = {c.pre};
+        // On NEON, finish each eligible sum with a halfword MLA. Keep
+        // a positive unit term to seed the sum before subtracting terms.
+        // Share one multiplier across both outputs and all groups.
+        usize deferred[2] = {terms.size(), terms.size()};
+        Inst* two = nullptr;
+        if constexpr (!avx) {
+            for (int k = 0; k < 2; ++k) {
+                bool unit = false;
+                for (const Term& t : terms)
+                    unit |= t.load && t.coeff[k] == 1;
+                if (!unit) continue;
+                for (usize t = 0; t < terms.size(); ++t)
+                    if (terms[t].load && terms[t].coeff[k] == 2) deferred[k] = t;
+            }
+            if (deferred[0] < terms.size() || deferred[1] < terms.size()) {
+                two = loop.make(Op::Splat, Ty::V128, {loop.constant(Ty::I32, 2)});
+                two->mem = Ty::I16;
+            }
+        }
         // The last 16-byte group may repeat pixels already written. The
         // range tests above include the entire input halo and every store.
         for (i64 j = 0; j < w.count; j += 16) {
@@ -128,15 +147,18 @@ struct Differences {
             }
             for (int h = 0; h < halves; ++h) {
                 Inst* sums[2]{};
-                for (int k = 0; k < 2; ++k)
+                for (int k = 0; k < 2; ++k) {
                     for (int sign : {1, -1})
                         for (usize t = 0; t < terms.size(); ++t) {
                             int m = terms[t].coeff[k] * sign;
-                            if (!delta[h][t] || m <= 0) continue;
+                            if (!delta[h][t] || m <= 0 || t == deferred[k]) continue;
                             Inst* v = delta[h][t];
                             if (m > 1) v = op(Op::Shl, v, loop.constant(Ty::I32, std::countr_zero(u32(m))));
                             sums[k] = sums[k] ? op(sign > 0 ? Op::Add : Op::Sub, sums[k], v) : v;
                         }
+                    if (deferred[k] < terms.size())
+                        sums[k] = vec(loop, neon_vop_mla(1), {sums[k], delta[h][deferred[k]], two}, Ty::I16);
+                }
                 if constexpr (avx) {
                     store_interleaved(loop, loop.offset(out, 8 * at), sums[0], sums[1]);
                     continue;

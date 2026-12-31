@@ -14,6 +14,22 @@ static U large_weights(const Byte *data, U k, U *out) {
     return k;
 }
 
+// Only the first output has a positive unit term. It can defer one
+// doubled difference, even with another doubled term and a repeated tail.
+static U mixed_weights(const Byte *data, U k, U *out) {
+    for (U x = 1; x < 34; ++x) {
+        const Byte *r = data + x;
+        int a = r[1] - r[-1];
+        int b = r[11] - r[9];
+        int c = r[21] - r[19];
+        int d = r[31] - r[29];
+        out[k++] = static_cast<U>(2 * a + b + 2 * c);
+        out[k++] = static_cast<U>(2 * d - b - 2 * c);
+    }
+    return k;
+}
+
+static Kernel volatile mixed = mixed_weights;
 static Kernel volatile dot = q8, gradient = sobel, large = large_weights;
 
 int main() {
@@ -38,6 +54,13 @@ int main() {
             for (U i = 0; i < sizeof input; ++i) input[i] = (Byte)(i * 73 + i / 7);
             U count = dot(input + offset, n, output);
             if (count != n || fwrite(output, 4, 257, stdout) != 257) return 1;
+        }
+        static const U starts[] = {3, 32};
+        for (U dest : starts) {
+            Byte *bytes = reinterpret_cast<Byte *>(storage);
+            for (U i = 0; i < 512; ++i) bytes[i] = (Byte)(i * 43 + i / 3);
+            if (mixed(bytes + offset, 1, storage + dest) != 67 ||
+                fwrite(bytes, 1, 512, stdout) != 512) return 5;
         }
         for (U where = 0; where < 4; ++where) {
             // Write over a future pixel, the next row, the bottom row or outside the image.

@@ -36,6 +36,8 @@ for lang in c cpp; do
     cmp "$dir/reference.bin" "$dir/no-dot.bin"
 done
 grep -Eq '[[:space:]]zip1\.8h' "$dir/edges.cpp.s"
+# Sobel has 16 MLAs. The 33-pixel mixed case adds six in one output only.
+test "$(grep -Ec '[[:space:]]mla\.8h[[:space:]]' "$dir/edges.cpp.s")" -eq 22
 # Each of the 16 SAD windows loads two pairs from each plane. Check
 # offsets in the disassembly without fixing register numbers.
 awk '
@@ -81,6 +83,8 @@ awk '
 # the next group of dot products. Ignore register choices and addresses.
 build/ftftlc -O3 benchmarks/compute/kernels.cpp -o "$dir/q8-schedule"
 otool -tvV "$dir/q8-schedule" > "$dir/q8-schedule.s"
+# Four 16-pixel groups, two halves and two gradients per half.
+test "$(grep -Ec '[[:space:]]mla\.8h[[:space:]]' "$dir/q8-schedule.s")" -eq 16
 awk '
     $2 == "sdot.4s" { dots++ }
     dots && $2 == "addp.4s" { pairs++ }
