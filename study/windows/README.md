@@ -1,6 +1,6 @@
 # Native Windows x64 optimizations
 
-[Results](results/summary.md) · [CPU chart](results/cpu_us.svg) · [Instruction chart](results/instructions.svg) · [CSV](results/native.csv) · [Windows samples](results/windows.json) · [Instruction estimates](results/trace.json) · [Apple samples](results/apple.json)
+[Results](results/summary.md) · [CPU chart](results/cpu_us.svg) · [Instruction chart](results/instructions.svg) · [CSV](results/native.csv) · [Windows samples](results/windows.json) · [Instruction estimates](results/trace.json) · [Apple measurements](../apple_neon/README.md)
 
 The [Windows byte-loop study](bytes.md) covers the five new workloads, including the AVX2 Sobel and Q8 loops and the four-byte hash update. The [standard tables](results/summary.md) include all 15 tasks at plain `-O3` on a Ryzen 9 9950X3D. A [second run](results/summary.md#windows-avx2-comparison) enables AVX2 and BMI2 for Clang and GCC on the five new tasks. Both x64 FTLC compilers already require these features.
 
@@ -169,21 +169,15 @@ Each worker was single-threaded. All four versions of a task ran together, with 
 
 The [counter protocol](../../benchmarks/native10/README.md#counters-and-comparability) distinguishes user plus kernel CPU time from elapsed time. Windows build 26300 reports process cycle units via QueryProcessCycleTime. These can follow a fixed-rate clock. We leave Windows CPI blank. Separate DynamoRIO runs estimate instructions on the same SHA-256-checked binaries by subtracting totals for 32 calls from totals for 288, dividing by 256 and taking the median of three pairs. Apple uses process counters. There is no frequency or core-affinity lock. CPU time includes on-core stalls. Wall time also includes descheduling. The Mac had substantial concurrent load. Use the CSV for scheduling share, performance-core share and median absolute deviation.
 
-All results apply to these resident inputs, repeated in batches. The Windows compilers were FTFTLC, FTLC 0.5.9, LLVM-MinGW Clang 23.1.8 and w64devkit GCC 16.2.0. On the M4 Max they were FTFTLC, FTLC 0.5.9, Apple Clang 21.0.0 and GNU GCC 16.2.0. The [Apple Silicon study](../apple_probe/README.md) reran all ten tasks after the lookup and decimal changes. All 27 source and fixture hashes match across hosts. FTFTLC led all ten standard M4 Max tasks by median CPU time, cycles and retired instructions. Its scheduled share ranged from 57.7% to 97.6% of one core. Over 89.8% of its measured instructions ran on performance cores in every task. The Apple ten-task results are from [PR #4](https://github.com/mitgor/ftftlc/pull/4). The 0.2 rebuild produces an identical Apple worker. The five additional Apple results come from the [block reduction study](../../benchmarks/compute/blocks.md) under heavy load. The C and C++ workers also match the 0.2 rebuild byte for byte. The new Windows measurements use the same sources and fixtures as 0.2.
+All results apply to these resident inputs, repeated in batches. The Windows compilers were FTFTLC, FTLC 0.5.9, LLVM-MinGW Clang 23.1.8 and w64devkit GCC 16.2.0. On the M4 Max they were FTFTLC, FTLC 0.5.9, Apple Clang 21.0.0 and GNU GCC 16.2.0. The current [Apple measurements](../apple_neon/README.md) retain all ten intervals per compiler, including periods with efficiency-core execution. The combined report includes the full set of [raw intervals](../apple_neon/ten.json) for the original ten and the [five compute workloads](../apple_neon/five.json). The archived [PR #4 Apple results](results/apple.json) remain available for the earlier lookup and decimal study.
 
 ## Reproduce
 
-Use the [native toolchain setup](../../benchmarks/native10/reproduce.md) and Python with assertions enabled. Keep LF source endings on both hosts. Run in scratch checkouts. The commands below use the original timing harness with a four-compiler list. They do not require a previous driver.
+Use the [native toolchain setup](../../benchmarks/native10/reproduce.md) and Python with assertions enabled. Keep LF source endings on both hosts. Run in scratch checkouts. The Windows commands below use the original timing harness with a four-compiler list.
 
 ### macOS
 
-```sh
-sh build-macos.sh -O3 study/windows/verify.c -o build/verify
-./build/verify
-python3 study/prepare.py
-python3 benchmarks/native10/fixtures.py
-python3 study/cycles/measure.py --labels ftftlc ftlc clang gcc --names lookup decimal heapsort structural gzip fir fluid histogram composite varints --out apple-probe
-```
+Follow the [Apple build, timing and control steps](../apple_neon/README.md#measurement-and-reproduction). The extra control runs alongside the five compute workloads only.
 
 ### Windows
 

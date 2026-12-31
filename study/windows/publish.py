@@ -261,12 +261,108 @@ def compute_results():
         name = Path(path).name
         if name != "standard.py":
             assert apple["sources"][name] == digest, name
-    return {
-        "windows": windows_bytes(run, trace),
-        "apple": {
-            n: {cc: native.summarize(apple, n, cc) for cc in COMPILERS} for n in COMPUTE
-        },
-    }
+    return windows_bytes(run, trace)
+
+
+def apple_rerun():
+    """Check all timed sources and workers against the final compiler rebuild."""
+    folder = ROOT / "study/apple_neon"
+
+    def load(filename):
+        return json.loads((folder / (filename + ".json")).read_text())
+
+    ten, five, check = load("ten"), load("five"), load("rebuild")
+    baseline = json.loads((ROOT / "benchmarks/apple/performance.json").read_text())
+    assert check["smoke"] and not ten["smoke"] and not five["smoke"]
+    assert check["cpu"] == ten["cpu"] == five["cpu"] == "Apple M4 Max"
+    assert check["os"] == ten["os"] == five["os"]
+    assert check["flags"] == ten["flags"] == five["flags"] == ["-O3"]
+    assert check["workers"] == ten["workers"] | five["workers"] == baseline["workers"]
+    assert set(ten["workers"]) == set(ORDER)
+    assert set(five["workers"]) == set(COMPUTE)
+    assert check["sources"] == ten["sources"] | five["sources"]
+    for path, digest in check["sources"].items():
+        assert baseline["sources"][path] == digest, path
+        if path.startswith("benchmarks/"):
+            assert (
+                hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest
+            ), path
+    assert check["compilers"]["ftftlc"] == five["compilers"]["ftftlc"]
+    assert ten["compilers"]["ftftlc"] == five["compilers"]["previous"]
+    for cc in ("ftlc", "clang", "gcc"):
+        assert ten["compilers"][cc] == five["compilers"][cc]
+    assert (
+        check["binaries"]["ftftlc"]
+        == ten["binaries"]["ftftlc"] | five["binaries"]["ftftlc"]
+    )
+    assert (
+        baseline["binaries"]["ftftlc"]["native"] == ten["binaries"]["ftftlc"]["native"]
+    )
+    asm = (folder / "loops.asm").read_text()
+    for cc in ("ftftlc", "previous", "clang", "gcc"):
+        for lang in ("c", "cpp"):
+            assert five["binaries"][cc][lang] in asm
+    assert set(check["results"]) == set(check["workers"])
+    assert all(r["ftftlc"]["max_error"] <= 1e-6 for r in check["results"].values())
+    data = {}
+    controls = []
+    for run, names in ((ten, ORDER), (five, COMPUTE)):
+        labels = set(COMPILERS) | ({"previous"} if run is five else set())
+        assert set(run["compilers"]) == set(run["binaries"]) == labels
+        assert set(run["results"]) == set(names)
+        for key, digest in run["sources"].items():
+            assert check["sources"][key] == digest
+        for name in names:
+            assert set(run["results"][name]) == labels
+            assert len(
+                {run["binaries"][cc][run["workers"][name]] for cc in labels}
+            ) == len(labels)
+            for item in run["results"][name].values():
+                assert name == "fluid" or item["max_error"] == 0
+                assert all(
+                    0 <= r["p_instructions"] <= r["instructions"]
+                    for r in item["samples"]
+                )
+            row = {cc: native.summarize(run, name, cc) for cc in COMPILERS}
+            data[name] = row
+            if run is five:
+                old = native.summarize(run, name, "previous")
+                new = row["ftftlc"]
+                change = 100 * (new["cpu_us"] / old["cpu_us"] - 1)
+                controls.append(
+                    f"| {TITLES[name]} | {old['cpu_us']:.4f} | {new['cpu_us']:.4f} | {change:+.2f}% | {old['cycles']:,.0f} | {new['cycles']:,.0f} | {old['instructions']:,.0f} | {new['instructions']:,.0f} |"
+                )
+    pairs = load("pairs")
+    assert len(pairs["pairs"]) == 10
+    for ext in (".bin", ".ref"):
+        path = "build/standard/fixtures/q8" + ext
+        assert pairs["sources"][path] == five["sources"][path]
+    labels = ["ftftlc", "previous"]
+    for cc in labels:
+        assert pairs["binaries"][cc] == five["binaries"][cc]["cpp"]
+    for i, pair in enumerate(pairs["pairs"]):
+        assert list(pair) == (labels[::-1] if i % 2 else labels)
+        for sample in pair.values():
+            assert sample["repeats"] > 0 and sample["cpu_ns"] >= 2e9
+            assert 0 <= sample["p_instructions"] <= sample["instructions"]
+            assert sample["cycles"] > 0 and sample["wall_ns"] > 0
+    controls += [
+        "",
+        "In a [separate alternating Q8 test](../../apple_neon/pairs.json), the previous and new binaries took turns. The following savings use the median of the ten within-pair changes.",
+        "",
+    ]
+    for metric, title in (("cycles", "Cycles"), ("cpu_ns", "CPU time")):
+        changes = []
+        for pair in pairs["pairs"]:
+            now, before = (pair[k] for k in labels)
+            ratio = (now[metric] / now["repeats"]) / (
+                before[metric] / before["repeats"]
+            )
+            changes.append(100 * (1 - ratio))
+        controls.append(
+            f"* {title} fell in {sum(c > 0 for c in changes)} of 10 pairs. Median savings were {median(changes):.2f}%."
+        )
+    return data, controls
 
 
 def main():
@@ -286,30 +382,31 @@ def main():
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
     compute = compute_results()
+    windows = read("windows")
+    traces = read("trace")
+    assert set(traces) == set(COMPILERS)
+    for record in traces.values():
+        assert set(record["results"]) == set(ORDER)
+    assert (
+        not windows["smoke"]
+        and not windows["serial"]
+        and native.HOSTS["windows"] in windows["cpu"]
+    )
+    assert windows["sources"] == sources and set(windows["results"]) == set(
+        ORDER
+    ) == set(native.NAMES)
+    assert set(windows["versions"]) == set(windows["binaries"]) == set(COMPILERS)
+    assert len(set(windows["binaries"].values())) == 4
+    data["windows"] = {}
+    for name in ORDER:
+        assert set(windows["results"][name]) == set(COMPILERS)
+        data["windows"][name] = {
+            cc: native.summarize(windows, name, cc, traces) for cc in COMPILERS
+        }
+    data["windows"].update(compute)
+    data["apple"], controls = apple_rerun()
     header = True
     for host in HOSTS:
-        run = read(host)
-        traces = read("trace") if host == "windows" else None
-        if traces:
-            assert set(traces) == set(COMPILERS)
-            for record in traces.values():
-                assert set(record["results"]) == set(ORDER)
-        assert (
-            not run["smoke"] and not run["serial"] and native.HOSTS[host] in run["cpu"]
-        )
-        assert run["sources"] == sources and set(run["results"]) == set(ORDER) == set(
-            native.NAMES
-        )
-        assert set(run["versions"]) == set(run["binaries"]) == set(COMPILERS)
-        assert len(set(run["binaries"].values())) == 4
-        data[host] = {}
-        for name in ORDER:
-            assert set(run["results"][name]) == set(COMPILERS)
-            data[host][name] = {}
-            for cc in COMPILERS:
-                r = native.summarize(run, name, cc, traces)
-                data[host][name][cc] = r
-        data[host].update(compute[host])
         for name, row in data[host].items():
             for cc, r in row.items():
                 if header:
@@ -327,11 +424,11 @@ def main():
     lines = [
         "# Four compilers on two native hosts",
         "",
-        "[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](apple.json) · [Windows instruction traces](trace.json)",
+        "[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_neon/ten.json) · [Windows instruction traces](trace.json)",
         "",
-        "The first ten tasks use the original worker. The five additional tasks use separate C and C++ workers. The Mac was heavily loaded for those five. Q8 ran on efficiency cores and SAD ran mostly on them. Compare compilers within each row. The [Apple study](../../../benchmarks/compute/blocks.md) includes an earlier trial on performance cores.",
+        "The first ten tasks use the original worker. The five additional tasks use separate C and C++ workers. All 15 Apple tasks were rerun under concurrent load. Every measured interval is included, with no core selection. See the [Apple assembly study](../../apple_neon/README.md) for scheduling, guards and the control build. The Windows measurements come from [PR #6](https://github.com/mitgor/ftftlc/pull/6).",
         "",
-        "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Apple compute samples](../../../benchmarks/compute/results/blocks.json)",
+        "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Apple compute samples](../../apple_neon/five.json) · [Final Apple rebuild](../../apple_neon/rebuild.json)",
         "",
         "Each result is a median per task at `-O3`. Bold marks the lowest unrounded median. Displayed values can tie after rounding. Small differences may reflect clock changes or scheduling. The charts use independent scales per workload and host.",
     ]
@@ -370,7 +467,17 @@ def main():
                         [before, "\n" + "\n".join(table(rows, fmt)) + "\n", after]
                     ),
                 )
-    lines += avx2_comparison(compute["windows"])
+    lines += [
+        "## Apple compiler change",
+        "",
+        "These five M4 Max workloads ran alongside the FTFTLC build from PR #6. Both columns use the same inputs and batch protocol. Negative percentages indicate lower process CPU time. The ten original workloads have identical FTFTLC executables across the two builds.",
+        "",
+        "| Workload | Prior µs | New µs | Change | Prior cycles | New cycles | Prior instructions | New instructions |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
+        *controls,
+        "",
+    ]
+    lines += avx2_comparison(compute)
     lines += windows_control()
     extra = read("windows-extra")
     # Pin the separate 0.2 sensitivity study to its original executables.
@@ -441,7 +548,7 @@ def main():
     ]
     save(D / "summary.md", "\n".join(lines) + "\n")
     print(
-        "Verified 120 native results, 40 AVX2 results, 124 Windows instruction estimates, 4 controls and 48 additional measurements."
+        "Verified 120 native results, 5 Apple controls, 40 AVX2 results, 124 Windows instruction estimates, 4 controls and 48 additional measurements."
     )
 
 

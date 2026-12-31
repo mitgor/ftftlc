@@ -1,6 +1,6 @@
 // MIT License, see LICENSE
 #pragma once
-#include "arch/byte_window.h"
+#include "arch/a64/differences.h"
 
 namespace Ftl::Backend::ByteWindows {
 // Combine four independent dot products or SADs into one word-vector store.
@@ -184,8 +184,11 @@ inline void lower(const Module& m, Function& f) {
         if (b->preds.size() != 2 || b->succs.size() != 2 || b->succs[0] != b) continue;
         Window w;
         Dots d;
-        if (w.match(b)) w.emit(f);
-        else if (d.match(m, f, b)) d.emit(f);
+        if (w.match(b)) {
+            Differences diffs;
+            if (target_os_macos && diffs.match(f, w)) diffs.emit(f, w);
+            else w.emit(f);
+        } else if (d.match(m, f, b)) d.emit(f);
         else continue;
         compute_rpo(f);
         compute_dominators(f);
