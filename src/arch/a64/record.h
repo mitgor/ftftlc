@@ -80,11 +80,15 @@ inline void lower(Function& f) {
             if (u->block != loop && u != selected)
                 for (Inst* op : u->ops)
                     if (op->block == loop) return;
+        // Lay out the first hit and payload store contiguously. Send
+        // only nonzero mismatches to the out-of-line retry group.
+        loop->hint_cold = true;
         Block* prev = loop;
         Inst* offset = next;
         constexpr int probes = 5;
         for (int j = 1; j < probes; ++j) {
             Block* copy = f.new_block();
+            copy->hint_cold = true;
             ValueMap vm;
             vm.set(byte, offset);
             for (Inst* op : loop->insts)
