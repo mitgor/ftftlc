@@ -150,8 +150,10 @@ struct Dots {
     Inst *src, *dst;
     i64 enc, gap;
     int stride;
+    bool sad;
+    i64 capacity = 0;
 
-    bool match(Function& f, Block* b) {
+    bool match(const Module& m, Function& f, Block* b) {
         if (!a64_dotprod || !counted_loop(b, c) || c.pre->terminator()->op != Op::Br || c.cmp->op != Op::Ult ||
             c.step != 1 || !c.start->is_const(0) || c.iv->ty != Ty::I32 || b->count_leading(Op::Phi) != 1 ||
             c.exit->count_leading(Op::Phi)) return false;
@@ -162,10 +164,10 @@ struct Dots {
                 if (store || i->mem != Ty::I32 || index_of(i->ops[0]) != c.iv) return false;
                 store = i;
             } else if (i->op == Op::Load) {
-                if (store || i->mem != Ty::V128 || ++loads > 8) return false;
+                if (store || i->mem != Ty::V128 || ++loads > 32) return false;
             } else if (i != c.iv && i != b->terminator() && !is_pure(i->op)) return false;
         }
-        if (!store || (loads != 2 && loads != 4 && loads != 8)) return false;
+        if (!store || (loads < 2 || !std::has_single_bit(u32(loads)))) return false;
         dst = store->ops[0]->ops[0];
         Inst* v = store->ops[1];
         if (dst->block == b || v->op != Op::VToInt || v->imm != i64(VToIntKind::Low32)) return false;
@@ -174,11 +176,20 @@ struct Dots {
         Inst* dot = sum->ops[0];
         enc = dot->imm;
         if (enc != neon_byte_dot(false) && enc != neon_byte_dot(true)) return false;
+        constexpr i64 abd = neon_vop(true, 0, neon_abs_diff);
+        sad = dot->op == Op::VOp && dot->ops[1]->op == Op::VOp && dot->ops[1]->imm == abd;
+        if (sad ? enc != neon_byte_dot(true) : loads > 8) return false;
         stride = loads * 8;
         Inst* base = nullptr;
         for (int off = stride - 16; off >= 0; off -= 16) {
             if (dot->op != Op::VOp || dot->imm != enc || dot->ops.size() != 3) return false;
             Inst *a = dot->ops[1], *d = dot->ops[2];
+            if (sad) {
+                if (a->op != Op::VOp || a->imm != abd || d->op != Op::Splat || d->imm != 0 ||
+                    !d->ops[0]->is_const(0x0101010101010101LL)) return false;
+                d = a->ops[1];
+                a = a->ops[0];
+            }
             if (a->op != Op::Load || d->op != Op::Load || a->block != b || d->block != b) return false;
             auto [x, xo] = base_offset(a->ops[0]);
             auto [y, yo] = base_offset(d->ops[0]);
@@ -193,6 +204,14 @@ struct Dots {
         if (!rhs(scale, Op::Shl, std::countr_zero(u32(stride))) || scale->ops[0] != c.iv) return false;
         src = base->ops[0];
         if (src->block == b || scale->ty != Ty::I32 || c.bound->ty != Ty::I32) return false;
+        // Inlined callers often pass distinct arrays. One block-count check
+        // then proves both planes and the output stay inside their objects.
+        if (src->op == Op::GlobalAddr && dst->op == Op::GlobalAddr && src->imm != dst->imm &&
+            usize(src->imm) < m.globals.size() && usize(dst->imm) < m.globals.size()) {
+            const Global &in = m.globals[src->imm], &out = m.globals[dst->imm];
+            if (!in.tls && !out.tls && gap >= 0 && gap < in.size)
+                capacity = min((i64(in.size) - gap) / stride, i64(out.size) / 4);
+        }
         for (Inst* i : insts_of(f))
             if (i->block != b)
                 for (Inst* o : i->ops)
@@ -204,15 +223,21 @@ struct Dots {
         Block *wide = f.new_block(), *tail = f.new_block();
         c.pre->take_last();
         IRBuilder init(f, c.pre), loop(f, wide), rest(f, tail);
-        const int group = stride <= 32 ? 8 : 4;
+        const int group = stride <= 32 ? 4 : 4;
         Inst* n = init.make(Op::ZExt, Ty::I64, {c.bound});
         Inst* size = init.make(Op::Mul, Ty::I64, {n, init.constant(Ty::I64, stride)});
         Inst* end = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -group)});
         Inst* safe = init.cmp(Op::Uge, c.bound, init.constant(Ty::I32, group));
         auto require = [&](Inst* test) { safe = init.make(Op::And, Ty::I32, {safe, test}); };
-        require(init.cmp(Op::Ule, size, init.constant(Ty::I64, i64{1} << 32)));
         Inst* second = init.offset(src, gap);
-        for (Inst* p : {src, second}) require(separate(init, p, size, dst, bytes(init, c.bound)));
+        if (capacity) {
+            require(init.cmp(Op::Ule, c.bound, init.constant(Ty::I32, capacity)));
+        } else {
+            require(init.cmp(Op::Ule, size, init.constant(Ty::I64, i64{1} << 32)));
+            for (Inst* p : {src, second}) require(separate(init, p, size, dst, bytes(init, c.bound)));
+        }
+        Inst* ones = sad ? WordLoops::splat(init, init.constant(Ty::I64, 0x0101010101010101LL)) : nullptr;
+        if (ones) ones->mem = Ty::I64;
         Inst* limit = plus(init, dst, bytes(init, end));
         init.end(safe, wide, c.body);
         wide->preds = {c.pre, wide};
@@ -228,11 +253,36 @@ struct Dots {
         for (int j = 0; j < group; j += 4) {
             Inst* acc[4];
             for (Inst*& v : acc) v = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
-            for (int k = 0; k < 4; ++k)
-                for (int t = 0; t < stride; t += 16) {
+            const int chains = sad && stride >= 64 ? 2 : 1;
+            const int batch = min(stride/16, 4);
+            Inst *left[8], *right[8];
+            if (stride == 32) {
+                for (int i = 0; i < 8; ++i) left[i] = load(a, j*32+i*16);
+                for (int i = 0; i < 8; ++i) right[i] = load(b, j*32+i*16);
+            }
+            for (int k = 0; k < 4; ++k) {
+                Inst* part[4] = {acc[k]};
+                for (int i = 1; i < chains; ++i) part[i] = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
+                for (int t = 0; t < stride; t += 16*batch) {
                     int at = (j + k) * stride + t;
-                    acc[k] = vec(loop, enc, {acc[k], load(a, at), load(b, at)}, Ty::I32);
+                    Inst *x[8], *y[8];
+                    for (int u = 0; u < batch; ++u) x[u] = stride==32 ? left[2*k+u] : load(a, at+16*u);
+                    for (int u = 0; u < batch; ++u) y[u] = stride==32 ? right[2*k+u] : load(b, at+16*u);
+                    for (int u = 0; u < batch; ++u) {
+                        if (sad) {
+                            x[u] = vec(loop, neon_vop(true, 0, neon_abs_diff), {x[u], y[u]}, Ty::I8);
+                            y[u] = ones;
+                        }
+                        int l = (t / 16 + u) % chains;
+                        part[l] = vec(loop, enc, {part[l], x[u], y[u]}, Ty::I32);
+                    }
                 }
+                acc[k] = part[0];
+                for (int i = 1; i < chains; ++i) {
+                    acc[k] = loop.make(Op::Add, Ty::V128, {acc[k],part[i]});
+                    acc[k]->mem = Ty::I32;
+                }
+            }
             Inst* result = pairs(pairs(acc[0], acc[1]), pairs(acc[2], acc[3]));
             loop.store(Ty::V128, loop.offset(out, 4 * j), result)->set_align(1);
         }
@@ -247,7 +297,7 @@ struct Dots {
     }
 };
 
-inline void lower(Function& f) {
+inline void lower(const Module& m, Function& f) {
     if (f.blocks.size() < 3) return;
     auto blocks = f.blocks;
     for (Block* b : blocks) {
@@ -255,7 +305,7 @@ inline void lower(Function& f) {
         Window w;
         Dots d;
         if (w.match(b)) w.emit(f);
-        else if (d.match(f, b)) d.emit(f);
+        else if (d.match(m, f, b)) d.emit(f);
         else continue;
         compute_rpo(f);
         compute_dominators(f);

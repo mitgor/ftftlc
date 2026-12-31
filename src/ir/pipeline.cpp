@@ -623,7 +623,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
                     compute_dominators(f);
                     Backend::Record::lower(f);
                 }
-                Backend::ByteWindows::lower(f);
+                Backend::ByteWindows::lower(m, f);
                 Backend::ByteTables::lower(m, f);
 #endif
                 Backend::SelectedLoad::lower(f);
