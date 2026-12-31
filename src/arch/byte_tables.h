@@ -141,8 +141,22 @@ struct Expansion {
         Inst* out = pos;
         Inst* in = plus(loop, src, j);
         Inst* words[width];
+        Inst* chunk = nullptr;
         for (int k = 0; k < width; ++k) {
-            Inst* x = loop.load(Ty::I32, Ty::I8, loop.offset(in, k));
+            Inst* x;
+            if constexpr (target_is_x64) {
+                x = loop.load(Ty::I32, Ty::I8, loop.offset(in, k));
+            } else {
+                // One unaligned little-endian word instead of four byte
+                // loads. The table still has an independent index per byte.
+                if (k % 4 == 0) {
+                    chunk = loop.load(Ty::I32, Ty::I32, loop.offset(in, k));
+                    chunk->set_align(1);
+                }
+                x = chunk;
+                if (k % 4) x = loop.make(Op::Shr, Ty::I32, {x, loop.constant(Ty::I32, (k % 4) * 8)});
+                x = loop.make(Op::And, Ty::I32, {x, loop.constant(Ty::I32, 255)});
+            }
             words[k] = loop.load(Ty::I32, Ty::I32, plus(loop, table, bytes(loop, x)));
         }
         Inst* shift = loop.constant(Ty::I32, 24);
@@ -159,11 +173,20 @@ struct Expansion {
                 out = loop.make(Op::Add, Ty::I32, {out, len});
             }
         } else {
-            // Pair lengths to shorten the loop-carried dependency on AArch64.
+            // With a seven-bit last digit, each low 24-bit payload is
+            // below 2^23. Adding two cannot carry into their length byte.
+            bool no_carry = true;
+            for (int k = 0; k < 16; ++k) no_carry &= digits[k] < 128;
             for (int k = 0; k < width; k += 2) {
                 Inst* a = loop.make(Op::Shr, Ty::I32, {words[k], shift});
-                Inst* b = loop.make(Op::Shr, Ty::I32, {words[k + 1], shift});
-                Inst* both = loop.make(Op::Add, Ty::I32, {a, b});
+                Inst* both;
+                if (no_carry) {
+                    Inst* sum = loop.make(Op::Add, Ty::I32, {words[k], words[k + 1]});
+                    both = loop.make(Op::Shr, Ty::I32, {sum, shift});
+                } else {
+                    Inst* b = loop.make(Op::Shr, Ty::I32, {words[k + 1], shift});
+                    both = loop.make(Op::Add, Ty::I32, {a, b});
+                }
                 Inst* second = loop.make(Op::Add, Ty::I32, {out, a});
                 store(out, words[k]);
                 store(second, words[k + 1]);

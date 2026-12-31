@@ -81,25 +81,32 @@ struct Dots {
         return true;
     }
 
+    bool bounded_by(i64 maximum) const {
+        if (c.bound->is_const()) return u32(c.bound->imm) <= maximum;
+        return entry_decides(c.pre, true, [&](const Inst* g, bool taken) {
+            if (g->op != (taken ? Op::Ule : Op::Ugt) || g->ops[0] != c.bound || !g->ops[1]->is_const()) return -1;
+            return u32(g->ops[1]->imm) <= maximum ? 1 : -1;
+        });
+    }
+
     void emit(Function& f) {
         Block *wide = f.new_block(), *tail = f.new_block();
         c.pre->take_last();
         IRBuilder init(f, c.pre), loop(f, wide), rest(f, tail);
         // Amortize pointer updates across four result vectors when the
         // arrays are large and distinct. Keep the lower threshold otherwise.
-        const int group = stride > 32 ? 4 : capacity >= 16 ? 16 : 8;
+        // For short dot-product runs, a sixteen-block loop can never
+        // execute. Use one result vector per trip and at most three tails.
+        const bool small = !sad && stride == 32 && bounded_by(15);
+        const int group = stride > 32 || small ? 4 : capacity >= 16 ? 16 : 8;
         Inst* end = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -group)});
-        Inst* safe = init.cmp(Op::Uge, c.bound, init.constant(Ty::I32, group));
+        // The aligned count is zero exactly when no full group fits.
+        Inst* safe = init.cmp(Op::Ne, end, init.constant(Ty::I32, 0));
         auto require = [&](Inst* test) { safe = init.make(Op::And, Ty::I32, {safe, test}); };
         Inst* second = init.offset(src, gap);
         if (capacity) {
             // Reuse a dominating unsigned length check when present.
-            bool bounded = entry_decides(c.pre, true, [&](const Inst* g, bool taken) {
-                if (g->op != (taken ? Op::Ule : Op::Ugt) || g->ops[0] != c.bound ||
-                    !g->ops[1]->is_const()) return -1;
-                return u32(g->ops[1]->imm) <= capacity ? 1 : -1;
-            });
-            if (!bounded) require(init.cmp(Op::Ule, c.bound, init.constant(Ty::I32, capacity)));
+            if (!bounded_by(capacity)) require(init.cmp(Op::Ule, c.bound, init.constant(Ty::I32, capacity)));
         } else {
             Inst* n = init.make(Op::ZExt, Ty::I64, {c.bound});
             Inst* size = init.make(Op::Mul, Ty::I64, {n, init.constant(Ty::I64, stride)});
@@ -137,6 +144,24 @@ struct Dots {
         for (int j = 0; j < group; j += 4) {
             Inst* acc[4];
             for (Inst*& v : acc) v = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
+            if (streaming) {
+                // Start all four independent dots before consuming their
+                // high halves. Collapse each pair as soon as both finish.
+                Inst *x[4][2], *y[4][2], *half[2];
+                for (int k = 0; k < 4; ++k) {
+                    int at = (j + k) * stride;
+                    for (int h = 0; h < 2; ++h) x[k][h] = load(a, at + 16 * h);
+                    for (int h = 0; h < 2; ++h) y[k][h] = load(b, at + 16 * h);
+                }
+                for (int k = 0; k < 4; ++k)
+                    acc[k] = vec(loop, enc, {acc[k], x[k][0], y[k][0]}, Ty::I32);
+                for (int k = 0; k < 4; ++k) {
+                    acc[k] = vec(loop, enc, {acc[k], x[k][1], y[k][1]}, Ty::I32);
+                    if (k & 1) half[k / 2] = pairs(acc[k - 1], acc[k]);
+                }
+                loop.store(Ty::V128, loop.offset(out, 4 * j), pairs(half[0], half[1]))->set_align(1);
+                continue;
+            }
             for (int k = 0; k < 4; ++k) {
                 Inst* other = split ? WordLoops::splat(loop, loop.constant(Ty::I32, 0)) : nullptr;
                 for (int t = 0; t < stride; t += 16 * batch) {
@@ -164,11 +189,7 @@ struct Dots {
                     acc[k]->mem = Ty::I32;
                 }
             }
-            Inst* result = pairs(pairs(acc[0], acc[1]), pairs(acc[2], acc[3]));
-            if (streaming)
-                loop.store(Ty::V128, loop.offset(out, 4 * j), result)->set_align(1);
-            else
-                results[j / 4] = result;
+            results[j / 4] = pairs(pairs(acc[0], acc[1]), pairs(acc[2], acc[3]));
         }
         if (!streaming)
             for (int i = 0; i < group / 4; ++i)
