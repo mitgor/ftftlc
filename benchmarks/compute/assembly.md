@@ -1,4 +1,6 @@
-# Apple ARM64 hot loops at -O3
+# Apple ARM64 hot loops at -O3, first tuning run
+
+These listings describe [the first tuned compiler](https://github.com/mitgor/ftftlc/commit/c13fd53). See the [subsequent Q8 and SAD analysis](blocks.md) for the latest run.
 
 **FTFTLC led Apple Clang 21 and GCC 16.2 on all five median CPU times and cycle counts** in this M4 Max run. The largest gain came from processing eight Sobel pixels together. For NGINX the biggest change came from simplifying the per-byte work in the header hash.
 
@@ -88,7 +90,7 @@ For SAD, [Clang](results/asm/clang.asm#L235) widens the differences for reductio
 
 The new passes run at `-O3` in the Apple ARM64 build. They match IR operations and addresses, independent of kernel names. [C](edges.c) and [C++](edges.cpp) regression tests compare byte streams against unoptimized Clang, including overlapping buffers, short blocks, unaligned data, high contrast, out-of-range coefficients, mutable bits and translations wider than a byte.
 
-The control is the FTFTLC build from the [first study](results/apple.json). The following commands reconstruct it in a temporary copy by omitting the two passes. The rebuilt control matched the measured compiler SHA-256 on the test host.
+The control is the FTFTLC build from the [first study](results/apple.json). Run these commands in a checkout of `c13fd53` to reproduce this historical comparison. The rebuilt control matched the measured compiler SHA-256 on the test host.
 
 ```sh
 sh build-macos.sh

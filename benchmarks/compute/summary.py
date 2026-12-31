@@ -116,6 +116,7 @@ if __name__ == "__main__":
             ("apple", "summary", None),
             ("tuned", "tuned", "apple"),
             ("paired", "paired", "tuned"),
+            ("blocks", "blocks", "tuned"),
         ]:
             data = json.loads((saved / (raw + ".json")).read_text())
             assert data["hardware_counters"] and len(data["compilers"]) == 5

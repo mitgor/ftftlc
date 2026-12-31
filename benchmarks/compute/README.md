@@ -1,8 +1,30 @@
 # Apple Silicon byte arithmetic and application workloads
 
-[Assembly comparison](assembly.md) · [Measured times, instructions and cycles](results/tuned.md) · [Raw samples and hashes](results/tuned.json) · [C kernels](kernels.c) · [C++ kernels](kernels.cpp) · [Independent references](fixtures.py)
+[Q8 and SAD analysis](blocks.md) · [Standard native suite](../README.md#standard-native-suite) · [Earlier assembly comparison](assembly.md) · [C kernels](kernels.c) · [C++ kernels](kernels.cpp) · [Independent references](fixtures.py)
 
-The current Apple ARM64 build had the lowest median process CPU time of the five compilers on all five workloads in the M4 Max run. Against the faster of Apple Clang 21 and GCC 16.2, FTFTLC used **69.7% less time for Sobel**, **14.2% less for NGINX header hashing** and **9.0% less for URI escaping**. Q8 and SAD led by 3.0% and 4.6%. The [assembly study](assembly.md) explains the smaller margins and why the SAD loop stayed unchanged.
+## Latest M4 Max run
+
+[Median CPU time, cycles, variability and scheduling](results/blocks.md) · [Raw samples and hashes](results/blocks.json) · [Measured assembly](results/asm/blocks.asm)
+
+The five application kernels are part of the 15-task standard suite. This follow-up compares them with the [first tuned compiler](https://github.com/mitgor/ftftlc/commit/c13fd532fd427a6f0800f95fa899fc8d70b8da92) and the other compilers in the same run. Times are median process µs per call at `-O3`. The Mac was heavily loaded. All Q8 instructions and most SAD instructions ran on efficiency cores. Compare compilers within a row.
+
+| Workload | FTFTLC | Prior FTFTLC | Clang | GCC | Time saved vs faster of Clang and GCC |
+|---|---:|---:|---:|---:|---:|
+| llama.cpp Q8 | 0.3333 | 0.3422 | 0.5269 | 0.4035 | 17.4% |
+| OpenCV Sobel | 3.9393 | 3.9368 | 12.9839 | 12.8874 | 69.4% |
+| FFmpeg block SAD | 0.3059 | 0.4084 | 0.6633 | 0.3906 | 21.7% |
+| NGINX hash | 7.5523 | 7.5857 | 12.8149 | 12.9110 | 41.1% |
+| NGINX escape | 14.6251 | 14.7253 | 14.8341 | 17.4866 | 1.4% |
+
+NGINX escaping was effectively tied with Clang. The 1.4% difference was smaller than the 4.8% median absolute deviation for FTFTLC.
+
+The [intermediate run](results/paired.md) used the same control and mostly performance cores. The [block study](blocks.md) explains why the time changes vary with core placement. The historical results below use their own matched controls.
+
+## First tuning run
+
+[Tables](results/tuned.md) · [Raw samples and hashes](results/tuned.json)
+
+The first tuned Apple ARM64 build had the lowest median process CPU time of the five compilers on all five workloads in the M4 Max run. Against the faster of Apple Clang 21 and GCC 16.2, FTFTLC used **69.7% less time for Sobel**, **14.2% less for NGINX header hashing** and **9.0% less for URI escaping**. Q8 and SAD led by 3.0% and 4.6%. The [assembly study](assembly.md) explains the smaller margins and why the SAD loop stayed unchanged.
 
 ## First study, before the current tuning
 
@@ -64,7 +86,7 @@ The [SAD vectorizer](../../src/ir/vectorize.cpp) uses `UABD` to form absolute by
 
 ## Reproduce
 
-For the five-way comparison with the immediately preceding compiler, follow the [control build and disassembly steps](assembly.md#reproduction-and-safeguards). The standard commands below compare four compilers.
+For the latest five-way comparison, follow the [control build and disassembly steps](blocks.md#reproduce). To include the original ten workloads as well, run `sh benchmarks/run.sh --native` from the repository root. The standard commands below compare four compilers.
 
 From the checkout root, use Python 3.10+ with assertions enabled. The smoke run needs only FTFTLC. The full default run also needs upstream FTLC from the build, Clang and GCC (`gcc-16` on macOS, overridable with `GCC`). Both C and C++ frontends must be installed.
 
@@ -82,4 +104,4 @@ For native Linux, run `sh build-linux.sh` and the same benchmark command without
 
 The [runner](bench.py) reuses the [native10 measurement loop](../native10/run.py) with separate workers and data under `build/compute`. A volatile dispatch table keeps repeated calls observable. The controller checks all output words and the return count before and after timing, and the sum of return counts after each batch. Each compiler gets one worker, rotating launch order by workload, three CPU seconds of warm-up and ten samples of at least two CPU seconds each. Smoke runs are for correctness only.
 
-Apple Clang 21.0.0, GCC 16.2.0, upstream FTLC 0.5.9 and both FTFTLC revisions used `-O3`. The raw file includes compiler and worker hashes. Timings include amortized batch control and exclude fixture generation, startup and validation. In the tuning run FTFTLC spent 79.7–98.8% of wall time on CPU, with 90.2–99.6% of instructions on performance cores. Small differences may reflect placement, clocks, input order or system load.
+Apple Clang 21.0.0, GCC 16.2.0, upstream FTLC 0.5.9 and both FTFTLC revisions used `-O3`. The raw file includes compiler and worker hashes. Timings include amortized batch control and exclude fixture generation, startup and validation. In the first tuning run FTFTLC spent 79.7–98.8% of wall time on CPU, with 90.2–99.6% of instructions on performance cores. Small differences may reflect placement, clocks, input order or system load.
