@@ -96,13 +96,22 @@ struct Differences {
                 Inst* delta = ib.make(Op::Sub, Ty::I64, {out, p});
                 return ib.cmp(Op::Uge, ib.offset(delta, bias), ib.offset(size, bias));
             }
-            Inst* apart = separate(ib, p, size, out, ib.constant(Ty::I64, 8 * w.count));
-            // Reject a span that crosses the top-byte tag boundary.
-            Inst* low = ib.make(Op::And, Ty::I64, {p, ib.constant(Ty::I64, (i64{1} << 56) - 1)});
-            Inst* fits = ib.cmp(Op::Ule, plus(ib, low, size), ib.constant(Ty::I64, i64{1} << 56));
-            return ib.make(Op::And, Ty::I32, {apart, fits});
+            return separate(ib, p, size, out, ib.constant(Ty::I64, 8 * w.count), true);
         }
         return nullptr;
+    }
+
+    // When the inner preheader is itself a loop header, materialize
+    // the constant multiplier once on the incoming edge of that loop.
+    static IRBuilder multiplier_setup(IRBuilder& init, Block* header) {
+        if (header->preds.size() == 2)
+            for (int i = 0; i < 2; ++i) {
+                Block* p = header->preds[i];
+                if (p != header && p->terminator()->op == Op::Br && dominates(p, header) &&
+                    dominates(header, header->preds[1 - i]))
+                    return init.before_terminator(p);
+            }
+        return init;
     }
 
     // Window::match already bounds the sum of absolute weights by 128.
@@ -133,13 +142,23 @@ struct Differences {
             }
         }
         Inst* twice = nullptr;
+        usize seed[2] = {terms.size(), terms.size()};
         if constexpr (!avx) {
-            for (auto t : terms)
-                if (t.load && (t.coeff[0] == 2 || t.coeff[1] == 2)) {
-                    // Both halfwords of the replicated word are 2.
-                    twice = WordLoops::splat(init, init.constant(Ty::I32, 0x00020002));
-                    break;
+            bool doubled[2]{};
+            for (usize t = 0; t < terms.size(); ++t) {
+                if (!terms[t].load) continue;
+                for (int k = 0; k < 2; ++k) {
+                    if (terms[t].coeff[k] == 1) seed[k] = t;
+                    doubled[k] |= terms[t].coeff[k] == 2;
                 }
+            }
+            for (int k = 0; k < 2; ++k)
+                if (!doubled[k]) seed[k] = terms.size();
+            if (doubled[0] || doubled[1]) {
+                auto setup = multiplier_setup(init, c.pre);
+                twice = setup.make(Op::Splat, Ty::V128, {setup.constant(Ty::I32, 2)});
+                twice->mem = Ty::I16;
+            }
         }
         Inst* coeffs[2]{};
         bool scaled[12]{};
@@ -201,11 +220,17 @@ struct Differences {
             }
             for (int h = 0; h < halves; ++h) {
                 Inst* sums[2]{};
-                for (int k = 0; k < 2; ++k)
-                    for (int sign : {1, -1})
+                for (int k = 0; k < 2; ++k) {
+                    // With a positive unit term to seed the sum, finish
+                    // subtractions before the doubled terms. Both output
+                    // MLAs can then feed ZIP directly.
+                    bool seeded = seed[k] < terms.size();
+                    if (seeded) sums[k] = delta[h][seed[k]];
+                    int first = seeded ? -1 : 1;
+                    for (int sign : {first, -first})
                         for (usize t = 0; t < terms.size(); ++t) {
                             int m = terms[t].coeff[k] * sign / (scaled[t] ? 2 : 1);
-                            if (!delta[h][t] || m <= 0) continue;
+                            if (!delta[h][t] || m <= 0 || (seeded && t == seed[k])) continue;
                             Inst* v = delta[h][t];
                             // MLA folds the shift and add into a single halfword operation.
                             if (twice && m == 2 && sign > 0 && sums[k]) {
@@ -215,6 +240,7 @@ struct Differences {
                             if (m > 1) v = op(Op::Shl, v, loop.constant(Ty::I32, std::countr_zero(u32(m))));
                             sums[k] = sums[k] ? op(sign > 0 ? Op::Add : Op::Sub, sums[k], v) : v;
                         }
+                }
                 if constexpr (avx) {
                     // Unpacking byte pairs leaves pixels 0..7 and 16..23
                     // in the first result and 8..15 and 24..31 in the next.

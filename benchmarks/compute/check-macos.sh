@@ -36,6 +36,9 @@ for lang in c cpp; do
     cmp "$dir/reference.bin" "$dir/no-dot.bin"
 done
 grep -Eq '[[:space:]]zip1\.8h' "$dir/edges.cpp.s"
+# Sobel has 16 MLAs. The 33-pixel mixed case adds two per half
+# in one output only, including the repeated tail.
+test "$(grep -Ec '[[:space:]]mla\.8h[[:space:]]' "$dir/edges.cpp.s")" -eq 28
 # Each of the 16 SAD windows loads two pairs from each plane. Check
 # offsets in the disassembly without fixing register numbers.
 awk '
@@ -91,4 +94,15 @@ awk '
         if (++groups == 4) exit
     }
     END { if (groups != 4) exit 1 }
+' "$dir/q8-schedule.s"
+
+# The Sobel multiplier precedes the row loop. The vertical MLA
+# consumes the diagonal subtraction and feeds the first interleave.
+awk '
+    $2 == "movi.8h" && $4 == "#0x2" { constant = NR }
+    constant && $2 == "mul" && $3 ~ /^w/ { row = NR }
+    $2 == "mla.8h" && prev == "sub.8h" { vertical++ }
+    $2 == "zip1.8h" && prev == "mla.8h" { pairs++ }
+    { prev = $2 }
+    END { if (!constant || row <= constant || vertical != 8 || pairs != 8) exit 1 }
 ' "$dir/q8-schedule.s"
