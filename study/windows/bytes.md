@@ -1,6 +1,6 @@
 # Five Windows x64 byte loops in PR #6
 
-This page records the first Windows implementation. See the [current assembly study](simd.md) and [current measurements](results/summary.md) for subsequent changes.
+This page records the first Windows implementation. See the [current assembly study](packed.md) and [current measurements](results/summary.md) for subsequent changes.
 
 [All 15 results](https://github.com/mitgor/ftftlc/blob/bfb3aa2/study/windows/results/summary.md) · [AVX2 comparison](https://github.com/mitgor/ftftlc/blob/bfb3aa2/study/windows/results/summary.md#windows-avx2-comparison) · [Raw timings](https://github.com/mitgor/ftftlc/blob/bfb3aa2/study/windows/results/compute.json) · [Instruction traces](https://github.com/mitgor/ftftlc/blob/bfb3aa2/study/windows/results/compute-trace.json) · [Compiler changes](https://github.com/mitgor/ftftlc/compare/v0.2.0...4a99525)
 

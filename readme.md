@@ -24,13 +24,15 @@ See the [SAD load scheduling study](benchmarks/apple/sad/README.md), [earlier he
 
 ### Windows x64
 
-On the Ryzen 9 9950X3D, FTFTLC recorded the **lowest median process CPU time and lowest estimated instruction count on all 15 workloads** at plain `-O3`. Block SAD was within 1% of FTLC. The [x64 assembly study](study/windows/simd.md) covers the compiler changes since PR #7. The ten-task FTFTLC executable is still byte-identical to 0.2.
+On the Ryzen 9 9950X3D, FTFTLC recorded the lowest median process CPU time on **15 of 15 workloads** and the lowest estimated instruction count on **15 of 15** at plain `-O3` against FTLC, Clang and GCC. Block SAD was effectively tied with FTLC at 47.7 ns. The ten-task FTFTLC executable is byte-identical to 0.2.
 
-* **Sobel** took 0.3659 µs for both gradients of a 64 × 64 image. The AVX2 pass reuses four differences across the two outputs.
-* **Q8** took 0.1374 µs for 256 blocks. In a separate [comparison with PR #7](study/windows/results/summary.md#windows-byte-loops-before-and-after), CPU time fell 9.6% even though the instruction estimate rose about 21%. The inner loop halved the number of input loads.
-* **NGINX escaping** took 1.6379 µs per 8 KiB. The quieter of two comparisons with PR #7 measured a 27.1% reduction in CPU time. Four table lookups select the packed output bytes and lengths. The compiler retains the original loop for overlap and the final bytes.
+These times come from the four-compiler run. The percentages compare FTFTLC directly with the [PR #9 build in a separate run](study/windows/results/summary.md#windows-byte-loops-before-and-after).
 
-FTFTLC and FTLC require AVX2 and BMI2 on x64. With [the same features enabled for Clang and GCC](study/windows/results/summary.md#windows-avx2-comparison), FTFTLC used 87.7% less CPU time on Sobel, 30.9% less on Q8 and 41.3% less on escaping than the faster of the two. Block SAD was effectively tied with GCC. These results apply to the resident inputs in the suite.
+* **Q8** took 0.1016 µs per 256 blocks. The AVX-VNNI path reduced CPU time by 24.4% and instructions by 34.1%.
+* **Sobel** took 0.2941 µs for both gradients of a 64 × 64 image. Processing 32 pixels at once reduced CPU time by 16.5%.
+* **NGINX escaping** took 1.5488 µs per 8 KiB. Pairing output lengths reduced CPU time by 4.9% in the first comparison and 5.1% on repeat.
+
+FTFTLC and FTLC require AVX2 and BMI2 on x64. FTFTLC checks for AVX-VNNI at startup when needed. The [Q8 comparison](study/windows/results/summary.md#windows-q8-instruction-sets) enabled AVX-VNNI for Clang and GCC and timed the same FTFTLC worker alongside its AVX2 fallback. See the [five-task AVX2 comparison](study/windows/results/summary.md#windows-avx2-comparison) and [x64 assembly study](study/windows/packed.md) for instruction selection and tradeoffs.
 
 Each chart row has its own scale. The Windows data combine [ten native tasks](study/windows/results/windows.json) and [five byte workloads](study/windows/results/compute.json). Each M4 Max sample includes at least two CPU seconds from batches with 99% or more of their instructions on performance cores. The [final Apple rebuild](study/apple_packed/rebuild.json) verified the hashes of all three timed FTFTLC executables.
 
@@ -65,21 +67,21 @@ Each result is median process CPU time in **µs per complete task**. Lower is be
 <!-- windows-native -->
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **4.633** | 15.747 | 11.157 | 4.822 |
-| FIR | **1.303** | 8.990 | 6.380 | 11.087 |
-| Fluid | **13.569** | 18.757 | 20.919 | 19.336 |
-| JSON scan | **3.047** | 9.826 | 7.359 | 7.160 |
-| Lookup | **2.012** | 2.591 | 2.362 | 2.537 |
-| Decimal | **1.910** | 6.304 | 5.007 | 5.746 |
-| Histogram | **2.244** | 3.097 | 2.611 | 2.604 |
-| Gzip | **71.626** | 132.630 | 121.153 | 108.331 |
-| Composite | **0.690** | 3.911 | 1.487 | 3.728 |
-| Varints | **2.124** | 4.125 | 3.334 | 5.197 |
-| Q8 dot | **0.1374** | 0.2419 | 0.4916 | 0.3486 |
-| Sobel | **0.3659** | 3.0061 | 3.0369 | 3.1715 |
-| Block SAD | **0.0491** | 0.0494 | 0.4484 | 0.0983 |
-| NGINX hash | **1.0982** | 2.9991 | 2.6422 | 2.7471 |
-| NGINX escape | **1.6379** | 2.6789 | 2.7959 | 3.1833 |
+| Heapsort | **4.601** | 15.619 | 11.063 | 4.810 |
+| FIR | **1.294** | 8.971 | 6.311 | 11.029 |
+| Fluid | **13.447** | 18.547 | 20.704 | 19.193 |
+| JSON scan | **3.013** | 9.687 | 7.283 | 7.072 |
+| Lookup | **1.995** | 2.581 | 2.353 | 2.525 |
+| Decimal | **1.904** | 6.248 | 4.971 | 5.697 |
+| Histogram | **2.221** | 3.071 | 2.588 | 2.587 |
+| Gzip | **70.557** | 130.324 | 119.422 | 106.109 |
+| Composite | **0.683** | 3.868 | 1.467 | 3.700 |
+| Varints | **2.106** | 4.078 | 3.311 | 5.140 |
+| Q8 dot | **0.1016** | 0.2356 | 0.4807 | 0.3390 |
+| Sobel | **0.2941** | 2.8998 | 2.9131 | 3.0308 |
+| Block SAD | **0.0477** | 0.0477 | 0.4279 | 0.0950 |
+| NGINX hash | **1.0880** | 2.9846 | 2.6322 | 2.7233 |
+| NGINX escape | **1.5488** | 2.6657 | 2.7702 | 3.1589 |
 <!-- windows-native -->
 
 [See dynamic instructions on both hosts](study/windows/results/instructions.svg) and [download all measurements](study/windows/results/native.csv), including wall time, variability, scheduling share and Apple performance-core share. Windows cycle units come from the OS. Its instruction counts come from separate DynamoRIO runs. The Mac had substantial concurrent load. See the [additional Windows inputs](study/windows/results/summary.md#additional-windows-inputs) for heap size, key distribution and input order effects.

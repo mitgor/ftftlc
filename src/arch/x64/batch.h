@@ -90,9 +90,9 @@ struct Batch {
     void emit(const Module& m, Function& f) {
         Block *wide = f.new_block(), *tail = f.new_block();
         c.pre->take_last();
-        IRBuilder init(f, c.pre), loop(f, wide), rest(f, tail);
+        IRBuilder init(f, c.pre), rest(f, tail);
         Inst* end = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -4)});
-        Inst* safe = init.cmp(Op::Uge, c.bound, init.constant(Ty::I32, 4));
+        Inst* safe = init.cmp(Op::Ne, end, init.constant(Ty::I32, 0));
         auto require = [&](Inst* t) { safe = init.make(Op::And, Ty::I32, {safe, t}); };
         Inst* output = bytes(init, end);
         // Distinct static arrays need only a capacity check. Also bound the
@@ -124,68 +124,98 @@ struct Batch {
             return v;
         };
         Inst *low = splat(0x7f7f7f7f), *high = splat(i32(0x80808080)), *ones = splat(0x10001);
-        init.end(safe, wide, c.body);
-        wide->preds = {c.pre, wide};
-        Inst* a = loop.make(Op::Phi, Ty::I64, {src});
-        Inst* out = loop.make(Op::Phi, Ty::I64, {dst});
-        auto load = [&](i64 off) {
-            Ty t = sad || split ? Ty::V256 : Ty::V128;
-            Inst* l = loop.load(t, t, loop.offset(a, off));
-            l->set_align(1);
-            if (sad || split) return l;
-            Inst* w = loop.make(Op::VOp, Ty::V256, {l});
-            w->imm = x86_vop_pmovx_ymm(true, 0);
-            w->mem = Ty::I16;
-            return w;
-        };
-        auto bin = [&](Op kind, i64 enc, Ty lane, Inst* x, Inst* y) {
-            Inst* v = loop.make(kind, Ty::V256, {x, y});
-            v->imm = enc;
-            v->mem = lane;
-            return v;
-        };
-        auto pairs = [&](Inst* x, Inst* y) { return bin(Op::VOp, ymm | (1 << vop_map_shift) | 2, Ty::I32, x, y); };
-        Inst* acc[2];
-        Inst* halves[2];
-        for (int j = 0; j < 4; ++j) {
-            Inst* r = nullptr;
-            for (int k = 0; k < stride; k += sad || split ? 32 : 16) {
-                int at = j * stride + k;
-                Inst *x = load(at), *y = load(gap + at);
-                if (split) {
-                    // VPMADDUBSW is exact here: each pair lies in
-                    // [-32768, 32512]. Widen before subtracting because
-                    // two (-128)*(-128) terms already sum to 32768.
-                    auto sum = [&](Inst* mask) {
-                        Inst* part = bin(Op::And, 0, Ty::I32, x, mask);
-                        Inst* prod = bin(Op::VOp, ymm | (1 << vop_map_shift) | 4, Ty::I16, part, y);
-                        return bin(Op::VOp, ymm | 0xf5, Ty::I32, prod, ones);
-                    };
-                    Inst* lo = sum(low);
-                    Inst* hi = sum(high);
-                    r = bin(Op::Sub, 0, Ty::I32, lo, hi);
-                    break;
-                }
-                Inst* term = sad ? bin(Op::VSad, 0, Ty::I8, x, y) : bin(Op::VOp, ymm | 0xf5, Ty::I32, x, y);
-                r = r ? bin(Op::Add, 0, sad ? Ty::I64 : Ty::I32, r, term) : term;
-            }
-            // Reduce each adjacent pair promptly to free a YMM register.
-            acc[j & 1] = r;
-            if (j & 1) halves[j / 2] = pairs(acc[0], acc[1]);
+        Block* fast = nullptr;
+        Inst* minus = nullptr;
+        if (split && m.avx_vnni_flag >= 0) {
+            Block* dispatch = f.new_block();
+            fast = f.new_block();
+            minus = splat(-1);
+            init.end(safe, dispatch, c.body);
+            dispatch->preds = {c.pre};
+            IRBuilder choose(f, dispatch);
+            Inst* addr = choose.make(Op::GlobalAddr, Ty::I64);
+            set_imm(addr, m.avx_vnni_flag);
+            Inst* flag = choose.load(Ty::I32, Ty::I32, addr);
+            choose.branch(choose.cmp(Op::Ne, flag, choose.constant(Ty::I32, 0)), fast, wide);
+        } else {
+            init.end(safe, wide, c.body);
+            wide->preds = {c.pre};
         }
-        // Each SAD qword sums at most 64 byte differences. Its upper
-        // dword is zero so the same horizontal adds work for both forms.
-        Inst* z = pairs(halves[0], halves[1]);
-        Inst* hi = vec(loop, x86_vop_high128, {z}, Ty::I32);
-        Inst* lo = vec(loop, x86_vop_low128, {z}, Ty::I32);
-        Inst* result = loop.make(Op::Add, Ty::V128, {lo, hi});
-        result->mem = Ty::I32;
-        loop.store(Ty::V128, out, result)->set_align(1);
-        add_operand(a, loop.offset(a, 4 * stride));
-        Inst* next = loop.offset(out, 16);
-        add_operand(out, next);
-        loop.end(loop.cmp(Op::Ne, next, limit), wide, tail);
-        tail->preds = {wide};
+        auto generate = [&](Block* wide, bool vnni) {
+            IRBuilder loop(f, wide);
+            Inst* a = loop.make(Op::Phi, Ty::I64, {src});
+            Inst* out = loop.make(Op::Phi, Ty::I64, {dst});
+            auto load = [&](i64 off) {
+                Ty t = sad || split ? Ty::V256 : Ty::V128;
+                Inst* l = loop.load(t, t, loop.offset(a, off));
+                l->set_align(1);
+                if (sad || split) return l;
+                Inst* w = loop.make(Op::VOp, Ty::V256, {l});
+                w->imm = x86_vop_pmovx_ymm(true, 0);
+                w->mem = Ty::I16;
+                return w;
+            };
+            auto bin = [&](Op kind, i64 enc, Ty lane, Inst* x, Inst* y) {
+                Inst* v = loop.make(kind, Ty::V256, {x, y});
+                v->imm = enc;
+                v->mem = lane;
+                return v;
+            };
+            auto pairs = [&](Inst* x, Inst* y) { return bin(Op::VOp, ymm | (1 << vop_map_shift) | 2, Ty::I32, x, y); };
+            Inst* acc[2];
+            Inst* halves[2];
+            for (int j = 0; j < 4; ++j) {
+                Inst* r = nullptr;
+                for (int k = 0; k < stride; k += sad || split ? 32 : 16) {
+                    int at = j * stride + k;
+                    Inst *x = load(at), *y = load(gap + at);
+                    if (vnni) {
+                        // XOR converts signed x to unsigned x+128. Form
+                        // -128 * sum(y) exactly, then add dot(x+128, y).
+                        // Two signed bytes times 128 fit [-32768, 32512].
+                        Inst* biased = bin(Op::Xor, 0, Ty::I32, x, high);
+                        Inst* part = bin(Op::VOp, ymm | (1 << vop_map_shift) | 4, Ty::I16, high, y);
+                        Inst* corr = bin(Op::VOp, ymm | 0xf5, Ty::I32, part, minus);
+                        constexpr i64 dot = ymm | vop_dst_src | (1 << vop_map_shift) | 0x50;
+                        r = ymm_op(loop, dot, {corr, biased, y}, Ty::I32);
+                        break;
+                    }
+                    if (split) {
+                        // VPMADDUBSW is exact here: each pair lies in
+                        // [-32768, 32512]. Widen before subtracting because
+                        // two (-128)*(-128) terms already sum to 32768.
+                        auto sum = [&](Inst* mask) {
+                            Inst* part = bin(Op::And, 0, Ty::I32, x, mask);
+                            Inst* prod = bin(Op::VOp, ymm | (1 << vop_map_shift) | 4, Ty::I16, part, y);
+                            return bin(Op::VOp, ymm | 0xf5, Ty::I32, prod, ones);
+                        };
+                        Inst* lo = sum(low);
+                        Inst* hi = sum(high);
+                        r = bin(Op::Sub, 0, Ty::I32, lo, hi);
+                        break;
+                    }
+                    Inst* term = sad ? bin(Op::VSad, 0, Ty::I8, x, y) : bin(Op::VOp, ymm | 0xf5, Ty::I32, x, y);
+                    r = r ? bin(Op::Add, 0, sad ? Ty::I64 : Ty::I32, r, term) : term;
+                }
+                // Reduce each adjacent pair promptly to free a YMM register.
+                acc[j & 1] = r;
+                if (j & 1) halves[j / 2] = pairs(acc[0], acc[1]);
+            }
+            // Each SAD qword sums at most 64 byte differences. Its upper
+            // dword is zero so the same horizontal adds work for both forms.
+            Inst* z = pairs(halves[0], halves[1]);
+            Inst* hi = vec(loop, x86_vop_high128, {z}, Ty::I32);
+            Inst* lo = vec(loop, x86_vop_low128, {z}, Ty::I32);
+            Inst* result = loop.make(Op::Add, Ty::V128, {lo, hi});
+            result->mem = Ty::I32;
+            loop.store(Ty::V128, out, result)->set_align(1);
+            add_operand(a, loop.offset(a, 4 * stride));
+            Inst* next = loop.offset(out, 16);
+            add_operand(out, next);
+            loop.branch(loop.cmp(Op::Ne, next, limit), wide, tail);
+        };
+        if (fast) generate(fast, true);
+        generate(wide, false);
         rest.branch(rest.cmp(Op::Ult, end, c.bound), c.body, c.exit);
         add_operand(c.iv, end);
     }
