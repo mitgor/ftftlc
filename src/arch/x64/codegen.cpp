@@ -1669,6 +1669,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
         Ty lane = u->mem;
         bool comm = false;
         switch (u->op) {
+            case Op::VSad:
+                if (!target_os_windows || lane != Ty::I8 || u->ty != Ty::V256 || u->ops[1] != l) return false;
+                break;
             case Op::Add:
             case Op::And:
             case Op::Or:

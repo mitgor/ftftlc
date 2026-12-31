@@ -2,11 +2,15 @@
 
 [Results](results/summary.md) · [CPU chart](results/cpu_us.svg) · [Instruction chart](results/instructions.svg) · [CSV](results/native.csv) · [Windows samples](results/windows.json) · [Instruction estimates](results/trace.json) · [Apple samples](results/apple.json)
 
-On a Ryzen 9 9950X3D, FTFTLC 0.2 had the lowest median process CPU time on each of the ten original inputs. Decimal took **1.901 µs** per 2,048 values, 61.8% less time than Clang and 66.6% less than GCC. Lookup took **1.999 µs** per 2,048 queries, 15.3% less time than Clang and 20.8% less than GCC. Heapsort was close at 4.592 µs versus GCC's 4.820 µs. Small margins can change with scheduling and frequency.
+The [Windows byte-loop study](bytes.md) covers the five new workloads, including the AVX2 Sobel and Q8 loops and the four-byte hash update. The [standard tables](results/summary.md) include all 15 tasks at plain `-O3` on a Ryzen 9 9950X3D. A [second run](results/summary.md#windows-avx2-comparison) enables AVX2 and BMI2 for Clang and GCC on the five new tasks. Both x64 FTLC compilers already require these features.
 
-All four compilers built the [same worker](../../benchmarks/native10/worker.c) at plain `-O3`. All 27 source and input digests match the preceding run. The two FTFTLC executables each occupy 77,312 bytes on disk. The new worker SHA-256 is `df606992d8513395eead47d74e9ead4e07c5c6629e432edee666da4f7c45d0a7`. The two x64 FTLC compilers require AVX2 and BMI2. Compiler defaults can target different ISA levels.
+All 15 Windows rows were measured again. The original [ten-task worker](../../benchmarks/native10/worker.c) compiled by FTFTLC still matches the 0.2 executable byte for byte. The two additional workers changed. The lookup and decimal control and the input sensitivity runs below are from [0.2](https://github.com/mitgor/ftftlc/tree/v0.2.0/study/windows/results).
 
 ## What changed in 0.2
+
+On a Ryzen 9 9950X3D, FTFTLC 0.2 had the lowest median process CPU time on each of the ten original inputs. Decimal took **1.901 µs** per 2,048 values, 61.8% less time than Clang and 66.6% less than GCC. Lookup took **1.999 µs** per 2,048 queries, 15.3% less time than Clang and 20.8% less than GCC. Heapsort was close at 4.592 µs versus GCC's 4.820 µs. Small margins can change with scheduling and frequency.
+
+All four compilers built the [same worker](../../benchmarks/native10/worker.c) at plain `-O3`. All 27 source and input digests match the preceding run. The two ten-task FTFTLC executables compared for 0.2 each occupy 77,312 bytes on disk. The new worker SHA-256 is `df606992d8513395eead47d74e9ead4e07c5c6629e432edee666da4f7c45d0a7`. The two x64 FTLC compilers require AVX2 and BMI2. Compiler defaults can target different ISA levels.
 
 The [x64 changes](https://github.com/mitgor/ftftlc/compare/f771bcd...de6325c) recognize control flow, types, addresses and data dependencies. These passes run on speed-optimized Windows builds. Source names, benchmark dispatch numbers and fixture hashes play no role in the optimizer.
 
@@ -54,7 +58,7 @@ In the [two-worker control](results/summary.md#windows-compiler-change), lookup 
 
 ## Earlier Windows assembly study
 
-The sections below preserve the assembly addresses, worker sizes and measurements from [PR #2](https://github.com/mitgor/ftftlc/pull/2). See its [archived tables and extra inputs](https://github.com/mitgor/ftftlc/blob/f771bcd/study/windows/results/summary.md) for the corresponding raw data. The [current tables](results/summary.md) replace those timings for release 0.2.
+The sections below preserve the assembly addresses, worker sizes and measurements from [PR #2](https://github.com/mitgor/ftftlc/pull/2). See its [archived tables and extra inputs](https://github.com/mitgor/ftftlc/blob/f771bcd/study/windows/results/summary.md) for the corresponding raw data. See the [current tables](results/summary.md) for the latest run.
 
 ### Histogram
 
@@ -165,7 +169,7 @@ Each worker was single-threaded. All four versions of a task ran together, with 
 
 The [counter protocol](../../benchmarks/native10/README.md#counters-and-comparability) distinguishes user plus kernel CPU time from elapsed time. Windows build 26300 reports process cycle units via QueryProcessCycleTime. These can follow a fixed-rate clock. We leave Windows CPI blank. Separate DynamoRIO runs estimate instructions on the same SHA-256-checked binaries by subtracting totals for 32 calls from totals for 288, dividing by 256 and taking the median of three pairs. Apple uses process counters. There is no frequency or core-affinity lock. CPU time includes on-core stalls. Wall time also includes descheduling. The Mac had substantial concurrent load. Use the CSV for scheduling share, performance-core share and median absolute deviation.
 
-All results apply to these resident inputs, repeated in batches. The Windows compilers were FTFTLC, FTLC 0.5.9, LLVM-MinGW Clang 23.1.8 and w64devkit GCC 16.2.0. On the M4 Max they were FTFTLC, FTLC 0.5.9, Apple Clang 21.0.0 and GNU GCC 16.2.0. The [Apple Silicon study](../apple_probe/README.md) reran all ten tasks after the lookup and decimal changes. All 27 source and fixture hashes match across hosts. FTFTLC led all ten standard M4 Max tasks by median CPU time, cycles and retired instructions. Its scheduled share ranged from 57.7% to 97.6% of one core. Over 89.8% of its measured instructions ran on performance cores in every task. The Apple ten-task results are from [PR #4](https://github.com/mitgor/ftftlc/pull/4). The 0.2 rebuild produces an identical Apple worker. The five additional Apple results come from the [block reduction study](../../benchmarks/compute/blocks.md) under heavy load. The C and C++ workers also match the 0.2 rebuild byte for byte. The Windows results were collected afresh for 0.2.
+All results apply to these resident inputs, repeated in batches. The Windows compilers were FTFTLC, FTLC 0.5.9, LLVM-MinGW Clang 23.1.8 and w64devkit GCC 16.2.0. On the M4 Max they were FTFTLC, FTLC 0.5.9, Apple Clang 21.0.0 and GNU GCC 16.2.0. The [Apple Silicon study](../apple_probe/README.md) reran all ten tasks after the lookup and decimal changes. All 27 source and fixture hashes match across hosts. FTFTLC led all ten standard M4 Max tasks by median CPU time, cycles and retired instructions. Its scheduled share ranged from 57.7% to 97.6% of one core. Over 89.8% of its measured instructions ran on performance cores in every task. The Apple ten-task results are from [PR #4](https://github.com/mitgor/ftftlc/pull/4). The 0.2 rebuild produces an identical Apple worker. The five additional Apple results come from the [block reduction study](../../benchmarks/compute/blocks.md) under heavy load. The C and C++ workers also match the 0.2 rebuild byte for byte. The new Windows measurements use the same sources and fixtures as 0.2.
 
 ## Reproduce
 
@@ -190,21 +194,22 @@ Use the same generated `build/codec.c` and `build/native10/fixtures` as on macOS
 ./build/verify.exe
 Copy-Item build/ftftlc.exe ./ftftlc.exe
 python study/windows/check_probes.py
+python study/windows/check_bytes.py
 python study/cycles/measure.py --labels ftftlc ftlc clang gcc --names lookup decimal heapsort fir fluid structural histogram gzip composite varints
-python study/cycles/sensitivity.py
+python benchmarks/standard.py --names q8 sobel sad nginx_hash nginx_escape
 ./benchmarks/native10/count.ps1
 python study/cycles/trace_windows.py
-python study/windows/probes.py
-python study/windows/heap_trace.py
+python study/windows/trace_compute.py
+python study/windows/avx2.py
 llvm-mingw-20261215-ucrt-x86_64/bin/llvm-objdump.exe -d --no-show-raw-insn build/cycles/ftftlc.exe
 ```
 
 The [regression test](verify.c) covers heap lengths around the cutoff, overlapping FIR buffers, partial vectors, escape sequences that cross chunk boundaries, in-place JSON scans, collision chains, overlapping histograms, all 65,536 low-halfword reversals, a second checksum polynomial and a nonlinear table. For the extra flow comparison follow the [earlier check instructions](../cycles/README.md#reproduce) with a separate control driver.
 
-For the separate old and new timing comparison, compile the unchanged worker at `-O3 -Ibuild` with the Windows driver from [PR #4](https://github.com/mitgor/ftftlc/tree/f771bcd) into `build/cycles/baseline.exe`. Run `python study/windows/control.py`. The script requires the previous worker digest. It compares two processes, so compare those medians within the control run.
+To repeat the historical sensitivity runs, use the [0.2 procedure](https://github.com/mitgor/ftftlc/blob/v0.2.0/study/windows/README.md#reproduce). For the separate lookup and decimal timing comparison, compile the unchanged worker at `-O3 -Ibuild` with the Windows driver from [PR #4](https://github.com/mitgor/ftftlc/tree/f771bcd) into `build/cycles/baseline.exe`. Run `python study/windows/control.py`. The script requires the previous worker digest. It compares two processes, so compare those medians within the control run.
 
-Run the additional kernels with `python benchmarks/standard.py --names q8 sobel sad nginx_hash nginx_escape`, followed by `python study/windows/trace_compute.py` after the counter DLL has been built. These use separate C and C++ workers with the same timing and counting protocol.
+Run the commands from the repository root. The AVX2 comparison reads the manifest and the two pairs of FTFTLC and FTLC workers from `build/standard`. Keep that directory intact until the comparison finishes. Only the Clang and GCC workers are recompiled. [Disassembly and checks](bytes.md#reproduce) show how to inspect both sets of executables.
 
 ### Offline report
 
-Copy the Mac's `build/cycles/apple-probe.json` into `study/windows/results/apple.json`. Copy the Windows files `windows.json`, `trace.json`, `windows-extra.json`, `probes.json` and `heap-trace.json` from `build/cycles` into that same results directory. Copy `build/cycles/control.json` and `build/standard/compute-trace.json` there as well, and save `build/standard/run.json` as `compute.json`. Run `python3 study/windows/publish.py --write` to regenerate the charts, tables, CSV and both root tables. Without `--write` the script verifies them offline.
+Run `python3 study/windows/publish.py` to verify the committed results offline. To update the Windows results, copy `windows.json` and `trace.json` from `build/cycles`, `compute-trace.json` from `build/standard`, and `avx2.json` from `build/avx2` into `study/windows/results`. Save `build/standard/run.json` there as `compute.json`. Keep the earlier AVX2 trial (`avx2-unbatched.json`) and the separate 0.2 control and sensitivity files intact. Run `python3 study/windows/publish.py --write` to regenerate the charts, tables, CSV and both root tables. The publication checks pin the archived workers and require the ten-task FTFTLC worker to still match 0.2.

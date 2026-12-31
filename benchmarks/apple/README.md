@@ -1,6 +1,6 @@
 # Apple Silicon performance-core run
 
-[All 15 results](results.md) · [Raw counters and hashes](performance.json) · [Escape disassembly](escape.asm) · [Backend source](../../src/arch/a64/byte_tables.h)
+[All 15 results](results.md) · [Raw counters and hashes](performance.json) · [Escape disassembly](escape.asm) · [Backend source](../../src/arch/byte_tables.h)
 
 ## NGINX URI escaping
 

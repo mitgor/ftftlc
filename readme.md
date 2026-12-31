@@ -34,13 +34,13 @@ This earlier cross-platform comparison predates the Apple URI escape optimizatio
 
 On the Apple M4 Max, FTFTLC recorded the **lowest median process CPU time, cycle count and retired instruction count on all ten original tasks**. Lookup took **2.979 µs** per 2,048 queries, 9.6% less CPU time than Apple Clang. Decimal conversion took **2.322 µs** per 2,048 values, 52.2% less than upstream FTLC and 60.9% less than Clang. The [ARM64 study](study/apple_probe/README.md) compares the previous compiler on the same machine and tests two other table occupancies. FTFTLC used 2.93% more CPU time than Clang at 25% occupancy and 33.85% less at 87.5%. The standard heapsort instruction count was within 0.13% of Clang’s.
 
-On the Ryzen 9 9950X3D, FTFTLC 0.2 had the **lowest median process CPU time and lowest estimated instruction count on all ten original workloads**. These measurements use the same 27 source and input files as the previous Windows run. The [Windows assembly study](study/windows/README.md) shows the generated instructions and explains the comparison with the previous build.
+On the Ryzen 9 9950X3D, FTFTLC recorded the **lowest median process CPU time and lowest estimated instruction count on all 15 workloads** at plain `-O3`. These [Windows x64 changes](study/windows/bytes.md) are available from source after release 0.2. The original ten-task FTFTLC executable is byte-identical to 0.2.
 
-* **Lookup** took **1.999 µs** per 2,048 queries, 15.3% less time than Clang and 20.8% less than GCC. The estimate fell from 72,858 to **63,108 instructions**. The x64 backend folds the scaled index into the memory operand and separates collision retries from first-slot matches.
-* **Decimal** took **1.901 µs** per 2,048 values, 61.8% less than Clang and 66.6% less than GCC. The estimate fell from 92,573 to **67,627 instructions**. A pair of `lea` instructions handles the multiply, byte addition and ASCII offset.
-* **Heapsort** took 4.592 µs versus 4.820 µs for GCC. That margin is small. The [additional cases](study/windows/results/summary.md#additional-windows-inputs) cover other array sizes, table densities and input orders.
+* **Sobel** took 0.4220 µs for both derivatives of a 64 × 64 image. Processing 16 pixels at a time used 85.5% less CPU time than the faster of Clang and GCC.
+* **NGINX hashing** took 1.0912 µs per 512 names. Four independent table lookups replace four serial hash updates, saving 58.4% against the faster of Clang and GCC.
+* **Q8** took 0.1479 µs per 256 blocks. FTFTLC combined four results per store and used 55.9% less CPU time than the faster of Clang and GCC.
 
-The five additional Windows kernels show smaller differences. FTFTLC and FTLC were within 0.4% of one another on Q8, Sobel, block SAD and NGINX escaping. Clang led NGINX hashing at 2.578 µs versus 2.935 µs for FTFTLC.
+FTFTLC and FTLC require AVX2 and BMI2 on x64. In a [separate run](study/windows/results/summary.md#windows-avx2-comparison) with those features enabled for Clang and GCC, FTFTLC used 23.4% less CPU time on Q8 than the faster of the two. Block SAD was effectively tied with GCC. These results apply to the resident inputs in the suite.
 
 The charts include all 15 tasks. Each row has its own scale. Windows results are from new runs at `-O3`. The M4 Max results combine [PR #4](https://github.com/mitgor/ftftlc/pull/4) for the original ten and the [Apple byte-loop study](benchmarks/compute/blocks.md) for the five additional kernels. All three measured FTFTLC workers on the Mac match the 0.2 rebuild byte for byte.
 
@@ -75,21 +75,21 @@ Each result is median process CPU time in **µs per complete task**. Lower is be
 <!-- windows-native -->
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **4.592** | 15.656 | 11.075 | 4.820 |
-| FIR | **1.296** | 8.982 | 6.332 | 11.036 |
-| Fluid | **13.431** | 18.608 | 20.718 | 19.214 |
-| JSON scan | **3.006** | 9.713 | 7.250 | 7.044 |
-| Lookup | **1.999** | 2.592 | 2.360 | 2.524 |
-| Decimal | **1.901** | 6.250 | 4.970 | 5.694 |
-| Histogram | **2.213** | 3.060 | 2.579 | 2.572 |
-| Gzip | **70.463** | 130.685 | 119.521 | 106.482 |
-| Composite | **0.682** | 3.862 | 1.466 | 3.688 |
-| Varints | **2.106** | 4.084 | 3.302 | 5.119 |
-| Q8 dot | **0.2354** | 0.2357 | 0.4794 | 0.3377 |
-| Sobel | 2.8760 | **2.8715** | 2.8826 | 3.0266 |
-| Block SAD | 0.0480 | **0.0480** | 0.4379 | 0.0954 |
-| NGINX hash | 2.9346 | 2.9254 | **2.5784** | 2.6789 |
-| NGINX escape | **2.6677** | 2.6759 | 2.7710 | 3.1697 |
+| Heapsort | **4.592** | 15.633 | 11.066 | 4.815 |
+| FIR | **1.295** | 8.980 | 6.318 | 11.024 |
+| Fluid | **13.377** | 18.603 | 20.674 | 19.172 |
+| JSON scan | **3.011** | 9.678 | 7.265 | 7.074 |
+| Lookup | **2.006** | 2.590 | 2.347 | 2.528 |
+| Decimal | **1.903** | 6.240 | 4.977 | 5.707 |
+| Histogram | **2.216** | 3.063 | 2.571 | 2.575 |
+| Gzip | **70.513** | 130.587 | 119.360 | 106.205 |
+| Composite | **0.682** | 3.871 | 1.468 | 3.691 |
+| Varints | **2.109** | 4.080 | 3.306 | 5.152 |
+| Q8 dot | **0.1479** | 0.2352 | 0.4791 | 0.3355 |
+| Sobel | **0.4220** | 2.9073 | 2.9137 | 3.0641 |
+| Block SAD | **0.0474** | 0.0477 | 0.4439 | 0.0948 |
+| NGINX hash | **1.0912** | 2.9836 | 2.6231 | 2.7200 |
+| NGINX escape | **2.2397** | 2.6691 | 2.7753 | 3.1645 |
 <!-- windows-native -->
 
 [See dynamic instructions on both hosts](study/windows/results/instructions.svg) and [download all measurements](study/windows/results/native.csv), including wall time, variability, scheduling share and Apple performance-core share. Windows cycle units come from the OS. Its instruction counts come from separate DynamoRIO runs. The Mac had substantial concurrent load. See the [additional Windows inputs](study/windows/results/summary.md#additional-windows-inputs) for heap size, key distribution and input order effects.

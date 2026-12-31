@@ -42,11 +42,26 @@ def save(path, text):
         assert path.read_text(encoding="utf-8") == text, path
 
 
-def chart(data, key, title):
-    width, height = 1080, 1016 + 86 * len(COMPUTE)
+def chart(data, key, title, *, comparison=False):
+    tasks = list(COMPUTE) if comparison else [*ORDER, *COMPUTE]
+    hosts = (
+        {"plain": "All compilers at -O3", "avx2": "Clang and GCC at -O3 -mavx2 -mbmi2"}
+        if comparison
+        else HOSTS
+    )
+    subtitle = (
+        "Median per batch in µs. Shorter is better. Each row uses the same scale for both runs."
+        if comparison
+        else "Median per complete task at -O3. Shorter is better. Each workload and host has its own scale."
+    )
+    width, height = 1080, 156 + 86 * len(tasks)
     svg = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img">',
-        f"<title>{title} on Windows and macOS</title>",
+        (
+            f"<title>{title}</title>"
+            if comparison
+            else f"<title>{title} on Windows and macOS</title>"
+        ),
         f'<rect width="{width}" height="{height}" fill="white"/>',
         '<g font-family="system-ui,sans-serif" fill="#192d43">',
     ]
@@ -60,26 +75,27 @@ def chart(data, key, title):
     label(
         18,
         59,
-        "Median per complete task at -O3. Shorter is better. Each workload and host has its own scale.",
+        subtitle,
     )
     for j, c in enumerate(COMPILERS.values()):
         x = 18 + 149 * j
         svg.append(f'<rect x="{x}" y="77" width="17" height="11" fill="{COLORS[j]}"/>')
         label(x + 24, 88, c, 15, 600)
-    for x, host in zip((148, 620), HOSTS.values()):
+    for x, host in zip((148, 620), hosts.values()):
         label(x, 122, host, 17, 650)
-    for i, name in enumerate([*ORDER, *COMPUTE]):
+    for i, name in enumerate(tasks):
         y = 134 + 86 * i
         if not i % 2:
             svg.append(
                 f'<rect x="0" y="{y}" width="{width}" height="86" fill="#f1f5f9"/>'
             )
         label(18, y + 47, TITLES[name], 16, 600)
-        for x, host in zip((148, 620), HOSTS):
+        row_max = max(data[h][name][cc][key] for h in hosts for cc in COMPILERS)
+        for x, host in zip((148, 620), hosts):
             vals = [data[host][name][cc][key] for cc in COMPILERS]
             for j, v in enumerate(vals):
                 top = y + 9 + 18 * j
-                length = 325 * v / max(vals)
+                length = 325 * v / (row_max if comparison else max(vals))
                 svg.append(
                     f'<rect x="{x}" y="{top}" width="{length:.2f}" height="12" rx="2" fill="{COLORS[j]}"/>'
                 )
@@ -129,7 +145,7 @@ def windows_control():
     lines = [
         "## Windows compiler change",
         "",
-        "In a [separate two-process run](control.json), the previous and current workers ran together on the same inputs. Each had three CPU seconds to warm up and ten intervals of at least two CPU seconds. These percentages compare only the paired run.",
+        "In a [separate two-process run](control.json), the pre-0.2 and 0.2 FTFTLC workers ran together on the same inputs. Each had three CPU seconds to warm up and ten intervals of at least two CPU seconds. These percentages compare only the paired run.",
         "",
     ]
     for name, row in control["results"].items():
@@ -142,10 +158,7 @@ def windows_control():
     return lines + [""]
 
 
-def compute_results():
-    run = read("compute")
-    trace = read("compute-trace")
-    assert not run["smoke"] and run["flags"] == ["-O3"]
+def windows_bytes(run, trace):
     assert run["binaries"] == trace["binaries"]
     assert set(run["compilers"]) == set(run["binaries"]) == set(COMPILERS)
     assert (
@@ -154,6 +167,78 @@ def compute_results():
         == set(trace["totals"])
         == set(COMPUTE)
     )
+    data = {}
+    for n in COMPUTE:
+        assert set(run["results"][n]) == set(trace["totals"][n]) == set(COMPILERS)
+        lang = run["workers"][n]
+        # The controller has one executable per language. Select the
+        # corresponding digest for the native ten-interval checks.
+        workers = {cc: r[lang] for cc, r in run["binaries"].items()}
+        selected = dict(run, binaries=workers)
+        data[n] = {}
+        for cc in COMPILERS:
+            pairs = trace["totals"][n][cc]
+            assert len(pairs) == 3 and all(b > a > 0 for a, b in pairs)
+            estimate = median((b - a) / 256 for a, b in pairs)
+            counter = {
+                cc: {
+                    "binary": trace["binaries"][cc][lang],
+                    "results": {n: {"totals": pairs, "instructions": estimate}},
+                }
+            }
+            data[n][cc] = native.summarize(selected, n, cc, counter)
+    return data
+
+
+def avx2_comparison(standard):
+    plain = read("compute")
+    run = read("avx2")
+    for key in ("sources", "compilers", "workers", "os", "cpu"):
+        assert run[key] == plain[key]
+    for cc in COMPILERS:
+        rebuild = cc in ("clang", "gcc")
+        assert run["flags"][cc] == (["-O3", "-mavx2", "-mbmi2"] if rebuild else ["-O3"])
+        for lang in ("c", "cpp"):
+            assert (run["binaries"][cc][lang] != plain["binaries"][cc][lang]) == rebuild
+    # The first AVX2 trial motivated combining the four reductions.
+    trial = read("avx2-unbatched")
+    for key in ("sources", "workers", "os", "cpu", "flags"):
+        assert trial[key] == run[key]
+    for cc in ("ftlc", "clang", "gcc"):
+        assert trial["compilers"][cc] == run["compilers"][cc]
+    windows_bytes(trial, trial)
+    data = windows_bytes(run, run)
+    save(
+        D / "avx2.svg",
+        chart(
+            {"plain": standard, "avx2": data},
+            "cpu_us",
+            "Windows x64 · Ryzen 9 9950X3D · Process CPU time",
+            comparison=True,
+        ),
+    )
+    lines = [
+        "## Windows AVX2 comparison",
+        "",
+        "![Default and AVX2 timings on Windows](avx2.svg)",
+        "",
+        "In a [second run](avx2.json), Clang and GCC used `-O3 -mavx2 -mbmi2`. FTFTLC and FTLC used the same executables as above. All four were timed again with the [same schedule](../avx2.py). See the [x64 assembly study](../bytes.md) for the differences between the loops.",
+        "",
+    ]
+    for key, label, fmt in (
+        ("cpu_us", "Median CPU time in µs", ".4f"),
+        ("cpu_mad_pct", "Median absolute deviation as a percentage of CPU time", ".2f"),
+        ("instructions", "Estimated dynamic instructions", ",.0f"),
+    ):
+        rows = {n: {cc: r[key] for cc, r in row.items()} for n, row in data.items()}
+        lines += ["### " + label, "", *table(rows, fmt), ""]
+    return lines
+
+
+def compute_results():
+    run = read("compute")
+    trace = read("compute-trace")
+    assert not run["smoke"] and run["flags"] == ["-O3"]
     for path, digest in run["sources"].items():
         if path.startswith("benchmarks/"):
             assert (
@@ -176,29 +261,12 @@ def compute_results():
         name = Path(path).name
         if name != "standard.py":
             assert apple["sources"][name] == digest, name
-    data = {h: {} for h in HOSTS}
-    for n in COMPUTE:
-        assert set(run["results"][n]) == set(trace["totals"][n]) == set(COMPILERS)
-        lang = run["workers"][n]
-        # The controller has one executable per language. Select the
-        # corresponding digest for the native ten-interval checks.
-        workers = {cc: r[lang] for cc, r in run["binaries"].items()}
-        selected = dict(run, binaries=workers)
-        for host in HOSTS:
-            data[host][n] = {}
-        for cc in COMPILERS:
-            pairs = trace["totals"][n][cc]
-            assert len(pairs) == 3 and all(b > a > 0 for a, b in pairs)
-            estimate = median((b - a) / 256 for a, b in pairs)
-            counter = {
-                cc: {
-                    "binary": trace["binaries"][cc][lang],
-                    "results": {n: {"totals": pairs, "instructions": estimate}},
-                }
-            }
-            data["windows"][n][cc] = native.summarize(selected, n, cc, counter)
-            data["apple"][n][cc] = native.summarize(apple, n, cc)
-    return data
+    return {
+        "windows": windows_bytes(run, trace),
+        "apple": {
+            n: {cc: native.summarize(apple, n, cc) for cc in COMPILERS} for n in COMPUTE
+        },
+    }
 
 
 def main():
@@ -302,9 +370,17 @@ def main():
                         [before, "\n" + "\n".join(table(rows, fmt)) + "\n", after]
                     ),
                 )
+    lines += avx2_comparison(compute["windows"])
     lines += windows_control()
     extra = read("windows-extra")
-    assert extra["binaries"] == read("windows")["binaries"]
+    # Pin the separate 0.2 sensitivity study to its original executables.
+    assert extra["binaries"] == {
+        "ftftlc": "df606992d8513395eead47d74e9ead4e07c5c6629e432edee666da4f7c45d0a7",
+        "ftlc": "e4c45520708c52d5ea6c7422a77e5e132e09258f328932f3a19bcf162aa1df29",
+        "clang": "a9facc597578364421c2f8f9918dbac4e657a0a63ba93109a091b1812370029e",
+        "gcc": "c3ecd700b93621a621f50b5ae6144df2f2d4540ff79faaebd1ac54e939dfa1b0",
+    }
+    assert extra["binaries"]["ftftlc"] == read("windows")["binaries"]["ftftlc"]
     assert (
         extra["inputs"]
         == json.loads((ROOT / "study/cycles/results/windows-extra.json").read_text())[
@@ -338,6 +414,8 @@ def main():
     lines += [
         "## Additional Windows inputs",
         "",
+        "These [0.2 sensitivity tests](https://github.com/mitgor/ftftlc/tree/v0.2.0/study/windows/results) are separate from the new 15-task run. The FTFTLC ten-task executable is byte-identical across the two studies. The Clang executable changed.",
+        "",
         "[Order and size checks](windows-extra.json) and [distribution and threshold checks](probes.json) use the same executables. Values are median CPU µs. The 1,024-element check uses a different array from the main heapsort row. Lookup suffixes count occupied slots out of 1,024.",
         "",
         *table(costs, ".3f"),
@@ -363,7 +441,7 @@ def main():
     ]
     save(D / "summary.md", "\n".join(lines) + "\n")
     print(
-        "Verified 120 native results, 84 instruction estimates, 4 controls and 48 additional measurements."
+        "Verified 120 native results, 40 AVX2 results, 124 Windows instruction estimates, 4 controls and 48 additional measurements."
     )
 
 

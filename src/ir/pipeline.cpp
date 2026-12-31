@@ -12,12 +12,14 @@
 #if defined(FTL_ARCH_A64) || defined(FTL_ARCH_X64)
 #include "arch/scatter_slp.h"
 #include "arch/base128.h"
+#include "arch/byte_tables.h"
 #include "arch/radix.h"
 #include "arch/selected_load.h"
 #include "arch/quoted_scan.h"
 #endif
 #ifdef FTL_ARCH_X64
 #include "arch/x64/fir.h"
+#include "arch/x64/batch.h"
 #include "arch/x64/byte_reduction.h"
 #include "arch/x64/histogram.h"
 #include "arch/x64/scaled_access.h"
@@ -25,7 +27,6 @@
 #ifdef FTL_A64_UNROLL
 #include "arch/a64/word_loops.h"
 #include "arch/a64/byte_windows.h"
-#include "arch/a64/byte_tables.h"
 #include "arch/a64/crc32.h"
 #include "arch/a64/record.h"
 #endif
@@ -291,6 +292,29 @@ constexpr bool lowers_target_ops = true, checks_target_ir = true;
 #else
 constexpr bool lowers_target_ops = !TargetOps{}.all() || target_fp_to_int_saturates, checks_target_ir = !target_is_x64;
 #endif
+#ifdef FTL_ARCH_X64
+// After full unrolling the initial accumulator often remains as an
+// explicit vector add. Only a full integer splat defines all bits as zero.
+static void fold_zero_accumulators(Function& f) {
+    Replacer repl(f);
+    for (Inst* i : insts_of(f)) {
+        if (i->op != Op::Add || i->ty != Ty::V256) continue;
+        for (int k = 0; k < 2; ++k) {
+            Inst* x = i->ops[k];
+            if (x->op == Op::Splat && !x->imm && x->ops[0]->is_const(0)) {
+                repl.set(i, i->ops[1 - k]);
+                break;
+            }
+        }
+    }
+    if (!repl.to.empty()) {
+        repl.apply(f);
+        eliminate_dead_code(f);
+    }
+}
+
+#endif
+
 static void optimize_function(const Module& m, Function& f, int level, Function* const* sincos, Function* memset_fn,
                               Function* memmove_fn, bool new_noreturn) {
     compact_ids(f);
@@ -632,6 +656,10 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             Backend::ScatterSLP::lower(m, f);
 #else
             if (vectors_free(m, f)) {
+                if constexpr (target_os_windows) {
+                    fold_zero_accumulators(f);
+                    Backend::ByteWindows::lower_avx2(m, f);
+                }
                 Backend::WordLoops::lower_windows(f);
                 Backend::QuotedScan::lower(f);
                 Backend::ScatterSLP::lower(m, f);
@@ -639,7 +667,10 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             Backend::WordLoops::lower_bytes(f);
             Backend::SelectedLoad::lower(f);
             Backend::ScaledAccess::lower(f);
-            if constexpr (target_os_windows) Backend::Radix::lower(f);
+            if constexpr (target_os_windows) {
+                Backend::ByteTables::lower(m, f);
+                Backend::Radix::lower(f);
+            }
 #endif
             Backend::Base128::lower(f);
         }
