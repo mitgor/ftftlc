@@ -4776,7 +4776,16 @@ class SadVectorizer {
         Inst* lb = xb_ ? load(xb_) : splat(0);
         Vec<Inst*> outs, folded;
         Inst *acc1 = nullptr, *macc1 = nullptr;
-        if (r_) {
+        // For a 32-bit sum UDOT against bytes of 1 accumulates four
+        // differences per word. Keep the widening path for 64-bit results.
+        bool dot = a64_dotprod && vb_ == 16 && r_ && r_->ty == Ty::I32;
+        if (dot) {
+            Inst* diff = xb_ ? vop(vb, vt_, {la, lb}, neon_vop(true, 0, neon_abs_diff)) : la;
+            Inst* ones = splat(0x0101010101010101LL);
+            acc1 = vop(vb, vt_, {acc, diff, ones}, neon_byte_dot(true));
+            acc->mem = acc1->mem = Ty::I32;
+            set_operands(acc, {splat(0), acc1});
+        } else if (r_) {
             acc->mem = Ty::I64;
             Inst* sad = vb.make(Op::VSad, vt_, {la, lb});
             sad->mem = Ty::I8;
@@ -4793,9 +4802,15 @@ class SadVectorizer {
         Inst* jv2 = vector_latch(f_, c, g, v, m, jv, vb_, c.bound, vb_ - 1);
         if (vb_ == 8) set_operand(v->terminator(), 0, ib_.entry_const(Ty::I32, 0));
         if (r_) {
-            Inst* sum = vb_ == 8 ? mb.make(Op::VToInt, Ty::I64, {acc1}) : sum_i64_lanes(f_, m, acc1);
-            if (vb_ == 8) sum->imm = i64(VToIntKind::Low64);
-            if (r_->ty == Ty::I32) sum = mb.make(Op::Trunc, Ty::I32, {sum});
+            Inst* sum;
+            if (dot) {
+                sum = mb.make(Op::VToInt, Ty::I32, {vop(mb, vt_, {acc1}, neon_sum_words)});
+                sum->imm = i64(VToIntKind::Low32);
+            } else {
+                sum = vb_ == 8 ? mb.make(Op::VToInt, Ty::I64, {acc1}) : sum_i64_lanes(f_, m, acc1);
+                if (vb_ == 8) sum->imm = i64(VToIntKind::Low64);
+                if (r_->ty == Ty::I32) sum = mb.make(Op::Trunc, Ty::I32, {sum});
+            }
             Inst* r = mb.make(Op::Add, r_->ty, {r_->ops[c.pre_idx], sum});
             outs.push_back(r1_), folded.push_back(rn_ ? mb.make(r1_->op, r_->ty, {r}) : r);
         }

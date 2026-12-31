@@ -4,6 +4,12 @@
 
 [Download 0.1](https://github.com/mitgor/ftftlc/releases/tag/v0.1.0) · [Build](#build) · [Benchmark methods](benchmarks/README.md) · [Native results CSV](study/windows/results/native.csv) · [Cross-platform results](benchmarks/extended/results/suite.csv) · [Platform guides](#documentation)
 
+## Apple Silicon compute benchmarks
+
+On an Apple M4 Max, FTFTLC had the lowest median CPU time on all [five C and C++ kernels](benchmarks/compute/README.md) at `-O3`. Against the faster of Apple Clang 21 and GCC 16.2, it used **69.7% less time for OpenCV Sobel**, **14.2% less for NGINX hashing** and **9.0% less for NGINX URI escaping**. The leads for Q8 (3.0%) and block SAD (4.6%) were smaller. See the [assembly comparison](benchmarks/compute/assembly.md) and [measurements with variability](benchmarks/compute/results/tuned.md).
+
+The ARM64 backend now emits NEON `SDOT` and `UDOT` for eligible byte reductions. [Apple and Linux target notes](benchmarks/compute/README.md#apple-silicon-and-linux) explain the defaults and Linux capability check.
+
 ## Native benchmarks on Windows and Apple Silicon
 
 [Timing, instruction and cycle tables](study/windows/results/summary.md) · [Apple assembly](study/apple_scan/README.md) · [Windows assembly](study/windows/README.md) · [Reproduce the measurements](study/windows/README.md#reproduce)

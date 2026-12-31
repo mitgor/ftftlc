@@ -10,15 +10,21 @@ class ByteReducer {
     bool run_block(Block* b) {
         CountedLoop c;
         if (!match(b, c)) return false;
-        if (Facts::on) [[unlikely]] Facts::vectorized(f_, b, "narrow counts and extremes");
-        if (rest_) rest_->push_back(b);
-        return transform(c), true;
+        bool dot = any_of(reds_, [](const Red& r) { return r.dot; });
+        if (Facts::on) [[unlikely]] Facts::vectorized(f_, b, dot ? "byte dot products" : "narrow counts and extremes");
+        // A short, fixed dot unrolls into one chain, saving the second
+        // accumulator initialization and cross-vector add.
+        bool short_dot = dot && c.start->is_const() && c.bound->is_const() && const_span(c.start, c.bound) <= 32;
+        if (rest_ && !short_dot) rest_->push_back(b);
+        transform(c, short_dot ? 1 : copies_);
+        return true;
     }
 
    private:
     struct Red {
         Inst *phi, *upd, *val;
         int minmax;
+        bool dot = false;
     };
     Function& f_;
     Vec<Block*>* rest_;
@@ -106,7 +112,7 @@ class ByteReducer {
             lane_ = i->mem, uns_ = !i->mem_signed;
         }
         if (lane_ == Ty::None) return false;
-        if (c.start->is_const() && c.bound->is_const() && const_span(c.start, c.bound) < 32) return false;
+        if (c.start->is_const() && c.bound->is_const() && const_span(c.start, c.bound) < 16) return false;
         ok_ = {c.iv, c.next, c.cmp, b->terminator()};
         wide_count_ = false;
         for (Inst* i : b->insts) {
@@ -126,6 +132,16 @@ class ByteReducer {
             }
             if (u->op != Op::Add || (u->ops[0] == i) == (u->ops[1] == i) || uses_in(b, i) != 1) return false;
             Inst* v = u->ops[u->ops[0] == i];
+            // Both byte loads must have the same extension (checked above).
+            // Each product fits in i32. Only a 32-bit sum can safely wrap
+            // independently in the four SDOT/UDOT lanes.
+            if (a64_dotprod && lane_ == Ty::I8 && i->ty == Ty::I32 && v->op == Op::Mul && v->block == b) {
+                for (Inst* x : v->ops)
+                    if (x->op != Op::Load || x->ty != Ty::I32 || x->block != b || !value(x, c)) return false;
+                ok_.push_back(v);
+                reds_.push_back({i, u, v, 0, true});
+                continue;
+            }
             if (i->ty == Ty::I64) {
                 if (v->op != Op::ZExt || v->block != b || uses_in(f_, v) != 1) return false;
                 ok_.push_back(v), v = v->ops[0], wide_count_ = true;
@@ -134,6 +150,8 @@ class ByteReducer {
             reds_.push_back({i, u, v, 0});
         }
         if (reds_.empty()) return false;
+        if (c.start->is_const() && c.bound->is_const() && const_span(c.start, c.bound) < 32
+            && none_of(reds_, [](const Red& r) { return r.dot; })) return false;
         for (const Inst* i : b->insts)
             if (!contains(ok_, i)) return false;
         bool single = c.exit->preds.size() == 1;
@@ -147,11 +165,11 @@ class ByteReducer {
         return true;
     }
 
-    void transform(const CountedLoop& c) {
+    void transform(const CountedLoop& c, int copies) {
         Block* b = c.body;
         auto [g, v, m, gb, vb, mb] = VectorFrame(f_);
         enter_guard(c, g);
-        const i64 lanes = 16 / ty_size(lane_), step = copies_ * lanes;
+        const i64 lanes = 16 / ty_size(lane_), step = copies * lanes;
         const int size = lane_ == Ty::I8 ? 0 : 1;
         Inst* trip = gb.make(Op::Sub, Ty::I64, {c.bound, c.start});
         Inst* ok = guard_trip_wrap(f_, g, gb.make(Op::Sge, Ty::I32, {trip, ib_.entry_const(Ty::I64, step)}), c.bound, c.start);
@@ -180,12 +198,12 @@ class ByteReducer {
         for (const Red& r : reds_) {
             Inst* init = constant(!r.minmax ? 0 : r.minmax > 0 ? (uns_ ? 0 : -h - 1) : uns_ ? lane_top() : h);
             Array<Inst*, 2> a;
-            for (Inst*& p : std::span(a).first(usize(copies_))) p = ib_.at_end(v).make(Op::Phi, Ty::V128, {init}), p->mem = r.minmax ? lane_ : Ty::I32;
+            for (Inst*& p : std::span(a).first(usize(copies))) p = ib_.at_end(v).make(Op::Phi, Ty::V128, {init}), p->mem = r.minmax ? lane_ : Ty::I32;
             acc.push_back(a);
         }
         Inst* off = size ? vb.make(Op::Shl, Ty::I64, {jv, ib_.entry_const(Ty::I64, 1)}) : jv;
         Vec<Array<Inst*, 2>> next(reds_.size());
-        for (int u = 0; u < copies_; ++u) {
+        for (int u = 0; u < copies; ++u) {
             ValueMap made;
             auto lane = [&](auto&& self, Inst* x) -> Inst* {
                 if (x->is_const() || x->block != b) return splat(x);
@@ -218,7 +236,12 @@ class ByteReducer {
             };
             for (usize r = 0; r < reds_.size(); ++r) {
                 const Red& d = reds_[r];
-                if (d.minmax) {
+                if (d.dot) {
+                    Inst* a = lane(lane, d.val->ops[0]);
+                    Inst* b = lane(lane, d.val->ops[1]);
+                    next[r][u] = vop(v, {acc[r][u], a, b}, neon_byte_dot(uns_));
+                    next[r][u]->mem = Ty::I32;
+                } else if (d.minmax) {
                     next[r][u] = vop(v, {acc[r][u], lane(lane, d.val)}, neon_vop(uns_, size, d.minmax > 0 ? 12 : 13));
                 } else {
                     Inst* k = mask(mask, d.val);
@@ -235,7 +258,7 @@ class ByteReducer {
             Inst* s0 = d.phi->ops[c.pre_idx];
             Inst* e;
             if (d.minmax) {
-                Inst* both = copies_ == 1 ? next[r][0] : vop(m, {next[r][0], next[r][1]}, neon_vop(uns_, size, d.minmax > 0 ? 12 : 13));
+                Inst* both = copies == 1 ? next[r][0] : vop(m, {next[r][0], next[r][1]}, neon_vop(uns_, size, d.minmax > 0 ? 12 : 13));
                 Inst* x = vop(m, {both},
                               neon_vop_across(uns_, d.minmax > 0, size));
                 e = mb.make(Op::VToInt, Ty::I32, {x});
@@ -245,11 +268,17 @@ class ByteReducer {
                 Inst* pick = mb.make(d.minmax > 0 ? (um ? Op::Ugt : Op::Sgt) : um ? Op::Ult : Op::Slt, Ty::I32, {e, s0});
                 e = mb.make(Op::Select, Ty::I32, {pick, e, s0});
             } else {
-                Inst* x = copies_ == 1 ? next[r][0] : mb.make(Op::Add, Ty::V128, {next[r][0], next[r][1]});
-                if (copies_ != 1) x->mem = Ty::I32;
-                x = vop(m, {x}, neon_vop_pair_sums(false, 2));
-                e = mb.make(Op::Sub, d.phi->ty, {s0, d.phi->ty == Ty::I64 ? sum_i64_lanes(f_, m, x)
-                                                                         : mb.make(Op::Trunc, Ty::I32, {sum_i64_lanes(f_, m, x)})});
+                Inst* x = copies == 1 ? next[r][0] : mb.make(Op::Add, Ty::V128, {next[r][0], next[r][1]});
+                if (copies != 1) x->mem = Ty::I32;
+                if (d.phi->ty == Ty::I32) {
+                    Inst* sum = mb.make(Op::VToInt, Ty::I32, {vop(m, {x}, neon_sum_words)});
+                    sum->imm = i64(VToIntKind::Low32);
+                    // True masks contribute -1, products contribute their value.
+                    e = mb.make(d.dot ? Op::Add : Op::Sub, Ty::I32, {s0, sum});
+                } else {
+                    x = vop(m, {x}, neon_vop_pair_sums(false, 2));
+                    e = mb.make(Op::Sub, Ty::I64, {s0, sum_i64_lanes(f_, m, x)});
+                }
             }
             outs.push_back(d.upd), folded.push_back(e);
         }

@@ -23,6 +23,8 @@
 #endif
 #ifdef FTL_A64_UNROLL
 #include "arch/a64/word_loops.h"
+#include "arch/a64/byte_windows.h"
+#include "arch/a64/byte_tables.h"
 #include "arch/a64/crc32.h"
 #endif
 #include "ir/alias.h"
@@ -613,6 +615,8 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             if constexpr (target_os_macos) {
 #ifdef FTL_A64_UNROLL
                 Backend::IeeeCrc::prepare(m, f);
+                Backend::ByteWindows::lower(f);
+                Backend::ByteTables::lower(m, f);
 #endif
                 Backend::SelectedLoad::lower(f);
                 Backend::QuotedScan::lower(f);

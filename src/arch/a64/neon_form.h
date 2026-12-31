@@ -28,6 +28,8 @@ struct NeonForm {
         if (kind == 0) return {F::Bin, u8(size), 0, u != 0, neon_same(u, size, opc)};
         if (kind == 1) return {F::Accumulate, u8(size), 0, false, neon_same(u, size, opc)};
         if (kind == 3) {
+            if (enc == neon_byte_dot(u)) return {F::Accumulate, 2, 0, u != 0, 0x4e809400u | u << 29};
+            if (enc == neon_sum_words) return {F::Across, 2, 0, false, 0x4eb1b800u}; // ADDV Sd, Vn.4S
             if (opc == 0) return {F::Extend, u8(size), u8(size + 1), u != 0, 0, true};
             if (opc == 2) return {F::SwapBytes, u8(size)};
             if (opc == 7) return {F::FromInt, u8(size), 0, u != 0};

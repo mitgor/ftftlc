@@ -549,7 +549,8 @@ String target_topic() {
         "\tthe widest vectors the optimizer uses\n"
         "-fx87-long-double\tlong double is the x87 80-bit type\n",
         "-march=<cpu>\tthe code is for ARMv8.0 and uses LSE atomics where the CPU\n"
-        "\thas them; armv8.1-a or newer, or +lse: LSE only\n",
+        "\thas them; armv8.1-a or newer, or +lse: LSE only\n"
+        "\t+dotprod / +nodotprod: byte dot products (default on for macOS)\n",
         String("-mexec-model=reactor\tbuild a module without main: the host calls\n"
                "\t_initialize, then the exports\n"
                "-Wl,--max-memory=<bytes>\tthe most memory the module may grow to\n"
@@ -1324,6 +1325,15 @@ Options parse_args(int argc, char** argv) {
             bool lse = a.contains("+lse") || a.starts_with("-march=armv9") || (a.starts_with("-march=armv8.") && a.size() > 13 && a[13] != '0');
             if (arch || a.contains("+nolse")) Ftl::a64_lse = Ftl::target_os_macos;
             Ftl::a64_lse |= lse && !a.contains("+nolse");
+            if (arch || a.starts_with("-mcpu=")) {
+                Ftl::a64_dotprod = Ftl::target_os_macos;
+                StringView features(a);
+                while (features.find('+') != StringView::npos) {
+                    features.remove_prefix(features.find('+') + 1);
+                    StringView ext = features.substr(0, features.find('+'));
+                    if (ext == "dotprod" || ext == "nodotprod") Ftl::a64_dotprod = ext == "dotprod";
+                }
+            }
         }
         else if (a.starts_with("-mprefer-vector-width="))
             o.zmm = a == "-mprefer-vector-width=512";
