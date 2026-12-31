@@ -90,6 +90,8 @@ The [edge tests](../../compute/edges.cpp) cover overlapping and unaligned buffer
 
 The control compiler matches the SHA-256 of FTFTLC in the [preceding study](../../../study/apple_packed/run.json). Its C++ worker rebuilt under the original filename also matched that archive byte for byte. The measured control is named `previous` and has the same instruction listing. The new native and C workers match the preceding study byte for byte, so differences in their timings reflect run variation.
 
+After the [Windows changes were merged into the test branch](https://github.com/mitgor/ftftlc/commit/43aa971ebf32e6111d8156eb126d9c22684a1fa1), a [fresh smoke run](rebuild.json) verified the combined tree. The compiler executable changed. All 15 worker binaries (three per compiler) matched the timed binaries byte for byte and passed their reference checks.
+
 Five workers ran concurrently at `-O3` on a busy M4 Max. macOS selected the cores. The [controller](../batches.py) warmed each worker for three process CPU seconds and synchronized the start of each of ten samples. It targeted five milliseconds per batch, counting batches with at least 99% of instructions on performance cores until each sample reached two CPU seconds. The tables report the median of the ten ratios of CPU time to calls. All batches, including migrations, are [archived](results.md#batches-retained).
 
 Workers check their entire defined output against the [reference](../../compute/fixtures.py) before and after timing and verify the return sum for every batch. The [continuous control](results.md#continuous-opencv-sobel-control) uses the same five binaries and includes all ten intervals regardless of core placement.

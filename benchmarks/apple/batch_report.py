@@ -157,6 +157,15 @@ def render(folder, archived, focus):
         )
         assert data["compilers"]["previous"] == baseline["compilers"]["ftftlc"]
         assert data["sources"] == baseline["sources"]
+        rebuild = json.loads((folder / "rebuild.json").read_text())
+        assert rebuild["smoke"] and set(rebuild["results"]) == set(NAMES)
+        for key in ("cpu", "os", "flags", "workers", "binaries"):
+            assert rebuild[key] == data[key]
+        for name, result in rebuild["results"].items():
+            assert set(result) == set(LABELS)
+            for item in result.values():
+                assert item["max_error"] <= (1e-6 if name == "fluid" else 0)
+        assert all(data["sources"][k] == v for k, v in rebuild["sources"].items())
         for worker in ("native", "c"):
             assert (
                 data["binaries"]["ftftlc"][worker]

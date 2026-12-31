@@ -8,6 +8,14 @@
 
 The [standard suite](benchmarks/README.md#standard-native-suite) runs **15 workloads**. It combines the original ten with OpenCV Sobel, NGINX header hashing and URI escaping, llama.cpp Q8 dot products and FFmpeg block SAD. On Apple Silicon use `sh benchmarks/run.sh --native` to build and measure, or append `--smoke` for correctness checks.
 
+### Latest M4 Max performance-core run
+
+FTFTLC led Apple Clang 21 and GCC 16.2 in median process CPU time, cycles and retired instructions on [all 15 workloads](benchmarks/apple/sobel/results.md) at `-O3`. Each selected batch retired at least 99% of its instructions on performance cores. macOS controlled placement.
+
+The [OpenCV Sobel study](benchmarks/apple/sobel/README.md) measured **670.92 ns per image** against 678.18 ns for the previous FTFTLC in the same run. Moving the NEON multiplier outside the row loop, sharing the input end address and reordering the vertical subtraction saved 185 instructions and 1.11% of cycles per image. The CPU-time saving rose from 83.47% to 83.65% against Clang and from 83.12% to 83.30% against GCC. All ten paired samples favored the new build.
+
+The cross-platform comparison below uses the earlier Apple run. System load varied between runs, so use the paired controls to compare compiler changes.
+
 ## All 15 workloads on Windows and Apple Silicon
 
 [Timing, instruction and cycle tables](study/windows/results/summary.md) · [Apple ARM64 assembly and reproduction](study/apple_packed/README.md) · [Windows x64 assembly](study/windows/README.md) · [Raw timing and variability CSV](study/windows/results/native.csv)
