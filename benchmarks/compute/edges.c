@@ -141,6 +141,24 @@ static int hash_edges(void) {
     return 0;
 }
 
+/* Distinct data in every 16-byte chunk exposes a swapped input pair.
+   One bit flip per block gives a known answer for every byte position,
+   including three results that must be produced by the tail. */
+static int sad_positions(void) {
+    for (U i = 0; i < 8192; ++i)
+        input[i] = input[8192 + i] = (Byte)(i * 13 + i / 256);
+    for (U pos = 0; pos < 256; ++pos) {
+        for (U k = 0; k < 7; ++k)
+            input[8192 + k * 256 + pos] ^= (Byte)(1u << k);
+        if (difference(input, 7, output) != 7) return 1;
+        for (U k = 0; k < 7; ++k) {
+            if (output[k] != (1u << k)) return 1;
+            input[8192 + k * 256 + pos] ^= (Byte)(1u << k);
+        }
+    }
+    return 0;
+}
+
 #ifdef TEST_GUARD_PAGES
 #include <sys/mman.h>
 #include <unistd.h>
@@ -158,6 +176,12 @@ static int page_edges(void) {
             if (hash(src, 1, output) != 2 || fwrite(output, 4, 2, stdout) != 2) return 2;
         }
     }
+    /* Put the last load pair of the second SAD plane at the page end. */
+    if (page >= sizeof input) {
+        Byte *src = arena + 2 * page - sizeof input;
+        for (U i = 0; i < sizeof input; ++i) src[i] = (Byte)(i * 31 + i / 79);
+        if (difference(src, 32, output) != 32 || fwrite(output, 4, 32, stdout) != 32) return 3;
+    }
     return munmap(arena, 3 * page) != 0;
 }
 #endif
@@ -167,6 +191,7 @@ int main(void) {
     if (page_edges()) return 9;
 #endif
     if (hash_edges()) return 8;
+    if (sad_positions()) return 10;
     if (tails()) return 7;
     /* Check every tail, overlapping writes into future blocks of either
        plane, maximum differences, and an unaligned but disjoint input. */

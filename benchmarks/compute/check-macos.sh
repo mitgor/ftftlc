@@ -36,8 +36,26 @@ for lang in c cpp; do
     cmp "$dir/reference.bin" "$dir/no-dot.bin"
 done
 grep -Eq '[[:space:]]zip1\.8h' "$dir/edges.cpp.s"
-# The wide SAD loop processes four 256-byte blocks, 16 vectors each.
-test "$(grep -Ec '[[:space:]]uabd[.[:space:]]' "$dir/edges.c.s")" -ge 64
+# Each of the 16 SAD windows loads two pairs from each plane. Check
+# offsets in the disassembly without fixing register numbers.
+awk '
+    $2 == "ldp" && $3 ~ /^q/ {
+        offset[++loads] = $6
+        next
+    }
+    $2 == "uabd.16b" && loads == 4 {
+        lo = windows ? sprintf("#0x%x]", windows * 64) : ""
+        hi = sprintf("#0x%x]", windows * 64 + 32)
+        if (offset[1] != lo || offset[2] != hi || offset[3] != hi || offset[4] != lo) exit 1
+        windows++
+    }
+    { loads = 0 }
+    $2 == "uabd.16b" { diffs++ }
+    $2 == "udot.4s" && diffs {
+        if (++dots == 64) exit
+    }
+    END { if (windows != 16 || diffs != 64 || dots != 64) exit 1 }
+' "$dir/edges.c.s"
 # The URI loop and alternate immutable alphabet each add four packed
 # length pairs per eight input bytes. The mutable alphabet stays scalar.
 test "$(grep -Ec '[[:space:]]add[[:space:]].*lsr #24$' "$dir/edges.c.s")" -eq 8
