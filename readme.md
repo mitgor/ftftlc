@@ -8,31 +8,21 @@
 
 The [standard suite](benchmarks/README.md#standard-native-suite) runs **15 workloads**. It combines the original ten with OpenCV Sobel, NGINX header hashing and URI escaping, llama.cpp Q8 dot products and FFmpeg block SAD. On Apple Silicon use `sh benchmarks/run.sh --native` to build and measure, or append `--smoke` for correctness checks.
 
-### Apple Silicon performance cores
-
-On the Apple M4 Max, FTFTLC recorded **lower median process CPU time than Apple Clang 21 and GCC 16.2 on all 15 standard workloads** at `-O3`. Each of the 750 selected intervals had at least 99% of instructions on P cores. The combined share was 99.749%. The [full results](benchmarks/apple/results.md) include variability, cycles, instructions and scheduling for each compiler. The [raw data](benchmarks/apple/performance.json) retain all 2,000 intervals.
-
-**NGINX URI escaping took 2.2545 µs per 8 KiB**, down from 4.3687 µs with the previous FTFTLC. The CPU time saved against Clang rose from 9.0% to 53.0% and against GCC from 15.3% to 56.3%. The [assembly study](benchmarks/apple/README.md) shows how a packed lookup and paired cursor updates remove per-byte branches while preserving scalar behavior for overlapping buffers.
-
-| Application kernel | FTFTLC | Prior FTFTLC | Clang | GCC |
-|---|---:|---:|---:|---:|
-| llama.cpp Q8 | 0.0919 | 0.0918 | 0.0940 | 0.0933 |
-| OpenCV Sobel | 1.1240 | 1.1410 | 3.8541 | 3.8209 |
-| FFmpeg block SAD | 0.1165 | 0.1159 | 0.2637 | 0.1338 |
-| NGINX hash | 3.0878 | 3.0970 | 3.5215 | 3.8722 |
-| NGINX escape | 2.2545 | 4.3687 | 4.8003 | 5.1555 |
-
-Times are µs per call on resident inputs. Other processes were active. The narrowest lead was Q8 at 1.6% against GCC, with median absolute deviations of 0.69% for FTFTLC and 0.49% for GCC. The [earlier Q8 and SAD run](benchmarks/compute/results/blocks.md) used mostly efficiency cores for these two workloads. See the [P-core reproduction steps](benchmarks/apple/README.md#reproduce) for a matched comparison.
-
-The ARM64 backend now emits NEON `SDOT` and `UDOT` for eligible byte reductions. [Apple and Linux target notes](benchmarks/compute/README.md#apple-silicon-and-linux) explain the defaults and Linux capability check.
-
 ## All 15 workloads on Windows and Apple Silicon
 
-This earlier cross-platform comparison predates the Apple URI escape optimization.
+[Timing, instruction and cycle tables](study/windows/results/summary.md) · [Apple ARM64 assembly and reproduction](study/apple_neon/README.md) · [Windows x64 assembly](study/windows/README.md) · [Raw timing and variability CSV](study/windows/results/native.csv)
 
-[Timing, instruction and cycle tables](study/windows/results/summary.md) · [Apple assembly](study/apple_probe/README.md) · [Windows assembly](study/windows/README.md) · [Reproduce the measurements](study/windows/README.md#reproduce)
+### Apple Silicon
 
-On the Apple M4 Max, FTFTLC recorded the **lowest median process CPU time, cycle count and retired instruction count on all ten original tasks**. Lookup took **2.979 µs** per 2,048 queries, 9.6% less CPU time than Apple Clang. Decimal conversion took **2.322 µs** per 2,048 values, 52.2% less than upstream FTLC and 60.9% less than Clang. The [ARM64 study](study/apple_probe/README.md) compares the previous compiler on the same machine and tests two other table occupancies. FTFTLC used 2.93% more CPU time than Clang at 25% occupancy and 33.85% less at 87.5%. The standard heapsort instruction count was within 0.13% of Clang’s.
+On an Apple M4 Max, FTFTLC recorded the **lowest median process CPU time, cycles and retired instructions on all 15 workloads** against FTLC, Apple Clang 21 and GCC 16.2 at `-O3`. All ten intervals per worker are included. The [earlier performance-core study](benchmarks/apple/results.md) used a different selection rule and predates these changes.
+
+* **Sobel** took 0.6867 µs for both gradients of a 64 × 64 image, down 36.3% from the previous FTFTLC. The new NEON loop computes four shared differences for 16 pixels at a time.
+* **NGINX hashing** took 1.9079 µs for 512 field names, down 37.2%. The ARM64 backend uses four weighted lookup tables and one multiply-add per four bytes. This increased the size of the C worker.
+* **Q8** took 0.1196 µs per 256 blocks versus 0.1222 µs for both Clang and GCC. The 0.49% CPU-time change from the previous FTFTLC is within sample variation. In a separate [alternating test](study/apple_neon/README.md#q8-scheduling), earlier stores reduced cycles in all ten pairs.
+
+See the [assembly and control measurements](study/apple_neon/README.md), [URI escape study](benchmarks/apple/README.md) and [ARM64 target settings](benchmarks/compute/README.md#apple-silicon-and-linux).
+
+### Windows x64
 
 On the Ryzen 9 9950X3D, FTFTLC recorded the **lowest median process CPU time and lowest estimated instruction count on all 15 workloads** at plain `-O3`. These [Windows x64 changes](study/windows/bytes.md) are available from source after release 0.2. The original ten-task FTFTLC executable is byte-identical to 0.2.
 
@@ -42,7 +32,7 @@ On the Ryzen 9 9950X3D, FTFTLC recorded the **lowest median process CPU time and
 
 FTFTLC and FTLC require AVX2 and BMI2 on x64. In a [separate run](study/windows/results/summary.md#windows-avx2-comparison) with those features enabled for Clang and GCC, FTFTLC used 23.4% less CPU time on Q8 than the faster of the two. Block SAD was effectively tied with GCC. These results apply to the resident inputs in the suite.
 
-The charts include all 15 tasks. Each row has its own scale. Windows results are from new runs at `-O3`. The M4 Max results combine [PR #4](https://github.com/mitgor/ftftlc/pull/4) for the original ten and the [Apple byte-loop study](benchmarks/compute/blocks.md) for the five additional kernels. All three measured FTFTLC workers on the Mac match the 0.2 rebuild byte for byte.
+Each chart row has its own scale. The Windows data come from [PR #6](https://github.com/mitgor/ftftlc/pull/6). The Apple data come from the [ten-task](study/apple_neon/ten.json) and [five-task](study/apple_neon/five.json) reruns on the M4 Max. The [final Apple rebuild](study/apple_neon/rebuild.json) verified the hashes of all three timed FTFTLC executables.
 
 ![CPU time on Windows Ryzen and Apple M4 Max](study/windows/results/cpu_us.svg)
 
@@ -53,21 +43,21 @@ Each result is median process CPU time in **µs per complete task**. Lower is be
 <!-- apple-native -->
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **10.240** | 11.033 | 12.777 | 13.126 |
-| FIR | **1.798** | 11.582 | 2.229 | 9.251 |
-| Fluid | **13.181** | 19.499 | 16.570 | 16.449 |
-| JSON scan | **3.668** | 12.612 | 12.144 | 14.649 |
-| Lookup | **2.979** | 3.487 | 3.297 | 4.064 |
-| Decimal | **2.322** | 4.858 | 5.945 | 6.457 |
-| Histogram | **3.805** | 4.571 | 4.227 | 4.354 |
-| Gzip | **59.411** | 172.888 | 153.126 | 142.701 |
-| Composite | **0.926** | 3.724 | 1.214 | 3.712 |
-| Varints | **3.378** | 5.663 | 4.005 | 4.599 |
-| Q8 dot | **0.3333** | 1.5202 | 0.5269 | 0.4035 |
-| Sobel | **3.9393** | 14.3063 | 12.9839 | 12.8874 |
-| Block SAD | **0.3059** | 0.5883 | 0.6633 | 0.3906 |
-| NGINX hash | **7.5523** | 10.5277 | 12.8149 | 12.9110 |
-| NGINX escape | **14.6251** | 18.6717 | 14.8341 | 17.4866 |
+| Heapsort | **11.825** | 12.704 | 14.634 | 15.109 |
+| FIR | **1.903** | 12.067 | 2.370 | 9.721 |
+| Fluid | **13.966** | 20.889 | 17.701 | 17.499 |
+| JSON scan | **4.190** | 14.443 | 14.015 | 16.832 |
+| Lookup | **3.922** | 4.673 | 4.402 | 5.400 |
+| Decimal | **2.893** | 6.101 | 7.576 | 8.158 |
+| Histogram | **3.589** | 4.252 | 3.937 | 4.024 |
+| Gzip | **67.479** | 199.194 | 175.485 | 162.823 |
+| Composite | **0.991** | 3.944 | 1.312 | 3.847 |
+| Varints | **3.581** | 6.029 | 4.194 | 4.857 |
+| Q8 dot | **0.1196** | 0.5404 | 0.1222 | 0.1222 |
+| Sobel | **0.6867** | 3.8792 | 3.6827 | 3.6053 |
+| Block SAD | **0.1244** | 0.1886 | 0.2813 | 0.1422 |
+| NGINX hash | **1.9079** | 4.0958 | 3.5455 | 3.8293 |
+| NGINX escape | **2.3009** | 4.5469 | 4.8801 | 5.2431 |
 <!-- apple-native -->
 
 ### Windows x64 on Ryzen 9 9950X3D

@@ -1,10 +1,10 @@
 # Four compilers on two native hosts
 
-[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](apple.json) · [Windows instruction traces](trace.json)
+[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_neon/ten.json) · [Windows instruction traces](trace.json)
 
-The first ten tasks use the original worker. The five additional tasks use separate C and C++ workers. The Mac was heavily loaded for those five. Q8 ran on efficiency cores and SAD ran mostly on them. Compare compilers within each row. The [Apple study](../../../benchmarks/compute/blocks.md) includes an earlier trial on performance cores.
+The first ten tasks use the original worker. The five additional tasks use separate C and C++ workers. All 15 Apple tasks were rerun under concurrent load. Every measured interval is included, with no core selection. See the [Apple assembly study](../../apple_neon/README.md) for scheduling, guards and the control build. The Windows measurements come from [PR #6](https://github.com/mitgor/ftftlc/pull/6).
 
-[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Apple compute samples](../../../benchmarks/compute/results/blocks.json)
+[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Apple compute samples](../../apple_neon/five.json) · [Final Apple rebuild](../../apple_neon/rebuild.json)
 
 Each result is a median per task at `-O3`. Bold marks the lowest unrounded median. Displayed values can tie after rounding. Small differences may reflect clock changes or scheduling. The charts use independent scales per workload and host.
 
@@ -36,21 +36,21 @@ Each result is a median per task at `-O3`. Bold marks the lowest unrounded media
 
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **10.240** | 11.033 | 12.777 | 13.126 |
-| FIR | **1.798** | 11.582 | 2.229 | 9.251 |
-| Fluid | **13.181** | 19.499 | 16.570 | 16.449 |
-| JSON scan | **3.668** | 12.612 | 12.144 | 14.649 |
-| Lookup | **2.979** | 3.487 | 3.297 | 4.064 |
-| Decimal | **2.322** | 4.858 | 5.945 | 6.457 |
-| Histogram | **3.805** | 4.571 | 4.227 | 4.354 |
-| Gzip | **59.411** | 172.888 | 153.126 | 142.701 |
-| Composite | **0.926** | 3.724 | 1.214 | 3.712 |
-| Varints | **3.378** | 5.663 | 4.005 | 4.599 |
-| Q8 dot | **0.3333** | 1.5202 | 0.5269 | 0.4035 |
-| Sobel | **3.9393** | 14.3063 | 12.9839 | 12.8874 |
-| Block SAD | **0.3059** | 0.5883 | 0.6633 | 0.3906 |
-| NGINX hash | **7.5523** | 10.5277 | 12.8149 | 12.9110 |
-| NGINX escape | **14.6251** | 18.6717 | 14.8341 | 17.4866 |
+| Heapsort | **11.825** | 12.704 | 14.634 | 15.109 |
+| FIR | **1.903** | 12.067 | 2.370 | 9.721 |
+| Fluid | **13.966** | 20.889 | 17.701 | 17.499 |
+| JSON scan | **4.190** | 14.443 | 14.015 | 16.832 |
+| Lookup | **3.922** | 4.673 | 4.402 | 5.400 |
+| Decimal | **2.893** | 6.101 | 7.576 | 8.158 |
+| Histogram | **3.589** | 4.252 | 3.937 | 4.024 |
+| Gzip | **67.479** | 199.194 | 175.485 | 162.823 |
+| Composite | **0.991** | 3.944 | 1.312 | 3.847 |
+| Varints | **3.581** | 6.029 | 4.194 | 4.857 |
+| Q8 dot | **0.1196** | 0.5404 | 0.1222 | 0.1222 |
+| Sobel | **0.6867** | 3.8792 | 3.6827 | 3.6053 |
+| Block SAD | **0.1244** | 0.1886 | 0.2813 | 0.1422 |
+| NGINX hash | **1.9079** | 4.0958 | 3.5455 | 3.8293 |
+| NGINX escape | **2.3009** | 4.5469 | 4.8801 | 5.2431 |
 
 
 ## Dynamic instructions
@@ -83,21 +83,21 @@ Windows uses separate DynamoRIO estimates. Apple uses process counters. Compare 
 
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **168,934** | 176,038 | 169,152 | 206,569 |
-| FIR | **26,843** | 249,028 | 37,813 | 232,669 |
-| Fluid | **309,983** | 415,259 | 341,144 | 337,000 |
-| JSON scan | **51,701** | 184,127 | 247,281 | 211,964 |
-| Lookup | **58,970** | 66,989 | 64,770 | 73,670 |
-| Decimal | **67,652** | 92,628 | 145,865 | 147,910 |
-| Histogram | **69,544** | 82,193 | 82,104 | 90,305 |
-| Gzip | **654,576** | 1,543,321 | 1,768,772 | 1,661,934 |
-| Composite | **14,908** | 67,658 | 18,999 | 67,658 |
-| Varints | **54,455** | 102,612 | 103,705 | 107,911 |
-| Q8 dot | **1,620** | 10,064 | 2,853 | 2,852 |
-| Sobel | **31,067** | 101,336 | 101,303 | 93,203 |
-| Block SAD | **1,732** | 3,431 | 4,139 | 2,019 |
-| NGINX hash | **47,892** | 68,465 | 74,006 | 78,102 |
-| NGINX escape | **91,345** | 124,281 | 99,521 | 132,125 |
+| Heapsort | **168,965** | 176,057 | 169,174 | 206,615 |
+| FIR | **26,847** | 249,014 | 37,811 | 232,660 |
+| Fluid | **309,938** | 415,187 | 341,093 | 336,967 |
+| JSON scan | **51,701** | 184,133 | 247,274 | 211,977 |
+| Lookup | **58,977** | 67,011 | 64,782 | 73,685 |
+| Decimal | **67,663** | 92,648 | 145,894 | 147,946 |
+| Histogram | **69,532** | 82,177 | 82,092 | 90,288 |
+| Gzip | **654,468** | 1,543,104 | 1,768,569 | 1,661,661 |
+| Composite | **14,903** | 67,638 | 18,992 | 67,628 |
+| Varints | **54,436** | 102,577 | 103,684 | 107,881 |
+| Q8 dot | **1,638** | 10,000 | 2,830 | 2,834 |
+| Sobel | **13,171** | 100,729 | 100,752 | 92,666 |
+| Block SAD | **1,720** | 3,408 | 4,112 | 2,004 |
+| NGINX hash | **39,690** | 68,055 | 73,497 | 77,594 |
+| NGINX escape | **44,178** | 123,539 | 98,958 | 131,455 |
 
 
 ## Process cycles and Windows cycle units
@@ -128,21 +128,38 @@ Windows reports QueryProcessCycleTime units. They can track a fixed-rate clock. 
 
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **35,931** | 38,573 | 44,730 | 46,101 |
-| FIR | **5,576** | 36,041 | 6,944 | 28,670 |
-| Fluid | **41,102** | 61,201 | 51,871 | 51,262 |
-| JSON scan | **12,689** | 44,266 | 42,563 | 51,247 |
-| Lookup | **11,678** | 13,649 | 12,908 | 15,894 |
-| Decimal | **8,756** | 18,486 | 22,488 | 24,432 |
-| Histogram | **11,148** | 13,459 | 12,467 | 12,725 |
-| Gzip | **204,576** | 596,604 | 531,940 | 495,151 |
-| Composite | **2,900** | 11,595 | 3,824 | 11,413 |
-| Varints | **11,048** | 18,667 | 12,952 | 14,845 |
-| Q8 dot | **566** | 2,586 | 893 | 678 |
-| Sobel | **6,735** | 24,501 | 22,138 | 22,101 |
-| Block SAD | **538** | 1,036 | 1,162 | 681 |
-| NGINX hash | **13,718** | 19,040 | 23,203 | 23,303 |
-| NGINX escape | **25,149** | 32,033 | 25,379 | 29,884 |
+| Heapsort | **36,016** | 38,711 | 44,698 | 46,198 |
+| FIR | **5,559** | 35,139 | 6,948 | 28,459 |
+| Fluid | **40,841** | 60,986 | 51,725 | 51,122 |
+| JSON scan | **12,661** | 43,801 | 42,139 | 50,861 |
+| Lookup | **11,604** | 13,794 | 13,005 | 15,927 |
+| Decimal | **8,740** | 18,402 | 22,755 | 24,702 |
+| Histogram | **10,366** | 12,284 | 11,395 | 11,666 |
+| Gzip | **201,461** | 593,392 | 524,276 | 487,337 |
+| Composite | **2,867** | 11,372 | 3,772 | 11,106 |
+| Varints | **10,966** | 18,467 | 12,874 | 14,915 |
+| Q8 dot | **353** | 1,598 | 363 | 362 |
+| Sobel | **2,022** | 11,467 | 10,879 | 10,651 |
+| Block SAD | **366** | 555 | 826 | 419 |
+| NGINX hash | **5,923** | 12,650 | 10,963 | 11,858 |
+| NGINX escape | **6,928** | 13,662 | 14,697 | 15,806 |
+
+## Apple compiler change
+
+These five M4 Max workloads ran alongside the FTFTLC build from PR #6. Both columns use the same inputs and batch protocol. Negative percentages indicate lower process CPU time. The ten original workloads have identical FTFTLC executables across the two builds.
+
+| Workload | Prior µs | New µs | Change | Prior cycles | New cycles | Prior instructions | New instructions |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Q8 dot | 0.1202 | 0.1196 | -0.49% | 355 | 353 | 1,606 | 1,638 |
+| Sobel | 1.0778 | 0.6867 | -36.29% | 3,183 | 2,022 | 30,905 | 13,171 |
+| Block SAD | 0.1249 | 0.1244 | -0.34% | 365 | 366 | 1,720 | 1,720 |
+| NGINX hash | 3.0382 | 1.9079 | -37.20% | 9,395 | 5,923 | 47,599 | 39,690 |
+| NGINX escape | 2.3050 | 2.3009 | -0.18% | 6,940 | 6,928 | 44,180 | 44,178 |
+
+In a [separate alternating Q8 test](../../apple_neon/pairs.json), the previous and new binaries took turns. The following savings use the median of the ten within-pair changes.
+
+* Cycles fell in 10 of 10 pairs. Median savings were 0.89%.
+* CPU time fell in 8 of 10 pairs. Median savings were 1.58%.
 
 ## Windows AVX2 comparison
 
