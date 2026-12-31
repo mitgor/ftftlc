@@ -1190,6 +1190,15 @@ class LanesVectorizer : public LoopDriver<LanesVectorizer> {
             if (work < 4 * gathers_) return refused_ = "its cost", false;
         }
         interleaved_ = true;
+        // A byte dot product has no externally observable lane order.
+        // Let two contiguous half-loads feed VPMOVSXBW / VPMOVZXBW
+        // instead of building sign masks and unpacking each lane twice.
+        if constexpr (target_os_windows) {
+            if (min_w_ == 1 && stores_.empty() && reds_.size() == 1 && reds_[0].op == LaneOp::Add &&
+                reds_[0].phi->ty == Ty::I32 && reds_[0].terms.size() == 1 &&
+                paired_product(4, reds_[0].terms[0]) == 2)
+                interleaved_ = false;
+        }
         for (const LaneAccess& x : acc_) interleaved_ &= x.size() == min_w_;
         for (const Lane& l : lanes_)
             if (l.live)
