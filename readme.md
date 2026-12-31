@@ -1,10 +1,30 @@
 # FTFTLC
 
-**Faster Than Faster Than Light** is an experimental C23 and C++23 compiler fork of [FTLC 0.5.9](https://github.com/rysana-os/ftlc/tree/299d60406e75694077feeba827a2e2b1acdf859a). Its native Apple Silicon backend and 32-bit code generation paths optimize packed data, variable-length fields, bounded byte comparisons and CRC loops.
+**Faster Than Faster Than Light** is an experimental C23 and C++23 compiler fork of [FTLC 0.5.9](https://github.com/rysana-os/ftlc/tree/299d60406e75694077feeba827a2e2b1acdf859a). Its Apple Silicon, Windows x64 and 32-bit code generation paths optimize packed data, variable-length fields, bounded byte comparisons and CRC loops.
 
-[Build](#build) · [Benchmark methods](benchmarks/README.md) · [Results CSV](benchmarks/extended/results/suite.csv) · [Platform guides](#documentation)
+[Build](#build) · [Benchmark methods](benchmarks/README.md) · [Native results CSV](benchmarks/native10/results/native.csv) · [Cross-platform results](benchmarks/extended/results/suite.csv) · [Platform guides](#documentation)
 
-## Sustained CPU benchmarks
+## Ten native benchmarks on Apple Silicon and Windows
+
+[Compare CPU time and instructions](benchmarks/native10/results/summary.md) · [Assembly and timing analysis](benchmarks/native10/README.md) · [Reproduce the measurements](benchmarks/native10/reproduce.md)
+
+FTFTLC now blends four pixels at a time, simplifies packed byte loads and turns eligible byte tests into a membership table. The original nine inputs and kernels are unchanged. A tenth test simulates liquid flow in a channel with a D2Q9 two-relaxation-time lattice Boltzmann solver.
+
+The table shows reductions against the previous FTFTLC build in the first concurrent run. All five versions ran together on each host. Each worker warmed up for three CPU seconds and then used at least 20 CPU seconds for measurement. Windows instruction counts come from separate DynamoRIO runs.
+
+| Task | M4 Max instructions | M4 Max CPU time | Ryzen 9 9950X3D instructions | Ryzen CPU time |
+|---|---:|---:|---:|---:|
+| Alpha compositing | −78.0% | −82.0% | −83.6% | −82.4% |
+| JSON structural scan | −16.0% | −8.0% | −40.2% | −16.4% |
+| Varint decoding | −21.3% | −26.7% | −32.1% | −46.2% |
+
+The Mac was heavily loaded. FIR, gzip and composite spent substantial time on efficiency cores. [Repeat runs](benchmarks/native10/results/summary.md#apple-repeats-for-mixed-and-efficiency-core-runs) show how placement changes the timings. With 96% of FTFTLC instructions on performance cores, the repeat took **0.893 µs** per 2,048 pixels against **1.184 µs** for Clang and **3.621 µs** for the prior fork. Apple varint decoding retired 22% fewer instructions than Clang while using about 2% more cycles. [The counter breakdown](benchmarks/native10/README.md#what-the-apple-counters-show) explains why.
+
+![CPU time and dynamic instructions for ten tasks on Apple Silicon](benchmarks/native10/results/apple.svg)
+
+[Windows chart and tables](benchmarks/native10/results/summary.md#ryzen-9-9950x3d)
+
+## Earlier cross-platform benchmarks
 
 ![CPU microseconds per workload for FTFTLC, FTLC, Clang and GCC on Apple Silicon](benchmarks/results/cpu.svg)
 
@@ -14,9 +34,9 @@ On the M4 Max, FTFTLC used **1.360 µs** per FIR block and **2.509 µs** per byt
 
 Each native workload runs for **at least 23 CPU seconds per compiler**. The first three seconds warm up the worker. The chart reports median CPU time per complete task across ten two-second samples. Thin marks show the middle 50% of those samples. A warm-up gives the CPU time to adjust its clock. Frequency can still change with load and temperature.
 
-Physical CPU times come from an Apple M4 Max. The other ten configurations use guest instruction counts, with timing fields left empty. All nine workloads use the same inputs across compilers. The [methodology](benchmarks/README.md) explains the correctness checks and how to reproduce a run.
+In this earlier suite, physical CPU times come from an Apple M4 Max. The other ten configurations use guest instruction counts, with timing fields left empty. All nine workloads use the same inputs across compilers. The [methodology](benchmarks/README.md) explains the correctness checks and how to reproduce a run.
 
-## Consumer and server workloads
+### Consumer and server workloads
 
 The [extended benchmark](benchmarks/extended/README.md) adds pixel compositing, JSON structure scanning, varint decoding and key-value lookups. The four additions run across the same eleven targets. Server timings use a second pass with rotating compiler order because the host was busy. The [timing data](benchmarks/extended/results/timings.csv) retain both runs.
 
@@ -82,6 +102,7 @@ build/ftftlc-ilp32 -S -O3 --emit-mcu-fast=esp32s3 build/hello.c > build/s3.ll
 |---|---|
 | [Benchmark protocol](benchmarks/README.md) | Reproduce the original five workloads and verify the charts |
 | [Consumer and server study](benchmarks/extended/README.md) | Four additional tasks, workload research and combined results across eleven targets |
+| [Native benchmarks](benchmarks/native10/README.md) | Apple Silicon and Windows x64, assembly, CPU timing, input sensitivity and fluid dynamics |
 | [Apple Silicon FIR and histogram](study/word_loops/README.md) | NEON vectorization, independent counters, code size and native timings |
 | [Apple Silicon gzip](study/arm64/README.md) | ARM64 instruction selection, packed stores and native timing |
 | [80386, 80486 and Pentium](study/x86/README.md) | IA-32 assembly, string operations, pairing and cycle estimates |
