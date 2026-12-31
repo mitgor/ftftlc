@@ -14,9 +14,10 @@ import sys
 
 # The standalone compute runner also imports native10/run.py and its verifier.
 sys.path.insert(0, str(Path(__file__).parent / "compute"))
-from bench import fixtures, linux_snapshot, run
+from fixtures import fixtures
 from summary import NAMES as COMPUTE
 from report import TITLES
+import run
 
 ROOT = Path("benchmarks")
 OUT = Path("build/standard")
@@ -67,6 +68,8 @@ def tools():
         )
         run.snapshot = ctypes.CDLL(str(lib)).snapshot
     else:
+        from bench import linux_snapshot
+
         run.snapshot = linux_snapshot
     arch = "a64" if platform.machine() in ("arm64", "aarch64") else "x64"
     return dict(
