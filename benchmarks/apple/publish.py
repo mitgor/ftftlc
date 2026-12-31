@@ -15,22 +15,28 @@ HEADER = "| Workload | FTFTLC | Prior FTFTLC | FTLC | Clang | GCC |"
 RULE = "|---|---:|---:|---:|---:|---:|"
 
 
-def check_inputs(data, archived, *, grouped=False):
+def check_inputs(data, archived, *, focus="nginx_escape"):
     assert not data["smoke"] and data["flags"] == ["-O3"]
     assert "arm64" in data["os"]
     if archived:
         assert data["cpu"] == "Apple M4 Max"
     assert list(data["workers"]) == list(NAMES)
-    if grouped:
+    if focus != "nginx_escape":
         assert set(data["results"]) == set(data["batches"]) == set(NAMES)
     else:
         assert list(data["rounds"]) == list(NAMES)
     assert set(data["binaries"]) == set(data["compilers"]) == set(LABELS)
-    asm = (HERE / ("q8/loops.asm" if grouped else "escape.asm")).read_text()
+    if archived:
+        path = {
+            "nginx_escape": "escape.asm",
+            "q8": "q8/loops.asm",
+            "nginx_hash": "hash/loops.asm",
+        }
+        asm = (HERE / path[focus]).read_text()
     for label in LABELS:
         assert set(data["binaries"][label]) == {"native", "cpp", "c"}
         if archived and label != "ftlc":
-            assert data["binaries"][label]["cpp" if grouped else "c"] in asm
+            assert data["binaries"][label][data["workers"][focus]] in asm
     sources = data["sources"]
     assert {
         "benchmarks/" + name

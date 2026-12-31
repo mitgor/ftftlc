@@ -46,7 +46,9 @@ At `-O3` on Apple Silicon the compiler can vectorize a contiguous integer sum of
 
 The current macOS ARM64 build also recognizes bounded child selection, quoted byte scans and reflected IEEE CRC table initialization. The [Apple Silicon study](../study/apple_scan/README.md) shows the generated assembly, code size and results. The [lookup and decimal study](../study/apple_probe/README.md) covers scaled byte offsets in linear probing and guarded unrolling for radix accumulation. Build from source for these changes.
 
-The [M4 Max study](../study/apple_neon/README.md) covers three macOS ARM64 optimizations added after 0.2. The compiler shares vector differences across two bounded outputs, stores each group of four 32-byte dot products early, and groups translated polynomial byte updates into a single multiply-add. The last transformation trades 4 KiB of read-only weights for a shorter dependency chain.
+The [M4 Max study](../study/apple_neon/README.md) covers three macOS ARM64 optimizations added after 0.2. The compiler shares vector differences across two bounded outputs, stores each group of four 32-byte dot products early, and groups translated polynomial byte updates into a single multiply-add. That build used 4 KiB of read-only weights for a shorter dependency chain.
+
+For guarded polynomial loops, the [Apple ARM64 hash update](../benchmarks/apple/hash/README.md) at `-O3` reads four bytes in one unaligned load. It shares the scalar lookup table, stores three weighted tables and uses a final in-bounds word to finish one to four bytes without a scalar tail loop. This needs 3 KiB of weights and 20 bytes of powers in addition to the scalar table. Short fields keep the byte loop. If the compiler cannot prove the bounds or the loop exposes additional values, it retains a scalar exit.
 
 The ARM64 byte reducer uses NEON dot products for matching signed or unsigned byte products, byte sums and absolute differences with 32-bit accumulation. Apple Silicon enables this by default. To disable it, pass `-march=armv8-a+nodotprod`. Linux ARM64 keeps its portable default. Pass `-march=armv8-a+dotprod` for deployments that provide `HWCAP_ASIMDDP`.
 
@@ -54,7 +56,7 @@ On Apple ARM64, `-O3` also vectorizes bounded byte windows, batches short dot re
 
 On macOS ARM64, `-O3` recognizes loops that copy a byte or emit a prefix and two digits selected by an immutable bitmap and alphabet. It builds a packed table, issues unaligned word stores and advances the output cursor in pairs. A range check keeps overlapping buffers on the scalar path. The [URI escape study](../benchmarks/apple/README.md) explains the bounds checks and compares generated code with Apple Clang and GCC.
 
-The [standard native suite](../benchmarks/README.md#standard-native-suite) includes 15 workloads. On macOS, run `sh benchmarks/run.sh --native --smoke` to validate the build or omit `--smoke` to measure it. The [P-core study](../benchmarks/apple/q8/results.md) reports core placement, time, cycles and instructions for every workload.
+The [standard native suite](../benchmarks/README.md#standard-native-suite) includes 15 workloads. On macOS, run `sh benchmarks/run.sh --native --smoke` to validate the build or omit `--smoke` to measure it. The [P-core study](../benchmarks/apple/hash/results.md) reports core placement, time, cycles and instructions for every workload.
 
 The 0.2 packages passed native smoke tests on macOS ARM64, Windows x64, Linux x64 and Linux ARM64. The exporter emitted LLVM IR for each listed target on each host. The current [native measurements](../study/windows/results/summary.md) cover Windows x64 and Apple Silicon. The [inherited build notes](build.md) describe their target conventions. Inherited examples use the original compiler name and original release assets.
 
