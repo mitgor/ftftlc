@@ -158,9 +158,9 @@ def windows_control():
     return lines + [""]
 
 
-def windows_bytes(run, trace):
+def windows_bytes(run, trace, labels=COMPILERS):
     assert run["binaries"] == trace["binaries"]
-    assert set(run["compilers"]) == set(run["binaries"]) == set(COMPILERS)
+    assert set(run["compilers"]) == set(run["binaries"]) == set(labels)
     assert (
         set(run["results"])
         == set(run["workers"])
@@ -169,14 +169,14 @@ def windows_bytes(run, trace):
     )
     data = {}
     for n in COMPUTE:
-        assert set(run["results"][n]) == set(trace["totals"][n]) == set(COMPILERS)
+        assert set(run["results"][n]) == set(trace["totals"][n]) == set(labels)
         lang = run["workers"][n]
         # The controller has one executable per language. Select the
         # corresponding digest for the native ten-interval checks.
         workers = {cc: r[lang] for cc, r in run["binaries"].items()}
         selected = dict(run, binaries=workers)
         data[n] = {}
-        for cc in COMPILERS:
+        for cc in labels:
             pairs = trace["totals"][n][cc]
             assert len(pairs) == 3 and all(b > a > 0 for a, b in pairs)
             estimate = median((b - a) / 256 for a, b in pairs)
@@ -188,6 +188,70 @@ def windows_bytes(run, trace):
             }
             data[n][cc] = native.summarize(selected, n, cc, counter)
     return data
+
+
+def byte_control():
+    control = read("byte-control")
+    plain = read("compute")
+    for key in ("cpu", "os", "flags", "smoke", "workers", "sources"):
+        assert control[key] == plain[key]
+    for key in ("binaries", "compilers"):
+        assert control[key]["ftftlc"] == plain[key]["ftftlc"]
+    assert control["binaries"]["previous"] == {
+        "c": "dbd02b65719fd46609063072982bb284924741d0ab2fcd815e02ade7e676030e",
+        "cpp": "d2fcdeb7c56ffcba272dec82149261cdb4cef01913c73bacbc874c7d2fbfd2dd",
+    }
+    rows = windows_bytes(control, read("byte-control-trace"), ("previous", "ftftlc"))
+    lines = [
+        "## Windows byte loops before and after",
+        "",
+        "In a [separate run](byte-control.json), the PR #7 and new FTFTLC workers ran together on the same fixtures. Each measured interval lasted at least two CPU seconds. The [instruction estimates](byte-control-trace.json) come from separate DynamoRIO runs on those binaries. See the [x64 assembly study](../simd.md) for each change.",
+        "",
+        "| Workload | PR #7 µs | New µs | CPU time change | PR #7 instructions | New instructions |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+    for name, row in rows.items():
+        old, new = row["previous"], row["ftftlc"]
+        a, b = old["cpu_us"], new["cpu_us"]
+        lines.append(
+            f"| {TITLES[name]} | {a:.4f} | {b:.4f} | {100*(b/a-1):+.1f}% | "
+            f"{old['instructions']:,.0f} | {new['instructions']:,.0f} |"
+        )
+    repeat = read("nginx-repeat")
+    names = {"nginx_hash", "nginx_escape"}
+    assert set(repeat["results"]) == names
+    assert repeat["binaries"] == {k: v["c"] for k, v in control["binaries"].items()}
+    assert repeat["sources"] == {
+        k: v for k, v in control["sources"].items() if Path(k).stem in names
+    }
+    lines += [
+        "",
+        "Other processes were busy during the NGINX measurements. We [repeated both](nginx-repeat.json) on the same binaries. MAD is the median absolute deviation relative to the median. Both runs are shown.",
+        "",
+        "| Workload | Run | PR #7 µs | MAD | New µs | MAD | CPU time change |",
+        "|---|---|---:|---:|---:|---:|---:|",
+    ]
+    for name, row in repeat["results"].items():
+        assert set(row) == {"previous", "ftftlc"}
+        for label, measurements in (
+            ("First", control["results"][name]),
+            ("Repeat", row),
+        ):
+            values = []
+            for key in ("previous", "ftftlc"):
+                record = measurements[key]
+                assert record["max_error"] == 0 and len(record["samples"]) == 10
+                times = []
+                for item in record["samples"]:
+                    assert item["cpu_ns"] >= 2e9 and item["repeats"] > 0
+                    times.append(item["cpu_ns"] / item["repeats"] / 1000)
+                v = median(times)
+                values.append((v, 100 * median(abs(t - v) for t in times) / v))
+            (a, am), (b, bm) = values
+            lines.append(
+                f"| {TITLES[name]} | {label} | {a:.4f} | {am:.1f}% | {b:.4f} | {bm:.1f}% | {100*(b/a-1):+.1f}% |"
+            )
+    return lines + [""]
 
 
 def avx2_comparison(standard):
@@ -222,7 +286,7 @@ def avx2_comparison(standard):
         "",
         "![Default and AVX2 timings on Windows](avx2.svg)",
         "",
-        "In a [second run](avx2.json), Clang and GCC used `-O3 -mavx2 -mbmi2`. FTFTLC and FTLC used the same executables as above. All four were timed again with the [same schedule](../avx2.py). See the [x64 assembly study](../bytes.md) for the differences between the loops.",
+        "In a [second run](avx2.json), Clang and GCC used `-O3 -mavx2 -mbmi2`. FTFTLC and FTLC used the same executables as above. All four were timed again with the [same schedule](../avx2.py). See the [x64 assembly study](../simd.md) for the differences between the loops.",
         "",
     ]
     for key, label, fmt in (
@@ -397,6 +461,20 @@ def main():
     ) == set(native.NAMES)
     assert set(windows["versions"]) == set(windows["binaries"]) == set(COMPILERS)
     assert len(set(windows["binaries"].values())) == 4
+    # A concurrent Apple hash update also touched the shared table pass.
+    # Require the final Windows rebuild to reproduce all three timed workers.
+    check = read("rebuild")
+    assert check["smoke"] and check["flags"] == ["-O3"]
+    five = read("compute")
+    assert check["binaries"]["ftftlc"] == dict(
+        five["binaries"]["ftftlc"], native=windows["binaries"]["ftftlc"]
+    )
+    for path, digest in five["sources"].items():
+        assert check["sources"][path] == digest
+    by_name = {Path(p).name: v for p, v in check["sources"].items()}
+    assert all(by_name[name] == digest for name, digest in sources.items())
+    assert set(check["results"]) == set(ORDER) | set(COMPUTE)
+    assert all(r["ftftlc"]["max_error"] <= 1e-6 for r in check["results"].values())
     data["windows"] = {}
     for name in ORDER:
         assert set(windows["results"][name]) == set(COMPILERS)
@@ -426,9 +504,9 @@ def main():
         "",
         "[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_neon/ten.json) · [Windows instruction traces](trace.json)",
         "",
-        "The first ten tasks use the original worker. The five additional tasks use separate C and C++ workers. All 15 Apple tasks were rerun under concurrent load. Every measured interval is included, with no core selection. See the [Apple assembly study](../../apple_neon/README.md) for scheduling, guards and the control build. The Windows measurements come from [PR #6](https://github.com/mitgor/ftftlc/pull/6).",
+        "The first ten tasks use the original worker. The five additional tasks use separate C and C++ workers. All 15 Apple tasks were rerun under concurrent load. Every measured interval is included, with no core selection. See the [Apple assembly study](../../apple_neon/README.md) for scheduling, guards and the control build. All 15 Windows workloads were rerun on the Ryzen 9 9950X3D. The [x64 assembly study](../simd.md) explains the separate comparison with PR #7.",
         "",
-        "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Apple compute samples](../../apple_neon/five.json) · [Final Apple rebuild](../../apple_neon/rebuild.json)",
+        "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple compute samples](../../apple_neon/five.json) · [Final Apple rebuild](../../apple_neon/rebuild.json)",
         "",
         "Each result is a median per task at `-O3`. Bold marks the lowest unrounded median. Displayed values can tie after rounding. Small differences may reflect clock changes or scheduling. The charts use independent scales per workload and host.",
     ]
@@ -477,6 +555,7 @@ def main():
         *controls,
         "",
     ]
+    lines += byte_control()
     lines += avx2_comparison(compute)
     lines += windows_control()
     extra = read("windows-extra")
@@ -548,7 +627,7 @@ def main():
     ]
     save(D / "summary.md", "\n".join(lines) + "\n")
     print(
-        "Verified 120 native results, 5 Apple controls, 40 AVX2 results, 124 Windows instruction estimates, 4 controls and 48 additional measurements."
+        "Verified 120 native results, 5 Apple controls, 14 Windows byte controls, 40 AVX2 results, 134 Windows instruction estimates, 4 controls and 48 additional measurements."
     )
 
 

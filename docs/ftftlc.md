@@ -30,7 +30,7 @@ To test a build without a sample program, compile [the edge cases](../study/wind
 
 ## Native compiler
 
-Build from source for the [Windows byte-loop optimizations](../study/windows/bytes.md) added after 0.2. At `-O3`, eligible loops use AVX2 for paired derivatives, signed byte dot products and absolute differences. The compiler can also group translated polynomial updates in fours and expand constant bitmap tests to byte lookups.
+Build from source for the [Windows byte-loop optimizations](../study/windows/simd.md) added after 0.2. At `-O3`, eligible loops use AVX2 for paired derivatives, signed byte dot products and absolute differences. The compiler can also group translated polynomial updates in fours and expand constant bitmap tests to byte lookups. A guarded path packs one- or three-byte output sequences into a table when the source and destination ranges are disjoint. Signed dot products of 32-byte blocks use two exact partial products, including for inputs of −128.
 
 Windows x64 at `-O3` can group guarded byte-to-integer updates for fixed radices and specialize small masked probe loops over pairs of 32-bit words. [Windows assembly and checks](../study/windows/README.md) cover the exit conditions, collision paths and code-size tradeoffs. The [native suite](../benchmarks/README.md#standard-native-suite) includes the ten original tasks and five additional C and C++ kernels.
 

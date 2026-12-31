@@ -1,6 +1,8 @@
-# Five Windows x64 byte loops
+# Five Windows x64 byte loops in PR #6
 
-[All 15 results](results/summary.md) · [AVX2 comparison](results/summary.md#windows-avx2-comparison) · [Raw timings](results/compute.json) · [Instruction traces](results/compute-trace.json) · [Compiler changes](https://github.com/mitgor/ftftlc/compare/v0.2.0...4a99525)
+This page records the first Windows implementation. See the [current assembly study](simd.md) and [current measurements](results/summary.md) for subsequent changes.
+
+[All 15 results](https://github.com/mitgor/ftftlc/blob/bfb3aa2/study/windows/results/summary.md) · [AVX2 comparison](https://github.com/mitgor/ftftlc/blob/bfb3aa2/study/windows/results/summary.md#windows-avx2-comparison) · [Raw timings](https://github.com/mitgor/ftftlc/blob/bfb3aa2/study/windows/results/compute.json) · [Instruction traces](https://github.com/mitgor/ftftlc/blob/bfb3aa2/study/windows/results/compute-trace.json) · [Compiler changes](https://github.com/mitgor/ftftlc/compare/v0.2.0...4a99525)
 
 On a Ryzen 9 9950X3D, the largest changes since [FTFTLC 0.2](https://github.com/mitgor/ftftlc/tree/v0.2.0/study/windows/results) were in Sobel and NGINX hashing. The [C](../../benchmarks/compute/kernels.c) and [C++](../../benchmarks/compute/kernels.cpp) sources, inputs and reference outputs stayed fixed. The passes match arithmetic and memory access patterns in the compiler IR.
 
@@ -16,11 +18,11 @@ The 0.2 and new runs were separate. The last column compares workers timed toget
 
 ## Compiler flags
 
-At plain `-O3` FTFTLC and FTLC use AVX2 and BMI2 by default. The Clang 23.1.8 and GCC 16.2.0 workers used 128-bit instructions in the Q8 loop. To separate that difference from instruction selection, the [second comparison](results/summary.md#windows-avx2-comparison) rebuilt Clang and GCC with `-O3 -mavx2 -mbmi2` and timed all four again.
+At plain `-O3` FTFTLC and FTLC use AVX2 and BMI2 by default. The Clang 23.1.8 and GCC 16.2.0 workers used 128-bit instructions in the Q8 loop. To separate that difference from instruction selection, the [second comparison](https://github.com/mitgor/ftftlc/blob/bfb3aa2/study/windows/results/summary.md#windows-avx2-comparison) rebuilt Clang and GCC with `-O3 -mavx2 -mbmi2` and timed all four again.
 
 With these features enabled, FTFTLC used 85.3% less CPU time on Sobel, 58.6% less on hashing, 23.4% less on Q8 and 19.3% less on escaping than the faster of Clang and GCC. SAD took 47.77 ns against GCC’s 47.99 ns. The gap of 0.46% was smaller than FTFTLC’s 0.56% median absolute deviation. The lower instruction count on SAD did not translate into a clear time advantage.
 
-![Windows CPU time at default and matched feature flags](results/avx2.svg)
+[Original chart of default and matched feature flags](https://github.com/mitgor/ftftlc/blob/bfb3aa2/study/windows/results/avx2.svg)
 
 ## NGINX hash
 
@@ -65,7 +67,7 @@ Each operand is sign-extended to 16 bits, including −128. Pairwise products ac
 
 ### Four results in one store
 
-The [first version](results/avx2-unbatched.json) ([33cd6e2](https://github.com/mitgor/ftftlc/commit/33cd6e2)) still reduced one block at a time. That took 0.201 µs against Clang’s 0.195 µs with AVX2. The [batch pass](../../src/arch/x64/batch.h) now recognizes the horizontal sum and combines four independent accumulators. Here is the end of the Q8 loop at `0x401278`.
+The [first version](https://github.com/mitgor/ftftlc/blob/bfb3aa2/study/windows/results/avx2-unbatched.json) ([33cd6e2](https://github.com/mitgor/ftftlc/commit/33cd6e2)) still reduced one block at a time. That took 0.201 µs against Clang’s 0.195 µs with AVX2. The [batch pass](../../src/arch/x64/batch.h) now recognizes the horizontal sum and combines four independent accumulators. Here is the end of the Q8 loop at `0x401278`.
 
 ```asm
 vphaddd      %ymm1, %ymm0, %ymm0
@@ -100,7 +102,7 @@ At `0x40a043` the escape loop loads an input byte, indexes a pooled byte predica
 
 ## Reproduce
 
-Follow the [Windows build and timing steps](README.md#reproduce). The four processes run concurrently in rotating launch order for each workload. Each gets three CPU seconds to warm up and ten samples of at least two CPU seconds each. Separate DynamoRIO runs estimate instructions from three pairs of batch lengths. Timing excludes instrumentation. See the [CSV](results/native.csv) for wall time, scheduled fraction and median absolute deviation.
+Follow the [Windows build and timing steps](README.md#reproduce). The four processes run concurrently in rotating launch order for each workload. Each gets three CPU seconds to warm up and ten samples of at least two CPU seconds each. Separate DynamoRIO runs estimate instructions from three pairs of batch lengths. Timing excludes instrumentation. See the [CSV](https://github.com/mitgor/ftftlc/blob/bfb3aa2/study/windows/results/native.csv) for wall time, scheduled fraction and median absolute deviation.
 
 [check_bytes.py](check_bytes.py) compares byte-for-byte output against Clang at `-O0` for FTFTLC at `-O2`, `-O3` and `-Os`. It includes the existing edge cases and [7,196 polynomial, 112 window and 64 signed dot-product cases](byte_variants.c) covering seeds, wraparound, factor limits, tails, overlapping buffers and guard bytes. Inspect both sets of timed binaries from PowerShell.
 
