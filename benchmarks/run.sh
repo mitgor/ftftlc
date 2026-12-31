@@ -4,6 +4,13 @@ set -eu
 cd "$(dirname "$0")/.."
 sh build.sh
 python3 study/prepare.py
+# Run all fifteen native tasks. The historical cross-target series has
+# a separate single-worker protocol for its original five kernels.
+if [ "${1:-}" = --native ]; then
+    shift
+    exec python3 benchmarks/standard.py "$@"
+fi
+python3 benchmarks/standard.py
 mkdir -p build/ia
 export LLVM_BIN="${LLVM_BIN:-$(brew --prefix llvm)/bin}"
 if [ -z "${LLD:-}" ] && ! command -v ld.lld >/dev/null && [ ! -x build/local-lld ]; then

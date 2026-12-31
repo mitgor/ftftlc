@@ -1,6 +1,34 @@
 # Compiler benchmark protocol
 
-The separate [application compute suite](compute/README.md) adds five native C and C++ tasks from llama.cpp, OpenCV, FFmpeg and NGINX. [Apple measurements](compute/results/tuned.md) and [assembly analysis](compute/assembly.md) compare the current and prior compiler builds with upstream FTLC, Clang and GCC. Run `python3 benchmarks/compute/bench.py --smoke --labels ftftlc` after building on macOS or Linux.
+## Standard native suite
+
+The [standard runner](standard.py) measures 15 tasks by default. It runs the [original ten](native10/README.md) together with the five [application kernels](compute/README.md) using the same controller, three CPU seconds of warm-up and ten samples of at least two CPU seconds per compiler and task. The C and C++ workers retain their independent reference outputs. Every measured batch checks the return sum and each worker checks all defined output bytes before and after timing.
+
+| Tasks | Worker | Input per call |
+|---|---|---|
+| `decimal`, `histogram`, `fir`, `heapsort`, `gzip` | [C](native10/worker.c) | Fixed parser, byte count, filter, sort and codec cases described below |
+| `composite`, `structural`, `varints`, `lookup`, `fluid` | [C](native10/worker.c) | [Consumer and server cases](extended/README.md) and a 16×16 channel simulation |
+| `q8` | [C++](compute/kernels.cpp) | llama.cpp integer dot products for 256 pairs of 32-byte blocks |
+| `sobel` | [C++](compute/kernels.cpp) | OpenCV horizontal and vertical derivatives on a 64×64 grayscale image |
+| `sad` | [C](compute/kernels.c) | FFmpeg absolute differences for 32 pairs of 16×16 blocks |
+| `nginx_hash`, `nginx_escape` | [C](compute/kernels.c) | 512 header names or 8 KiB of URI component data |
+
+On Apple Silicon, use Python 3.10+, Apple Clang and GNU GCC with both C and C++ frontends. Set `GCC` if the GNU binary is not named `gcc-16`. Run from the checkout root.
+
+```sh
+# Build, prepare the pinned codec fixtures and validate all 15 tasks
+sh benchmarks/run.sh --native --smoke
+# Use the prepared build for the complete sustained native run
+python3 benchmarks/standard.py
+# Time just the five application kernels
+python3 benchmarks/standard.py --names q8 sobel sad nginx_hash nginx_escape
+```
+
+The standard run writes `build/standard/run.json` and `build/standard/summary.md`. A smoke run only writes `smoke.json` as its report. Use `--labels ftftlc clang` to select compilers or `--previous PATH` to add a control. The four default compilers are FTFTLC, FTLC, Clang and GCC at `-O3`. On Linux run `sh build-linux.sh` and `python3 study/prepare.py` before invoking the Python runner. On Windows follow the [native toolchain and fixture setup](native10/reproduce.md#windows-x64). The timing table uses process CPU time on each host. Linux lacks the Apple hardware counts and Windows records process cycle units separately.
+
+The full `sh benchmarks/run.sh` also runs the historical single-worker and emulated benchmarks below. Their published workload counts and protocols stay separate from the native suite.
+
+## Historical cross-target results
 
 [All nine workloads](extended/results/summary.md) · [Core results](results/summary.md) · [Downloadable dashboard](https://github.com/mitgor/ftftlc/raw/refs/heads/main/benchmarks/extended/results/dashboard.html) · [Combined CSV](extended/results/suite.csv) · [Native samples](results/sustained.json) · [Guest instruction counts](results/kernels.json)
 
@@ -101,6 +129,7 @@ From the repository root, verify the checked-in table and CSV with Python 3.10 o
 python3 benchmarks/report.py
 python3 benchmarks/suite/report_suite.py
 python3 benchmarks/extended/summary.py
+python3 benchmarks/compute/summary.py
 python3 study/lx_words/report.py
 ```
 
