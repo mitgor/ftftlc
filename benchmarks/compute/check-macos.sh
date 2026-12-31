@@ -36,3 +36,16 @@ done
 grep -Eq '[[:space:]]zip1\.8h' "$dir/edges.cpp.s"
 # The wide SAD loop processes four 256-byte blocks, 16 vectors each.
 test "$(grep -Ec '[[:space:]]uabd[.[:space:]]' "$dir/edges.c.s")" -ge 64
+# The URI loop and alternate immutable alphabet each add four packed
+# length pairs per eight input bytes. The mutable alphabet stays scalar.
+test "$(grep -Ec '[[:space:]]add[[:space:]].*lsr #24$' "$dir/edges.c.s")" -eq 8
+build/ftftlc -O3 --emit-ir benchmarks/compute/edges.c > "$dir/edges.ir"
+awk '
+    /^func / { fn = $2; sub(/[.(].*/, "", fn); seen[fn] = 1 }
+    / = Shr .*, 24$/ { lengths[fn]++ }
+    END {
+        if (lengths["nginx_escape"] != 8 || lengths["plain"] != 8 ||
+            !seen["mutable"] || lengths["mutable"] ||
+            !seen["other_mask"] || lengths["other_mask"]) exit 1
+    }
+' "$dir/edges.ir"

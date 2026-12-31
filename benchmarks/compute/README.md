@@ -2,7 +2,11 @@
 
 [All 15 workloads on Windows and Apple Silicon](../../study/windows/results/summary.md) · [Q8 and SAD analysis](blocks.md) · [Standard native suite](../README.md#standard-native-suite) · [Earlier assembly comparison](assembly.md) · [C kernels](kernels.c) · [C++ kernels](kernels.cpp) · [Independent references](fixtures.py)
 
-## Latest M4 Max run
+## M4 Max performance-core run
+
+The [latest standard run](../apple/results.md) measures all 15 workloads with at least 99% P-core instructions in each selected interval. The [NGINX escape study](../apple/README.md) compares the packed byte expansion loop with the previous FTFTLC, Apple Clang and GCC assembly. The measurements below predate that change.
+
+## Earlier M4 Max block reduction run
 
 [Median CPU time, cycles, variability and scheduling](results/blocks.md) · [Raw samples and hashes](results/blocks.json) · [Measured assembly](results/asm/blocks.asm)
 

@@ -40,7 +40,54 @@ static Kernel volatile dot = blocks, hash = nginx_hash, escape = nginx_escape;
 static Kernel volatile select_bits = classify, wide = wide_hash;
 static Kernel volatile difference = sad;
 
+/* Different prefix, bitmap and alphabet. No caller-supplied padding. */
+static Byte mutable_digits[] = "fedcba9876543210";
+#define EXPAND(name, digits, low_mask)                                     \
+static U name(const Byte *src, U n, Byte *dst) {                           \
+    static const U mask[8] = {0, 7, 0x80000000, 127, 3, 5, 6, 9};          \
+    U pos = 0;                                                             \
+    for (U i = 0; i < n; ++i) {                                            \
+        U c = src[i];                                                      \
+        if (mask[c >> 5] & (1u << (c & 31))) {                             \
+            dst[pos++] = '~';                                              \
+            dst[pos++] = digits[c >> 4];                                   \
+            dst[pos++] = digits[c & low_mask];                             \
+        } else dst[pos++] = (Byte)c;                                       \
+    }                                                                      \
+    return pos;                                                            \
+}
+static const Byte alphabet[] = "fedcba9876543210";
+EXPAND(plain, alphabet, 15)
+EXPAND(mutable, mutable_digits, 15)
+EXPAND(other_mask, alphabet, 14)
+#undef EXPAND
+static U (*volatile expand[])(const Byte *, U, Byte *) = {plain, mutable, other_mask};
+
+static int tails(void) {
+    /* Compare the whole arena, including canaries. Exercise aliases in
+       both directions, in-place expansion and disjoint unaligned spans. */
+    static const U starts[] = {17, 68, 71, 72, 73, 83, 257};
+    Byte *bytes = (Byte *)output;
+    for (U mode = 0; mode < 3; ++mode) {
+        mutable_digits[2] = (Byte)('Z' - mode);
+        for (U n = 0; n <= 49; ++n) {
+            for (U j = 0; j < sizeof starts / sizeof starts[0]; ++j) {
+                for (U fn = 0; fn < 4; ++fn) {
+                    for (U i = 0; i < 320; ++i) bytes[i] = 0xa5;
+                    Byte *src = bytes + starts[j];
+                    for (U i = 0; i < n; ++i)
+                        src[i] = mode == 0 ? 'A' : mode == 1 ? ' ' : (Byte)(i * 13 + n);
+                    U length = fn == 3 ? escape(src, n, output + 17) : expand[fn](src, n, bytes + 72);
+                    if (fwrite(&length, 4, 1, stdout) != 1 || fwrite(bytes, 1, 320, stdout) != 320) return 7;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 int main(void) {
+    if (tails()) return 7;
     /* Check every tail, overlapping writes into future blocks of either
        plane, maximum differences, and an unaligned but disjoint input. */
     for (U n = 0; n <= 32; ++n) {

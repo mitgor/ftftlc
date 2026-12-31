@@ -8,17 +8,27 @@
 
 The [standard suite](benchmarks/README.md#standard-native-suite) runs **15 workloads**. It combines the original ten with OpenCV Sobel, NGINX header hashing and URI escaping, llama.cpp Q8 dot products and FFmpeg block SAD. On Apple Silicon use `sh benchmarks/run.sh --native` to build and measure, or append `--smoke` for correctness checks.
 
-### Apple Silicon compute benchmarks
+### Apple Silicon performance cores
 
-On the Apple M4 Max the final build used **17.4% less CPU time on Q8** and **21.7% less on SAD** than the faster of Apple Clang 21 and GCC 16.2. Against the previous FTFTLC build measured alongside it, the savings were 2.6% and 25.1%. These are medians in µs per call at `-O3` on resident inputs.
+On the Apple M4 Max, FTFTLC recorded **lower median process CPU time than Apple Clang 21 and GCC 16.2 on all 15 standard workloads** at `-O3`. Each of the 750 selected intervals had at least 99% of instructions on P cores. The combined share was 99.749%. The [full results](benchmarks/apple/results.md) include variability, cycles, instructions and scheduling for each compiler. The [raw data](benchmarks/apple/performance.json) retain all 2,000 intervals.
 
-NGINX escaping was effectively tied with Clang. The 1.4% difference was smaller than the 4.8% median absolute deviation for FTFTLC.
+**NGINX URI escaping took 2.2545 µs per 8 KiB**, down from 4.3687 µs with the previous FTFTLC. The CPU time saved against Clang rose from 9.0% to 53.0% and against GCC from 15.3% to 56.3%. The [assembly study](benchmarks/apple/README.md) shows how a packed lookup and paired cursor updates remove per-byte branches while preserving scalar behavior for overlapping buffers.
 
-The Mac was heavily loaded. Q8 ran entirely on efficiency cores and SAD ran mostly on them. The [earlier paired-store trial](benchmarks/compute/results/paired.md) on predominantly performance cores showed a smaller Q8 lead. See the [assembly analysis](benchmarks/compute/blocks.md) and [full timing, variability and core placement](benchmarks/compute/results/blocks.md) before comparing different runs.
+| Application kernel | FTFTLC | Prior FTFTLC | Clang | GCC |
+|---|---:|---:|---:|---:|
+| llama.cpp Q8 | 0.0919 | 0.0918 | 0.0940 | 0.0933 |
+| OpenCV Sobel | 1.1240 | 1.1410 | 3.8541 | 3.8209 |
+| FFmpeg block SAD | 0.1165 | 0.1159 | 0.2637 | 0.1338 |
+| NGINX hash | 3.0878 | 3.0970 | 3.5215 | 3.8722 |
+| NGINX escape | 2.2545 | 4.3687 | 4.8003 | 5.1555 |
+
+Times are µs per call on resident inputs. Other processes were active. The narrowest lead was Q8 at 1.6% against GCC, with median absolute deviations of 0.69% for FTFTLC and 0.49% for GCC. The [earlier Q8 and SAD run](benchmarks/compute/results/blocks.md) used mostly efficiency cores for these two workloads. See the [P-core reproduction steps](benchmarks/apple/README.md#reproduce) for a matched comparison.
 
 The ARM64 backend now emits NEON `SDOT` and `UDOT` for eligible byte reductions. [Apple and Linux target notes](benchmarks/compute/README.md#apple-silicon-and-linux) explain the defaults and Linux capability check.
 
 ## All 15 workloads on Windows and Apple Silicon
+
+This earlier cross-platform comparison predates the Apple URI escape optimization.
 
 [Timing, instruction and cycle tables](study/windows/results/summary.md) · [Apple assembly](study/apple_probe/README.md) · [Windows assembly](study/windows/README.md) · [Reproduce the measurements](study/windows/README.md#reproduce)
 
