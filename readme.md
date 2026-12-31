@@ -4,19 +4,35 @@
 
 [Download 0.1](https://github.com/mitgor/ftftlc/releases/tag/v0.1.0) · [Build](#build) · [Benchmark methods](benchmarks/README.md) · [Native results CSV](study/windows/results/native.csv) · [Cross-platform results](benchmarks/extended/results/suite.csv) · [Platform guides](#documentation)
 
-## Apple Silicon compute benchmarks
+## Standard native benchmarks
 
-On an Apple M4 Max, FTFTLC had the lowest median CPU time on all [five C and C++ kernels](benchmarks/compute/README.md) at `-O3`. Against the faster of Apple Clang 21 and GCC 16.2, it used **69.7% less time for OpenCV Sobel**, **14.2% less for NGINX hashing** and **9.0% less for NGINX URI escaping**. The leads for Q8 (3.0%) and block SAD (4.6%) were smaller. See the [assembly comparison](benchmarks/compute/assembly.md) and [measurements with variability](benchmarks/compute/results/tuned.md).
+The [standard suite](benchmarks/README.md#standard-native-suite) runs **15 workloads**. It combines the original ten with OpenCV Sobel, NGINX header hashing and URI escaping, llama.cpp Q8 dot products and FFmpeg block SAD. On Apple Silicon use `sh benchmarks/run.sh --native` to build and measure, or append `--smoke` for correctness checks.
+
+### Apple Silicon compute benchmarks
+
+On the Apple M4 Max the final build used **17.4% less CPU time on Q8** and **21.7% less on SAD** than the faster of Apple Clang 21 and GCC 16.2. Against the previous FTFTLC build measured alongside it, the savings were 2.6% and 25.1%. These are medians in µs per call at `-O3` on resident inputs.
+
+| Workload | FTFTLC | Prior FTFTLC | Clang | GCC | Time saved vs faster of Clang and GCC |
+|---|---:|---:|---:|---:|---:|
+| llama.cpp Q8 | 0.3333 | 0.3422 | 0.5269 | 0.4035 | 17.4% |
+| OpenCV Sobel | 3.9393 | 3.9368 | 12.9839 | 12.8874 | 69.4% |
+| FFmpeg block SAD | 0.3059 | 0.4084 | 0.6633 | 0.3906 | 21.7% |
+| NGINX hash | 7.5523 | 7.5857 | 12.8149 | 12.9110 | 41.1% |
+| NGINX escape | 14.6251 | 14.7253 | 14.8341 | 17.4866 | 1.4% |
+
+NGINX escaping was effectively tied with Clang. The 1.4% difference was smaller than the 4.8% median absolute deviation for FTFTLC.
+
+The Mac was heavily loaded. Q8 ran entirely on efficiency cores and SAD ran mostly on them. The [earlier paired-store trial](benchmarks/compute/results/paired.md) on predominantly performance cores showed a smaller Q8 lead. See the [assembly analysis](benchmarks/compute/blocks.md) and [full timing, variability and core placement](benchmarks/compute/results/blocks.md) before comparing different runs.
 
 The ARM64 backend now emits NEON `SDOT` and `UDOT` for eligible byte reductions. [Apple and Linux target notes](benchmarks/compute/README.md#apple-silicon-and-linux) explain the defaults and Linux capability check.
 
-## Native benchmarks on Windows and Apple Silicon
+## Earlier ten-workload results on Windows and Apple Silicon
 
 [Timing, instruction and cycle tables](study/windows/results/summary.md) · [Apple assembly](study/apple_probe/README.md) · [Windows assembly](study/windows/README.md) · [Reproduce the measurements](study/windows/README.md#reproduce)
 
-On the Apple M4 Max, FTFTLC recorded the **lowest median process CPU time, cycle count and retired instruction count on all ten standard tasks**. Lookup took **2.979 µs** per 2,048 queries, 9.6% less CPU time than Apple Clang. Decimal conversion took **2.322 µs** per 2,048 values, 52.2% less than upstream FTLC and 60.9% less than Clang. The [ARM64 study](study/apple_probe/README.md) compares the previous compiler on the same machine and tests two other table occupancies. FTFTLC used 2.93% more CPU time than Clang at 25% occupancy and 33.85% less at 87.5%. The standard heapsort instruction count was within 0.13% of Clang’s.
+On the Apple M4 Max, FTFTLC recorded the **lowest median process CPU time, cycle count and retired instruction count on all ten original tasks**. Lookup took **2.979 µs** per 2,048 queries, 9.6% less CPU time than Apple Clang. Decimal conversion took **2.322 µs** per 2,048 values, 52.2% less than upstream FTLC and 60.9% less than Clang. The [ARM64 study](study/apple_probe/README.md) compares the previous compiler on the same machine and tests two other table occupancies. FTFTLC used 2.93% more CPU time than Clang at 25% occupancy and 33.85% less at 87.5%. The standard heapsort instruction count was within 0.13% of Clang’s.
 
-On the Ryzen 9 9950X3D, FTFTLC recorded the lowest median process CPU time on **all ten standard workloads** and the lowest estimated instruction count on **nine**. Clang used fewer instructions on lookup. These results apply to the repeated inputs and compiler defaults tested here.
+On the Ryzen 9 9950X3D, FTFTLC recorded the lowest median process CPU time on **all ten original workloads** and the lowest estimated instruction count on **nine**. Clang used fewer instructions on lookup. These results apply to the repeated inputs and compiler defaults tested here.
 
 * **Histogram** took 2.224 µs, 13.7% less CPU time than GCC and 13.8% less than Clang. The x64 loop loads four bytes directly and keeps their counter updates in order.
 * **Gzip** took 70.488 µs, 33.8% less than GCC and 41.1% less than Clang. Processing eight checksum bytes together reduces serial lookups. The complete worker grew by 9.5 KiB.
