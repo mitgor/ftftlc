@@ -283,7 +283,8 @@ inline bool translate(const Module& m, Function& f, Block* b) {
         if (v > 255) return false;
         table[k] = u8(v);
     }
-    if constexpr (target_os_windows) group(m, f, c, x, acc, mul->ops[1]->imm, table);
+    if constexpr (target_os_windows || (!target_is_x64 && target_os_macos))
+        group(m, f, c, x, acc, mul->ops[1]->imm, table);
     auto ib = IRBuilder(f).before(sel);
     Replacer repl(f);
     repl.set(sel, lookup(m, f, ib, x, table));

@@ -1,6 +1,6 @@
 // MIT License, see LICENSE
 #pragma once
-#include "arch/byte_window.h"
+#include "arch/a64/differences.h"
 
 namespace Ftl::Backend::ByteWindows {
 // Combine four independent dot products or SADs into one word-vector store.
@@ -85,8 +85,8 @@ struct Dots {
         Block *wide = f.new_block(), *tail = f.new_block();
         c.pre->take_last();
         IRBuilder init(f, c.pre), loop(f, wide), rest(f, tail);
-        // For large distinct arrays amortize pointer updates across two
-        // paired stores. Keep the smaller threshold for unknown buffers.
+        // Amortize pointer updates across four result vectors when the
+        // arrays are large and distinct. Keep the lower threshold otherwise.
         const int group = stride > 32 ? 4 : capacity >= 16 ? 16 : 8;
         Inst* end = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -group)});
         Inst* safe = init.cmp(Op::Uge, c.bound, init.constant(Ty::I32, group));
@@ -127,6 +127,9 @@ struct Dots {
         // halves of long SADs between two independent UDOT chains.
         const bool split = sad && stride >= 64;
         const int batch = min(stride / 16, 2);
+        // Release all four accumulators after each 32-byte dot group.
+        // The range check above proves stores cannot affect later reads.
+        const bool streaming = target_os_macos && !sad && stride == 32;
         Inst* results[4];
         for (int j = 0; j < group; j += 4) {
             Inst* acc[4];
@@ -152,11 +155,15 @@ struct Dots {
                     acc[k]->mem = Ty::I32;
                 }
             }
-            results[j / 4] = pairs(pairs(acc[0], acc[1]), pairs(acc[2], acc[3]));
+            Inst* result = pairs(pairs(acc[0], acc[1]), pairs(acc[2], acc[3]));
+            if (streaming)
+                loop.store(Ty::V128, loop.offset(out, 4 * j), result)->set_align(1);
+            else
+                results[j / 4] = result;
         }
-        // The guard proves the stores can wait until all inputs are read.
-        for (int i = 0; i < group / 4; ++i)
-            loop.store(Ty::V128, loop.offset(out, 16 * i), results[i])->set_align(1);
+        if (!streaming)
+            for (int i = 0; i < group / 4; ++i)
+                loop.store(Ty::V128, loop.offset(out, 16 * i), results[i])->set_align(1);
         add_operand(a, loop.offset(a, group * stride));
         add_operand(b, loop.offset(b, group * stride));
         Inst* next = loop.offset(out, 4 * group);
@@ -175,8 +182,11 @@ inline void lower(const Module& m, Function& f) {
         if (b->preds.size() != 2 || b->succs.size() != 2 || b->succs[0] != b) continue;
         Window w;
         Dots d;
-        if (w.match(b)) w.emit(f);
-        else if (d.match(m, f, b)) d.emit(f);
+        if (w.match(b)) {
+            Differences diffs;
+            if (target_os_macos && diffs.match(f, w)) diffs.emit(f, w);
+            else w.emit(f);
+        } else if (d.match(m, f, b)) d.emit(f);
         else continue;
         compute_rpo(f);
         compute_dominators(f);
