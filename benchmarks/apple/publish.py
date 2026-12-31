@@ -31,6 +31,7 @@ def check_inputs(data, archived, *, focus="nginx_escape"):
             "nginx_escape": "escape.asm",
             "q8": "q8/loops.asm",
             "nginx_hash": "hash/loops.asm",
+            "sad": "sad/loops.asm",
         }
         asm = (HERE / path[focus]).read_text()
     for label in LABELS:
