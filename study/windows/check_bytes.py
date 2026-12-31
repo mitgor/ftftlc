@@ -39,6 +39,7 @@ with TemporaryDirectory() as work:
         Path("study/windows/byte_variants.c"),
         Path("study/apple_neon/windows.c"),
         Path("study/windows/signed_dot.c"),
+        Path("study/windows/packed_edges.c"),
     ):
         check_outputs(tmp, source)
     for name, token in [("signed_dot", "vpmaddubsw"), ("escape_bounds", "0x55555555")]:
@@ -48,6 +49,27 @@ with TemporaryDirectory() as work:
         dis = sp.check_output([objdump, "-d", "--no-show-raw-insn", exe], text=True)
         if token not in dis:
             raise RuntimeError(f"{name} missed the optimized path")
+        if name == "signed_dot":
+            assert "vpdpbusd" in dis and "cpuid" in dis
+            fallback = tmp / "avx2.exe"
+            sp.run(
+                [
+                    cc,
+                    "-O3",
+                    "-mno-avxvnni",
+                    "study/windows/signed_dot.c",
+                    "-o",
+                    fallback,
+                ],
+                check=True,
+            )
+            base = sp.check_output(
+                [objdump, "-d", "--no-show-raw-insn", fallback], text=True
+            )
+            assert "vpdpbusd" not in base and "vpmaddubsw" in base
+            assert sp.check_output([exe], timeout=30) == sp.check_output(
+                [fallback], timeout=30
+            )
         print("PASS", name, "optimized path")
     exe = tmp / "reductions.exe"
     compile_one(cc, "-O3", suite / "check.c", exe)
@@ -60,9 +82,10 @@ with TemporaryDirectory() as work:
                 "vphaddd",
                 "vpmaddubsw",
                 "vpsubd",
-                "vpsubw",
+                "vpdpbusd",
+                "vpunpcklbw",
+                "vpunpckhbw",
                 "vpmaddwd",
-                "vpmovzxbw",
                 "vpunpcklwd",
                 "vpunpckhwd",
             ],
@@ -74,4 +97,13 @@ with TemporaryDirectory() as work:
         for token in required:
             if token not in asm:
                 raise RuntimeError(f"Missing {token} in {lang}")
+        if lang == "cpp":
+            lines = asm.splitlines()
+            dots = [j for j, line in enumerate(lines) if "vpdpbusd" in line]
+            assert len(dots) == 4
+            for j in dots:
+                # The correction must feed the destructive dot product
+                # directly, without a move through a temporary YMM.
+                assert "vpmaddwd" in lines[j - 1]
+                assert lines[j - 1].split()[-1] == lines[j].split()[-1]
         print("PASS", lang, "assembly")

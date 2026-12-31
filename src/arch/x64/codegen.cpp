@@ -2030,7 +2030,14 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 for (usize k : {1, 2})
                     if (!skip_[i->ops[k]->id]) iv.add_hint(i->ops[k]->id);
         }
-        if (i->ops.size() != 3 || !(i->imm & vop_dst_src) || (i->imm & vop_evex) || !fma3_opcode(i->imm)) return;
+        if (i->ops.size() != 3 || !ds || (enc & vop_evex)) return;
+        // Unlike FMA3, VEX dot products cannot exchange the accumulator
+        // with a multiplicand. Reuse its register to avoid two copies.
+        if (!fma3_opcode(enc)) {
+            if (!skip_[i->ops[0]->id]) iv.add_hint(i->ops[0]->id, true);
+            avoid(1, 3);
+            return;
+        }
         for (int k : {2, 0, 1})
             if (!skip_[i->ops[k]->id]) iv.add_hint(i->ops[k]->id);
     }
@@ -8528,6 +8535,16 @@ void Executable::begin(IR::Module& m) {
     s_->img.mod = &m;
     s_->img.optimize = opts_.optimize && !m.optimize_size;
     s_->img.link.tcb = add_tcb_global(m);
+    if constexpr (target_os_windows) {
+        // Reserve before parallel lowering. Only referenced globals are linked.
+        if (opts_.dispatch_avx_vnni && m.avx2) {
+            IR::Global flag;
+            flag.name = ".avx_vnni";
+            flag.size = flag.align = 4;
+            m.avx_vnni_flag = i32(m.globals.size());
+            m.globals.push_back(std::move(flag));
+        }
+    }
     s_->img.link.pie = opts_.pie;
     if (opts_.stack_protector) opts_.stack_chk_fail = find_function(m, "__stack_chk_fail");
     s_->memo_calls.clear();
@@ -8720,9 +8737,38 @@ static void emit_relocate(Image& img) {
     a.patch32(start, u32(0 - i64(start + 4)));
 }
 
+// Both paths already require AVX2 and OS support for YMM state. Check
+// the additional VEX dot product feature once, before running user code.
+static void init_avx_vnni(Image& img, const Module& m) {
+    if (m.avx_vnni_flag < 0) return;
+    bool used = false;
+    for (const Function* f : m.funcs)
+        for (const SymReloc& r : static_cast<const FuncCode*>(f->code)->abs)
+            if (!r.pool && !r.local && !r.is_string && !r.code && !r.image && r.index == m.avx_vnni_flag)
+                used = true;
+    if (!used) return;
+    Asm& a = img.a;
+    a.push(RBX);
+    auto cpuid = [&](int subleaf) {
+        a.mov_r_i32(RAX, 7);
+        a.mov_r_i32(RCX, subleaf);
+        a.byte(0x0F), a.byte(0xA2);
+    };
+    cpuid(0);
+    a.alu_ri(Alu::Cmp, RAX, 1, false);
+    usize skip = a.jcc(CB);
+    cpuid(1);
+    a.alu_ri(Alu::And, RAX, 1 << 4, false);
+    a.mov_mr(Mem{NoReg, NoReg, 1, 0}, RAX, 4);
+    img.add_abs({u32(a.last_abs_disp), m.avx_vnni_flag, 0, false});
+    a.patch32(skip, u32(a.pos() - (skip + 4)));
+    a.pop(RBX);
+}
+
 static void emit_start(Image& img, const Module& m, bool stack_protector) {
     Function* exit_fn = find_function(m, "__ftl_exit");
     if constexpr (target_os_windows) {
+        init_avx_vnni(img, m);
         for (u8 b : {0x48, 0x83, 0xEC, 0x28, 0xDB, 0xE3, 0xBF})
             img.a.byte(b);
         img.add_abs({u32(img.a.pos()), img.link.tcb, 0, false});
