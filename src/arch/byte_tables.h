@@ -196,6 +196,26 @@ inline Inst* bitmap(const Module& m, Function& f, Inst* test) {
     return lookup(m, f, ib, key, table);
 }
 
+// A guarded increasing loop finishes with next == bound. We can bypass
+// the scalar tail only if every escaping definition is accounted for on
+// the new exit edge. Other loops still use the ordinary grouped path.
+inline bool can_finish(Function& f, const CountedLoop& c, Inst* update) {
+    if (!entry_decides(c.pre, true, [&](const Inst* g, bool taken) {
+            return g->op == (taken ? Op::Ult : Op::Uge) && g->ops[0] == c.start && g->ops[1] == c.bound ? 1 : -1;
+        }))
+        return false;
+    usize edge = pred_index(c.exit, c.body);
+    for (Inst* i : insts_of(f)) {
+        if (i->block == c.body) continue;
+        for (usize k = 0; k < i->ops.size(); ++k) {
+            Inst* v = i->ops[k];
+            if (v->block != c.body) continue;
+            if (i->block != c.exit || i->op != Op::Phi || k != edge || (v != c.next && v != update)) return false;
+        }
+    }
+    return true;
+}
+
 // Four independent weighted byte lookups replace four serial polynomial
 // updates. Only use this when each contribution fits in one unsigned word.
 inline void group(const Module& m, Function& f, const CountedLoop& c, Inst* x, Inst* acc, i64 factor, const u8* map) {
@@ -221,42 +241,102 @@ inline void group(const Module& m, Function& f, const CountedLoop& c, Inst* x, I
             return;
         }
     }
+    Inst* update = acc->ops[c.back_idx];
+    bool finish = target_os_macos && can_finish(f, c, update);
     Block* wide = f.new_block();
     c.pre->take_last();
     IRBuilder init(f, c.pre), vb(f, wide);
     Inst* four = init.constant(Ty::I32, 4);
-    Inst* remaining = init.make(Op::Sub, Ty::I32, {c.bound, c.start});
-    Inst* safe = init.make(Op::And, Ty::I32, {init.cmp(Op::Ugt, c.bound, c.start), init.cmp(Op::Ugt, remaining, four)});
+    Inst* remaining = c.bound->op == Op::Add && c.bound->ops[0] == c.start && finish
+                          ? c.bound->ops[1]
+                          : init.make(Op::Sub, Ty::I32, {c.bound, c.start});
+    Inst* safe = init.cmp(Op::Ugt, remaining, four);
+    if (!finish) safe = init.make(Op::And, Ty::I32, {init.cmp(Op::Ugt, c.bound, c.start), safe});
     Inst* last = init.make(Op::Sub, Ty::I32, {c.bound, four});
     init.end(safe, wide, c.body);
     wide->preds = {c.pre, wide};
     Inst* pos = vb.make(Op::Phi, Ty::I32, {c.start});
     Inst* sum = vb.make(Op::Phi, Ty::I64, {acc->ops[c.pre_idx]});
-    Inst* p = WordLoops::plus(vb, addr->ops[0], vb.make(Op::ZExt, Ty::I64, {pos}));
-    Inst* terms[4];
-    i64 power = 1;
-    for (int j = 3; j >= 0; --j, power *= factor) {
-        u32 table[256];
-        for (int k = 0; k < 256; ++k) table[k] = u32(map[k] * power);
-        Inst* base = vb.make(Op::GlobalAddr, Ty::I64);
-        set_imm(base, pool_constant(m, f, reinterpret_cast<const u8*>(table), sizeof(table)));
-        Inst* ch = vb.load(Ty::I32, Ty::I8, vb.offset(p, j));
-        Inst* at = WordLoops::plus(vb, base, WordLoops::bytes(vb, ch));
-        Inst* value = vb.load(Ty::I32, Ty::I32, at);
-        value->set_align(1);
-        terms[j] = vb.make(Op::ZExt, Ty::I64, {value});
-    }
-    auto add = [&](Inst* a, Inst* b) { return vb.make(Op::Add, Ty::I64, {a, b}); };
-    Inst* product = vb.make(Op::Mul, Ty::I64, {sum, vb.constant(Ty::I64, power)});
-    Inst* total = add(product, add(add(terms[0], terms[1]), add(terms[2], terms[3])));
+
+    // Share the four bases between the loop and the final window. The
+    // unweighted contribution can reuse the scalar byte table on ARM64.
+    Inst* bases[4] = {};
+    u32 powers[5] = {1};
+    for (int k = 1; k <= 4; ++k) powers[k] = u32(powers[k - 1] * factor);
+    auto step = [&](IRBuilder& ib, Inst* at, Inst* h, Inst* count) {
+        Inst* p = WordLoops::plus(ib, addr->ops[0], ib.make(Op::ZExt, Ty::I64, {at}));
+        Inst* word = finish ? ib.load(Ty::I32, Ty::I32, p) : nullptr;
+        if (word) word->set_align(1);
+        Inst* terms[4];
+        for (int j = 3; j >= 0; --j) {
+            int k = 3 - j;
+            bool small = finish && k == 0;
+            if (!bases[j]) {
+                Inst* base = finish ? init.before_terminator(c.pre).make(Op::GlobalAddr, Ty::I64)
+                                    : ib.make(Op::GlobalAddr, Ty::I64);
+                u32 table[256];
+                for (int t = 0; t < 256; ++t) table[t] = map[t] * powers[k];
+                set_imm(base, small ? pool_constant(m, f, map, 256)
+                                    : pool_constant(m, f, reinterpret_cast<const u8*>(table), sizeof(table)));
+                bases[j] = base;
+            }
+            Inst* ch;
+            if (word) {
+                Inst* bits = ib.make(Op::Shr, Ty::I32, {word, ib.constant(Ty::I32, j * 8)});
+                ch = ib.make(Op::And, Ty::I32, {bits, ib.constant(Ty::I32, 255)});
+            } else {
+                ch = ib.load(Ty::I32, Ty::I8, ib.offset(p, j));
+            }
+            Inst* index = small ? ib.make(Op::ZExt, Ty::I64, {ch}) : WordLoops::bytes(ib, ch);
+            Inst* value = ib.load(Ty::I32, small ? Ty::I8 : Ty::I32, WordLoops::plus(ib, bases[j], index));
+            value->set_align(1);
+            Inst* term = ib.make(Op::ZExt, Ty::I64, {value});
+            if (count && k)
+                term = ib.select(ib.cmp(Op::Ugt, count, ib.constant(Ty::I32, k)), term, ib.constant(Ty::I64, 0));
+            terms[j] = term;
+        }
+        Inst* scale;
+        if (count) {
+            Inst* base = ib.make(Op::GlobalAddr, Ty::I64);
+            set_imm(base, pool_constant(m, f, reinterpret_cast<const u8*>(powers), sizeof(powers)));
+            Inst* value = ib.load(Ty::I32, Ty::I32, WordLoops::plus(ib, base, WordLoops::bytes(ib, count)));
+            value->set_align(1);
+            scale = ib.make(Op::ZExt, Ty::I64, {value});
+        } else {
+            scale = ib.constant(Ty::I64, powers[4]);
+        }
+        auto add = [&](Inst* a, Inst* b) { return ib.make(Op::Add, Ty::I64, {a, b}); };
+        Inst* product = ib.make(Op::Mul, Ty::I64, {h, scale});
+        return add(product, add(add(terms[0], terms[1]), add(terms[2], terms[3])));
+    };
+    Inst* total = step(vb, pos, sum, nullptr);
     Inst* next = vb.make(Op::Add, Ty::I32, {pos, four});
     add_operand(pos, next);
     add_operand(sum, total);
-    vb.end(vb.cmp(Op::Ult, next, last), wide, c.body);
-    // Always retain one scalar iteration to define every original exit.
-    c.body->preds.push_back(wide);
-    add_operand(c.iv, next);
-    add_operand(acc, total);
+    if (!finish) {
+        vb.end(vb.cmp(Op::Ult, next, last), wide, c.body);
+        // Retain one scalar iteration to define every original exit.
+        c.body->preds.push_back(wide);
+        add_operand(c.iv, next);
+        add_operand(acc, total);
+        return;
+    }
+
+    // next is in [bound - 4, bound). Reread only in-range bytes and
+    // suppress contributions before next, including nonzero maps of 0.
+    Block* tail = f.new_block();
+    vb.end(vb.cmp(Op::Ult, next, last), wide, tail);
+    tail->preds = {wide};
+    IRBuilder end(f, tail);
+    Inst* count = end.make(Op::Sub, Ty::I32, {c.bound, next});
+    Inst* result = step(end, last, total, count);
+    end.branch(nullptr, c.exit);
+    usize edge = pred_index(c.exit, c.body);
+    for (Inst* phi : c.exit->insts) {
+        if (phi->op != Op::Phi) break;
+        if (phi->ops[edge] == c.next) set_operand(phi, edge, c.bound);
+        add_operand(phi, phi->ops[edge] == update ? result : phi->ops[edge]);
+    }
 }
 
 // Byte range translation feeding a polynomial recurrence. The lookup

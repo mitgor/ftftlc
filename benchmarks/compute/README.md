@@ -4,9 +4,11 @@
 
 ## M4 Max performance-core run
 
-The [latest standard run](../apple/q8/results.md) measures all 15 workloads with at least 99% P-core instructions in each selected batch. In the [Q8 study](../apple/q8/README.md), FTFTLC stored each group of four results earlier. The lead in median CPU time rose from 1.77% to 2.75% against Clang and from 1.61% to 2.59% against GCC.
+The [latest standard run](../apple/hash/results.md) measures all 15 workloads with at least 99% P-core instructions in each selected batch. The [NGINX hash study](../apple/hash/README.md) compares the packed input loads and final partial group against the prior four-byte loop and the scalar Clang and GCC implementations.
 
-The [previous run](../apple/results.md) qualified entire two-second intervals. The [NGINX escape study](../apple/README.md) compares the packed byte expansion loop with the previous FTFTLC, Apple Clang and GCC assembly. The measurements below predate that change.
+In the [Q8 study](../apple/q8/README.md), FTFTLC stored each group of four results earlier. The lead in median CPU time rose from 1.77% to 2.75% against Clang and from 1.61% to 2.59% against GCC.
+
+The [earlier URI run](../apple/results.md) qualified entire two-second intervals. The [NGINX escape study](../apple/README.md) compares the packed byte expansion loop with the previous FTFTLC, Apple Clang and GCC assembly. The measurements below predate that change.
 
 ## Earlier M4 Max block reduction run
 

@@ -1,4 +1,4 @@
-"""Recompute the Apple Q8 study from all batches, including migrations."""
+"""Recompute the Apple performance-core studies from all batches, including migrations."""
 
 import argparse
 import gzip
@@ -8,6 +8,7 @@ from statistics import median
 
 from batches import DEST, FIELDS, NAMES, combine, run
 from publish import HEADER, HERE, LABELS, RULE, check_inputs, summarize, tables
+from q8_control import by_length
 
 
 def verify_task(folder, data, name):
@@ -33,14 +34,21 @@ def verify_task(folder, data, name):
     return unfiltered
 
 
-def q8_rows(data, unfiltered):
-    q8 = data["results"]["q8"]
-    times = {k: [s["cpu_ns"] / s["repeats"] for s in q8[k]["samples"]] for k in LABELS}
+def paired_rows(data, unfiltered, focus, workload):
+    results = data["results"][focus]
+    times = {
+        k: [s["cpu_ns"] / s["repeats"] for s in results[k]["samples"]] for k in LABELS
+    }
     lines = [
         "",
-        "## Paired Q8 CPU time in ns per call",
+        f"## Paired {workload} CPU time in ns per call",
         "",
-        "Workers began each numbered sample together. Each call computes 256 signed 32-byte dot products.",
+        "Workers began each numbered sample together. Each call "
+        + (
+            "computes 256 signed 32-byte dot products."
+            if focus == "q8"
+            else "hashes 512 HTTP field names."
+        ),
         "",
         HEADER.replace("Workload", "Sample"),
         RULE,
@@ -56,15 +64,28 @@ def q8_rows(data, unfiltered):
     return lines
 
 
-def control_rows(folder, data):
+def control_rows(folder, data, focus, workload):
     control = json.loads((folder / "control.json").read_text())
-    assert control["binaries"] == {k: data["binaries"][k]["cpp"] for k in LABELS}
-    assert set(control["results"]["q8"]) == set(LABELS)
+    worker = data["workers"][focus]
+    assert control["binaries"] == {k: data["binaries"][k][worker] for k in LABELS}
+    lines = continuous_rows(control, focus, workload)
+    if focus == "nginx_hash":
+        assert control["sorted_hash"] == {
+            ext: run.sha(blob) for ext, blob in by_length(data).items()
+        }
+        lines.extend(continuous_rows(control, "sorted_hash", "NGINX hash by length"))
+    return lines
+
+
+def continuous_rows(control, focus, workload):
+    assert set(control["results"][focus]) == set(LABELS)
     lines = [
         "",
-        "## Continuous Q8 control",
+        f"## Continuous {workload} control",
         "",
-        "One [independent round](control.json) on the same binaries. All ten consecutive two-second intervals per worker are included.",
+        "Supplemental [round](control.json) with the same 512 names sorted by length. All ten intervals per worker are included."
+        if focus == "sorted_hash"
+        else "One [independent round](control.json) on the same binaries. All ten consecutive two-second intervals per worker are included.",
         "",
         "| Compiler | CPU ns | Cycles | CPU MAD (%) | P-core instructions (%) |",
         "|---|---:|---:|---:|---:|",
@@ -72,12 +93,12 @@ def control_rows(folder, data):
     for label, title in zip(
         LABELS, ("FTFTLC", "Prior FTFTLC", "FTLC", "Clang", "GCC"), strict=True
     ):
-        item = control["results"]["q8"][label]
+        item = control["results"][focus][label]
         assert item["max_error"] == 0
         assert all(
             0 <= s["p_instructions"] <= s["instructions"] for s in item["samples"]
         )
-        row = summarize(control, "q8", label)
+        row = summarize(control, focus, label)
         lines.append(
             f"| {title} | {1000 * row['cpu_us']:.2f} | {row['cycles']:.2f} | "
             f"{row['cpu_mad_pct']:.2f} | {row['p_instructions_pct']:.3f} |"
@@ -85,9 +106,14 @@ def control_rows(folder, data):
     return lines
 
 
-def render(folder, archived):
+def render(folder, archived, focus):
+    title, study = (
+        ("Q8", "Q8 store scheduling")
+        if focus == "q8"
+        else ("NGINX hash", "NGINX header hashing")
+    )
     data = json.loads((folder / "run.json").read_text())
-    check_inputs(data, archived, grouped=True)
+    check_inputs(data, archived, focus=focus)
     assert (
         tuple(data["fields"]) == FIELDS
         and "benchmarks/apple/batches.py" in data["sources"]
@@ -107,7 +133,7 @@ def render(folder, archived):
         / sum(s["instructions"] for s in samples)
     )
     lines = [
-        f"# {data['cpu']} performance cores · Q8 store scheduling",
+        f"# {data['cpu']} performance cores · {study}",
         "",
         "[Method and assembly](README.md) · [Sample counters and hashes](run.json)"
         if archived
@@ -119,10 +145,10 @@ def render(folder, archived):
             f"The lowest share in a two-second sample was {minimum:.3f}% and the combined share was {share:.3f}%."
         ),
     ]
-    output = tables(lines, stats, "q8")
-    extra = q8_rows(data, unfiltered["q8"])
+    output = tables(lines, stats, focus)
+    extra = paired_rows(data, unfiltered[focus], focus, title)
     if archived or (folder / "control.json").exists():
-        extra.extend(control_rows(folder, data))
+        extra.extend(control_rows(folder, data, focus, title))
     extra.extend(
         [
             "",
@@ -155,9 +181,12 @@ if __name__ == "__main__":
     mode.add_argument(
         "--local", action="store_true", help="summarize the local batch run"
     )
+    parser.add_argument(
+        "--hash", action="store_true", help="use the NGINX hash study instead of Q8"
+    )
     args = parser.parse_args()
-    folder = DEST if args.local else HERE / "q8"
-    output = render(folder, not args.local)
+    folder = DEST if args.local else HERE / ("hash" if args.hash else "q8")
+    output = render(folder, not args.local, "nginx_hash" if args.hash else "q8")
     path = folder / "results.md"
     if args.write or args.local:
         path.write_text(output)

@@ -8,6 +8,12 @@
 
 The [standard suite](benchmarks/README.md#standard-native-suite) runs **15 workloads**. It combines the original ten with OpenCV Sobel, NGINX header hashing and URI escaping, llama.cpp Q8 dot products and FFmpeg block SAD. On Apple Silicon use `sh benchmarks/run.sh --native` to build and measure, or append `--smoke` for correctness checks.
 
+### Latest M4 Max performance-core run
+
+FTFTLC used less median process CPU time than Apple Clang 21 and GCC 16.2 on [all 15 workloads](benchmarks/apple/hash/results.md) at `-O3`. Each timed batch included in the comparison retired at least 99% of its instructions on performance cores. macOS controlled placement.
+
+For [NGINX header hashing](benchmarks/apple/hash/README.md), FTFTLC took **1.4878 µs per 512 names**, down 15.5% from the prior four-byte loop at 1.7614 µs. The lead grew from 45.1% to 53.7% against Clang and from 49.3% to 57.1% against GCC. The new loop reads four bytes with one load and finishes longer fields with an overlapping word inside the field. It retired 7.5% more instructions and used 14.8% fewer cycles. The cross-platform tables below preserve the earlier build and timing method.
+
 ## All 15 workloads on Windows and Apple Silicon
 
 [Timing, instruction and cycle tables](study/windows/results/summary.md) · [Apple ARM64 assembly and reproduction](study/apple_neon/README.md) · [Windows x64 assembly](study/windows/README.md) · [Raw timing and variability CSV](study/windows/results/native.csv)
