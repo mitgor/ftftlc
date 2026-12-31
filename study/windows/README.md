@@ -47,7 +47,7 @@ The program still initializes its visible scratch table before reading input. Th
 
 ### Heapsort
 
-The [tree transformation](../../src/arch/x64/selected_load.h) selects code using the **remaining** heap size at the start of each descent. Above 2,304 nodes, two conditional moves select the winning index and value. After the heap shrinks, a branch lets the CPU predict the next child and start the next load early. This heuristic reflects short trials on repeated arrays on the Ryzen. Input order, CPU and repetition all affect the crossover.
+The [tree transformation](../../src/arch/selected_load.h) selects code using the **remaining** heap size at the start of each descent. Above 2,304 nodes, two conditional moves select the winning index and value. After the heap shrinks, a branch lets the CPU predict the next child and start the next load early. This heuristic reflects short trials on repeated arrays on the Ryzen. Input order, CPU and repetition all affect the crossover.
 
 Both paths reuse the left index from the bounds check. Once the incoming edges prove it cannot be the maximum unsigned index, the right child is exactly four bytes beyond the left. The right load stays behind its own bounds check. At `0x40a783` the larger path uses the following sequence with local labels.
 
@@ -105,7 +105,7 @@ The density reduction, divisions and ordered scatter stores remain scalar. The p
 
 ### JSON structural offsets
 
-The [quoted scan pass](../../src/arch/x64/quoted_scan.h) recognizes the quote, escape and position transitions and a private compiler-generated membership table. It returns offsets of structural bytes outside strings. It does not parse a syntax tree.
+The [quoted scan pass](../../src/arch/quoted_scan.h) recognizes the quote, escape and position transitions and a private compiler-generated membership table. It returns offsets of structural bytes outside strings. It does not parse a syntax tree.
 
 1. `vpcmpeqb`, `vpor` and `vpmovmskb` classify 32 bytes per block into punctuation, quotes and escapes.
 2. Unsigned additions propagate carries past runs of escapes. Opposite start and end parity signals an odd run. A 33rd bit retains the carry at a block boundary. Prefix XOR of the unescaped quotes gives the inside-string mask.

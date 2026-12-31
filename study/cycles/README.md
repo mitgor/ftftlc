@@ -44,7 +44,7 @@ movl    (%rdx,%rax,4), %eax
 cmpl    %r10d, %eax
 ```
 
-[SelectedLoad](../../src/arch/x64/selected_load.h) tracks both the winning index and the value. It requires the same array and subscripts and checks for intervening memory effects. The single-child path still reads just that child. On the two-child path, both candidate values are already in registers. With one comparison the compiler can select the winning index and value independently. This removes the load that used to wait for the index, while keeping the choice of child branchless.
+[SelectedLoad](../../src/arch/selected_load.h) tracks both the winning index and the value. It requires the same array and subscripts and checks for intervening memory effects. The single-child path still reads just that child. On the two-child path, both candidate values are already in registers. With one comparison the compiler can select the winning index and value independently. This removes the load that used to wait for the index, while keeping the choice of child branchless.
 
 ```asm
 movl    (%rdx,%r11,4), %r11d

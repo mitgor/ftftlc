@@ -6,9 +6,8 @@
 namespace Ftl::Backend::SelectedLoad {
 using namespace IR;
 
-// Specialize a bounded binary-tree traversal. At small depths a branch lets
-// the predicted child start the next address calculation early. Retain the
-// paired conditional moves for deeper trees. Dispatch once per descent.
+// Share the checked left index between iterations. x64 dispatches to
+// a branch for smaller heaps. Apple Silicon keeps both selects.
 inline void tree(Function& f, Block* test, Block* single, Block* both, Block* join, Inst* idx, Inst* value, Inst* pick,
                  Inst* a, Inst* b, usize k) {
     using WordLoops::rhs;
@@ -50,6 +49,7 @@ inline void tree(Function& f, Block* test, Block* single, Block* both, Block* jo
             for (usize j = 0; j < i->ops.size(); ++j)
                 if (inside(i->ops[j]->block) && (i->block != exit || i->op != Op::Phi || !inside(exit->preds[j])))
                     return;
+#ifdef FTL_ARCH_X64
     Vec<Block*> map(f.blocks.size(), nullptr);
     ValueMap vm(usize(f.next_id));
     clone_region(f, body, map, vm);
@@ -73,6 +73,7 @@ inline void tree(Function& f, Block* test, Block* single, Block* both, Block* jo
     add_operand(idx, right);
     set_operand(value, k, a);
     add_operand(value, b);
+#endif
     // The latch already checked the next left index. Carry that value
     // and read the first child before testing for a second child.
     Inst* tail = latch->terminator()->ops[0];
@@ -108,7 +109,15 @@ inline void tree(Function& f, Block* test, Block* single, Block* both, Block* jo
             // load on the original edge, even with adjacent addressing.
             if (adjacent) {
                 auto ir = IRBuilder(f).before(secondLoad);
+#ifdef FTL_ARCH_A64
+                // ARM64 scaled register addressing cannot also encode
+                // a displacement. Bias the base before the descent.
+                auto setup = IRBuilder(f).before_terminator(pre);
+                Inst* neighbor = setup.offset(a->ops[0]->ops[0], 4);
+                set_operand(secondLoad, 0, WordLoops::plus(ir, neighbor, off));
+#else
                 set_operand(secondLoad, 0, ir.offset(WordLoops::plus(ir, a->ops[0]->ops[0], off), 4));
+#endif
             }
             Replacer repl(f);
             repl.set(firstIndex, child);
@@ -117,13 +126,22 @@ inline void tree(Function& f, Block* test, Block* single, Block* both, Block* jo
             repl.apply(f);
         };
         Inst* one = value->ops[1 - k];
+#ifdef FTL_ARCH_X64
         carry(map[test->id], vm.get(tail->ops[0]), vm.get(left), vm.get(right), vm.get(a), vm.get(one), vm.get(b));
+#endif
         carry(test, tail->ops[0], left, right, a, one, b);
+#ifdef FTL_ARCH_A64
+        // Lay out the common two-child case as the fall-through.
+        auto guard = IRBuilder(f).before_terminator(test);
+        set_operand(test->terminator(), 0, guard.cmp(Op::Uge, right, bound));
+        test->succs = {single, both};
+#else
         // A missing second child and an unsuccessful comparison take
         // exactly the same path after lifting the left load.
         both->succs.replace(join, single);
         single->preds.push_back(both);
         remove_pred(join, both);
+#endif
     }
     f.cfg_changed();
     compute_rpo(f);
