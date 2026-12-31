@@ -1,5 +1,7 @@
 # FTLC on ESP32 LX6 and ESP32-S3 LX7
 
+This is the earlier gzip profile comparison. The [updated fast profile study](../lx_words/README.md) covers all nine tasks on both cores.
+
 **Choose compact for a 4 KiB codec budget.** It runs the four gzip round trips in **913,338 instructions** and fits in **3,775 bytes** on both cores. Compared with the previous fast FTLC profile that saves **7.0% of instructions and 50.5% of bytes**. The fast profile reduces the instruction count to 854,458 by spending 3,484 additional bytes. The size profile fits in 2,679 bytes, 964 fewer than the earlier tiny build.
 
 ## Measurements

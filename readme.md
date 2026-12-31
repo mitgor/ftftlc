@@ -2,7 +2,7 @@
 
 **Faster Than Faster Than Light** is an experimental C23 and C++23 compiler fork of [FTLC 0.5.9](https://github.com/rysana-os/ftlc/tree/299d60406e75694077feeba827a2e2b1acdf859a). Its native Apple Silicon backend and 32-bit code generation paths optimize packed data, variable-length fields, bounded byte comparisons and CRC loops.
 
-[Build](#build) · [Benchmark methods](benchmarks/README.md) · [Results CSV](benchmarks/results/suite.csv) · [Platform guides](#documentation)
+[Build](#build) · [Benchmark methods](benchmarks/README.md) · [Results CSV](benchmarks/extended/results/suite.csv) · [Platform guides](#documentation)
 
 ## Sustained CPU benchmarks
 
@@ -10,15 +10,25 @@
 
 On the M4 Max, FTFTLC used **1.360 µs** per FIR block and **2.509 µs** per byte histogram. Clang used **1.635 µs** and **2.771 µs** for the same tasks. The [ARM64 study](study/word_loops/README.md) shows how the compiler reuses input windows, handles overlapping buffers and trades code and stack space for throughput.
 
-[Download the interactive dashboard](https://github.com/mitgor/ftftlc/raw/refs/heads/main/benchmarks/results/dashboard.html) and open it locally to switch between CPU time, elapsed time and instructions. It works offline. [Browse all 220 results](benchmarks/results/suite.csv) or [read the measurements by target](benchmarks/results/summary.md).
+[Download the interactive dashboard](https://github.com/mitgor/ftftlc/raw/refs/heads/main/benchmarks/extended/results/dashboard.html) and open it locally to switch between CPU time, elapsed time and instructions. It works offline. [Browse all 396 results](benchmarks/extended/results/suite.csv) or [read the measurements by target](benchmarks/extended/results/summary.md).
 
 Each native workload runs for **at least 23 CPU seconds per compiler**. The first three seconds warm up the worker. The chart reports median CPU time per complete task across ten two-second samples. Thin marks show the middle 50% of those samples. A warm-up gives the CPU time to adjust its clock. Frequency can still change with load and temperature.
 
-Physical CPU times come from an Apple M4 Max. The other ten configurations use guest instruction counts, with timing fields left empty. All five workloads use the same inputs across compilers. The [methodology](benchmarks/README.md) explains the correctness checks and how to reproduce a run.
+Physical CPU times come from an Apple M4 Max. The other ten configurations use guest instruction counts, with timing fields left empty. All nine workloads use the same inputs across compilers. The [methodology](benchmarks/README.md) explains the correctness checks and how to reproduce a run.
+
+## Consumer and server workloads
+
+The [extended benchmark](benchmarks/extended/README.md) adds pixel compositing, JSON structure scanning, varint decoding and key-value lookups. The four additions run across the same eleven targets. Server timings use a second pass with rotating compiler order because the host was busy. The [timing data](benchmarks/extended/results/timings.csv) retain both runs.
+
+![CPU microseconds per task for the four new workloads on Apple M4 Max](benchmarks/extended/results/cpu.svg)
+
+## ESP32 LX6 and ESP32-S3 LX7
+
+On each Xtensa target, the new fast profile uses **193,824 instructions for FIR** and **86,317 for histogram**, down 56.02% and 32.20% from the previous build. FTFTLC led the five original workloads by instruction count. GCC led the four new ones. The [assembly study](study/lx_words/README.md) explains the hardware loops, register use, code sizes and limits of the estimated cycles.
 
 ## ESP32-C3 instruction counts
 
-The [RV32IMC study](study/c3_words/README.md) compares all five workloads at `-O3`. FTFTLC executed **195,868 instructions for FIR** and **106,790 for histogram**, down 35.13% and 10.32% from the previous build. All five workloads used fewer instructions than the FTLC exporter baseline, Clang and GCC. The study also reports linked sizes and modeled cycles. Physical C3 timing remains unmeasured.
+The [RV32IMC study](study/c3_words/README.md) compares all five workloads at `-O3`. FTFTLC executed **195,868 instructions for FIR** and **106,790 for histogram**, down 35.13% and 10.32% from the previous build. All nine workloads used fewer instructions than the FTLC exporter baseline, Clang and GCC. The study also reports linked sizes and modeled cycles. Physical C3 timing remains unmeasured.
 
 ## Gzip instruction counts
 
@@ -31,8 +41,8 @@ This separate [phase-by-phase benchmark](benchmarks/results/instructions.csv) me
 | Intel 80386 | 853,771 | 2,664,073 | 2,825,818 | 2,558,275 |
 | Intel 80486 | 853,771 | 2,664,073 | 2,825,818 | 2,592,474 |
 | Intel Pentium P5 | 853,771 | 2,664,073 | 2,825,818 | 2,549,294 |
-| ESP32 · Xtensa LX6 | 854,458 | 2,657,303 | 2,579,303 | 2,253,962 |
-| ESP32-S3 · Xtensa LX7 | 854,458 | 2,657,303 | 2,579,303 | 2,231,382 |
+| ESP32 · Xtensa LX6 | 853,946 | 2,657,303 | 2,579,303 | 2,253,962 |
+| ESP32-S3 · Xtensa LX7 | 853,946 | 2,657,303 | 2,579,303 | 2,231,382 |
 | ESP32-C3 · RV32IMC | 855,220 | 2,290,942 | 2,296,095 | 2,160,090 |
 | Nordic nRF51 · Cortex-M0 | 1,218,143 | 3,000,864 | 2,726,155 | 2,783,830 |
 | Nordic nRF52 · Cortex-M4 | 878,740 | 2,049,103 | 1,552,542 | 1,871,117 |
@@ -70,11 +80,13 @@ build/ftftlc-ilp32 -S -O3 --emit-mcu-fast=esp32s3 build/hello.c > build/s3.ll
 
 | Guide | What it covers |
 |---|---|
-| [Benchmark protocol](benchmarks/README.md) | Reproduce five workloads across eleven targets, inspect raw samples and verify the charts |
+| [Benchmark protocol](benchmarks/README.md) | Reproduce the original five workloads and verify the charts |
+| [Consumer and server study](benchmarks/extended/README.md) | Four additional tasks, workload research and combined results across eleven targets |
 | [Apple Silicon FIR and histogram](study/word_loops/README.md) | NEON vectorization, independent counters, code size and native timings |
 | [Apple Silicon gzip](study/arm64/README.md) | ARM64 instruction selection, packed stores and native timing |
 | [80386, 80486 and Pentium](study/x86/README.md) | IA-32 assembly, string operations, pairing and cycle estimates |
-| [ESP32 LX6 and ESP32-S3 LX7](study/lx/README.md) | Xtensa hardware loops, shifts and CRC scheduling |
+| [ESP32 LX6 and ESP32-S3 LX7](study/lx_words/README.md) | Nine workloads, FIR register reuse, histogram updates and cycle estimates |
+| [Xtensa gzip profiles](study/lx/README.md) | Xtensa hardware loops, shifts and CRC scheduling |
 | [ESP32-C3 FIR and histogram](study/c3_words/README.md) | Five workloads, RV32IMC disassembly, estimated cycles and code size |
 | [ESP32-C3 gzip profiles](study/rv32/README.md) | RISC-V compressed instructions, table sizes and linker relaxation |
 | [Nordic Bluetooth](study/nordic/README.md) | Cortex-M0, M4 and M33 with and without DSP |

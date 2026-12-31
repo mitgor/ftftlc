@@ -12,6 +12,7 @@
 #include "arch/mcu/append.h"
 #include "arch/mcu/rv32.h"
 #include "arch/mcu/rv_words.h"
+#include "arch/mcu/xt_words.h"
 #include "arch/mcu/xtensa.h"
 #include "arch/mcu/thumb.h"
 
@@ -139,6 +140,7 @@ struct Writer {
         return (cpu == "esp32" || cpu == "esp32s3") && level >= 12 && level != 15;
     }
     bool lx() const { return xt_tuned() && level >= 17; }
+    bool lx_fast() const { return lx() && level == 17; }
     bool lx_compact() const { return lx() && level >= 18; }
     void extract(const String &dst, const String &x, unsigned start, unsigned width) {
         line(dst + " = call i32 asm \"extui $0, $1, " + std::to_string(start) + ", " +
@@ -947,14 +949,23 @@ struct Writer {
         line("br label %" + block(b->succs[1]));
     }
 
-    void rv_words(const WordLoops::Plan &p) {
+    void word_loop(const WordLoops::Plan &p) {
         auto ptr = [&](Inst *v) {
             String narrow = temp();
             line(narrow + " = trunc i64 " + val(v) + " to i32");
             return narrow;
         };
         String x = ptr(p.src), y = ptr(p.dst), n = val(p.c.bound);
-        if (p.taps) {
+        if (lx_fast() && p.taps) {
+            String w = ptr(p.weights);
+            line(temp() + " = call {i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32} asm sideeffect \"" +
+                 MCU::xt_window(p) + "\", \"=&a,=&a,=&a,=&a,=&a,=&a,=&a,=&a,=&a,=&a,=&a,=&a,=&a,=&a,0,1,2,3,~{memory}\""
+                 "(i32 " + x + ", i32 " + y + ", i32 " + n + ", i32 " + w + ")");
+        } else if (lx_fast()) {
+            line(temp() + " = call {i32,i32,i32,i32,i32,i32,i32,i32} asm sideeffect \"" + MCU::xt_bytes() +
+                 "\", \"=&a,=&a,=&a,=&a,=&a,=&a,=&a,=&a,0,1,a,~{memory}\""
+                 "(i32 " + x + ", i32 " + n + ", i32 " + y + ")");
+        } else if (p.taps) {
             String w = ptr(p.weights);
             line(temp() + " = call {i32,i32,i32} asm sideeffect \"" + MCU::rv_window(p) +
                  "\", \"=&r,=&r,=&r,0,1,2,r,~{a3},~{a4},~{a5},~{a6},~{a7},~{t0},~{t1},~{t2},~{t3},~{t4},~{s1},~{t6},~{memory}\""
@@ -1094,7 +1105,7 @@ struct Writer {
         if (level >= 5) byte_or(f, fused);
         if (level >= 11) MCU::lower_appends(f, fused, level >= 12, (x86_tuned() || rv_tuned() || lx()) ? &copy : nullptr);
         if (level >= 12) MCU::narrow_counted_loops(f);
-        if (rv_fast()) MCU::forward_selected_words(f);
+        if (rv_fast() || lx_fast()) MCU::forward_selected_words(f);
         if (level >= 3) SelectTable::lower(f, pairs);
         if ((x86_tuned() || rv_tuned() || lx()) && !pairs.empty()) split_ranges(f);
         // Clear only the high bits that the table can actually set.
@@ -1253,15 +1264,16 @@ struct Writer {
                     continue;
                 }
             }
-            if (rv_fast() && !found && !copied && !copy.exit && b != wide_crc) {
+            if ((rv_fast() || lx_fast()) && !found && !copied && !copy.exit && b != wide_crc) {
                 WordLoops::Plan plan;
-                if (plan.match(f, b, WordLoops::Kind::Window) && plan.taps % 4 == 0 && MCU::aligned_words(plan)) {
-                    rv_words(plan);
+                if (plan.match(f, b, WordLoops::Kind::Window) && plan.taps % 4 == 0 && MCU::aligned_words(plan) &&
+                    (!lx_fast() || (plan.bias >= -2048 && plan.bias <= 2047))) {
+                    word_loop(plan);
                     continue;
                 }
                 WordLoops::Plan bytes;
                 if (bytes.match(f, b, WordLoops::Kind::OrderedBytes) && MCU::aligned_words(bytes)) {
-                    rv_words(bytes);
+                    word_loop(bytes);
                     continue;
                 }
             }
@@ -1287,10 +1299,14 @@ struct Writer {
                     } else if (lx()) {
                         String p = temp();
                         line(p + " = trunc i64 " + val(base) + " to i32");
-                        line(temp() + " = call {i32,i32} asm sideeffect \"j 1f\\0A.p2align 2\\0A"
-                             "1: movi.n $1, 0\\0Aloop $3, 2f\\0As32i.n $1, $0, 0\\0As32i.n $1, $0, 4\\0A"
-                             "s32i.n $1, $0, 8\\0As32i.n $1, $0, 12\\0Aaddi $0, $0, 16\\0A2:\", "
-                             "\"=&a,=&a,0,a,~{memory}\"(i32 " + p + ", i32 " + std::to_string(trips) + ")");
+                        // Trade eight bytes for half the pointer increments on long clears.
+                        unsigned batch = lx_fast() && trips >= 32 && trips % 2 == 0 ? 2 : 1;
+                        String body = "j 1f\\0A.p2align 2\\0A1: movi.n $1, 0\\0Aloop $3, 2f\\0A";
+                        for (unsigned j = 0; j < 4 * batch; ++j)
+                            body += "s32i.n $1, $0, " + std::to_string(j * 4) + "\\0A";
+                        body += "addi $0, $0, " + std::to_string(16 * batch) + "\\0A2:";
+                        line(temp() + " = call {i32,i32} asm sideeffect \"" + body +
+                             "\", \"=&a,=&a,0,a,~{memory}\"(i32 " + p + ", i32 " + std::to_string(trips / batch) + ")");
                         line("br label %" + block(b->succs[1]));
                     } else if (rv_tuned()) rv_clear(b, base, trips);
                     else thumb_clear(b, base, trips);

@@ -1,8 +1,8 @@
 # Compiler benchmark protocol
 
-[All results by target](results/summary.md) · [Downloadable dashboard](https://github.com/mitgor/ftftlc/raw/refs/heads/main/benchmarks/results/dashboard.html) · [CSV](results/suite.csv) · [Native samples](results/sustained.json) · [Guest instruction counts](results/kernels.json)
+[All nine workloads](extended/results/summary.md) · [Core results](results/summary.md) · [Downloadable dashboard](https://github.com/mitgor/ftftlc/raw/refs/heads/main/benchmarks/extended/results/dashboard.html) · [Combined CSV](extended/results/suite.csv) · [Native samples](results/sustained.json) · [Guest instruction counts](results/kernels.json)
 
-FTFTLC, upstream FTLC or its export baseline, Clang and GCC compile the same C at `-O3`. **Five workloads × eleven configurations × four compilers = 220 comparisons.** Each row describes a fixed amount of work. Compare compilers within a row. A byte histogram and a gzip round trip process the same number of input bytes but do different work, so we report them separately and avoid a single overall score.
+FTFTLC, upstream FTLC or its export baseline, Clang and GCC compile the same C at `-O3`. The [consumer and server extension](extended/README.md) adds four tasks to the five described here. **Nine workloads × eleven configurations × four compilers = 396 comparisons.** Each row describes a fixed amount of work. Compare compilers within a row. A byte histogram and a gzip round trip process the same number of input bytes but do different work, so we report them separately and avoid a single overall score.
 
 ![Sustained CPU time on the native reference machine](results/cpu.svg)
 
@@ -26,7 +26,7 @@ FTFTLC, upstream FTLC or its export baseline, Clang and GCC compile the same C a
 
 ## What transfers to other processors
 
-The [decimal parser](results/summary.md#decimal-parsing) uses fewer instructions with FTFTLC than with the export baseline on all ten guest targets. FTFTLC also beats both Clang and GCC on the three IA-32 targets and all three ESP32 targets. Clang leads on the four Nordic configurations. For the [filter](results/summary.md#16-tap-fir-filter), both GCC and Clang use fewer instructions than FTFTLC on every guest target.
+The [decimal parser](results/summary.md#decimal-parsing) uses fewer instructions with FTFTLC than with the export baseline on all ten guest targets. FTFTLC also beats both Clang and GCC on the three IA-32 targets and all three ESP32 targets. Clang leads on the four Nordic configurations. For the [filter](results/summary.md#16-tap-fir-filter), FTFTLC now leads on all three ESP32 targets. See the [LX6 and LX7 study](../study/lx_words/README.md) for instruction traces, cycle estimates and linked sizes.
 
 The two 80386 listings show why it helps to test different operations on the same input representation.
 
@@ -48,7 +48,7 @@ The method draws on the [Google Benchmark user guide](https://github.com/google/
 
 ### Reading the dashboard
 
-Save [dashboard.html](results/dashboard.html) and open it in a browser. All chart data are embedded. Each row has its own zero-based scale shared by its four compilers. For physical hardware, choose CPU time, elapsed time or retired instructions. The guest targets expose only dynamic instruction counts. Emulator speed depends on the host and would be misleading as device CPU time. The [cross-target runner](suite/guest_run.py) compares the same four new kernels with their full expected outputs. Gzip uses the existing per-target round-trip traces. As before, the guest FTLC column uses the shared exporter with added target passes off. The exporter baseline is labeled explicitly in the CSV.
+Save [dashboard.html](extended/results/dashboard.html) and open it in a browser. All chart data are embedded. Each row has its own zero-based scale shared by its four compilers. For physical hardware, choose CPU time, elapsed time or retired instructions. The guest targets expose only dynamic instruction counts. Emulator speed depends on the host and would be misleading as device CPU time. The [cross-target runner](suite/guest_run.py) compares the same four new kernels with their full expected outputs. Gzip uses the existing per-target round-trip traces. As before, the guest FTLC column uses the shared exporter with added target passes off. The exporter baseline is labeled explicitly in the CSV.
 
 ## Gzip detail and separate phase benchmark
 
@@ -98,6 +98,8 @@ From the repository root, verify the checked-in table and CSV with Python 3.10 o
 ```sh
 python3 benchmarks/report.py
 python3 benchmarks/suite/report_suite.py
+python3 benchmarks/extended/summary.py
+python3 study/lx_words/report.py
 ```
 
 For the full reference setup use Apple Silicon macOS with Xcode command line tools, Homebrew, Python 3.12 and enough disk space for the cross-toolchains. GNU GCC must be a real GCC executable. Use `GCC=/path/to/gcc` if it is not named `gcc-16`.
@@ -113,6 +115,8 @@ sh benchmarks/run.sh
 The script builds both FTFTLC drivers, fetches the pinned IR960 checkout and Espressif tools, then uses local cross-GCC installations or privately unpacks Homebrew bottles. Homebrew versions can change. Each raw results file records tool versions. The full run replaces the local results and regenerates the top-level table and CSV. Local compiler products, emulator logs and downloaded tools stay in `build/`.
 
 After setup, a single rerun can use `python3 benchmarks/apple.py` or `python3 benchmarks/cross.py esp32s3`. Other CPU keys are in the CSV. Use `python3 benchmarks/report.py --write` to refresh the summaries. The [historical studies](../study/README.md) keep their original result sets and variant names for comparison.
+
+The [extension instructions](extended/README.md#reproduction) cover the four new workloads and regeneration of the nine-task dashboard. The core runner below maintains the five-task series separately.
 
 ### Short checks and targeted reruns
 
