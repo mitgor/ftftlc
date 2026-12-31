@@ -2287,8 +2287,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     else if (y->op == Op::ZExt && zero_upper(y->ops[0])
                              && std::all_of(uses_[y->id].begin(), uses_[y->id].end(), [&](const Inst* u) {
                                     if constexpr (target_os_windows) {
-                                        if (u->op == Op::Shl && skip_[u->id] == Fold::ScaledIndex && u->ops[0] == y
-                                            && all_folded_index_uses(u)
+                                        // Keep this fold to eight-byte strides. Removing copies
+                                        // on four-byte heap walks hurt the dependent load chain.
+                                        if (u->op == Op::Shl && u->ops[1]->is_const(3) && skip_[u->id] == Fold::ScaledIndex
+                                            && u->ops[0] == y && all_folded_index_uses(u)
                                             && std::all_of(uses_[u->id].begin(), uses_[u->id].end(),
                                                            [](const Inst* a) { return a->ops[0]->op == Op::Arg; }))
                                             return true;
