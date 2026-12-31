@@ -31,6 +31,7 @@ def check_inputs(data, archived, *, focus="nginx_escape"):
             "nginx_escape": "escape.asm",
             "q8": "q8/loops.asm",
             "nginx_hash": "hash/loops.asm",
+            "sad": "sad/loops.asm",
         }
         asm = (HERE / path[focus]).read_text()
     for label in LABELS:
@@ -173,7 +174,8 @@ def tables(lines, stats, focus, rounds=None):
             for k in ("previous", "ftftlc")
         ]
         values.append(saved("ftftlc", "previous"))
-        lines.append(f"| {title} | " + " | ".join(f"{v:.1f}%" for v in values) + " |")
+        cells = ("0.0%" if abs(v) < 0.05 else f"{v:.1f}%" for v in values)
+        lines.append(f"| {title} | " + " | ".join(cells) + " |")
     for key, title, fmt in [
         ("cycles", "Median cycles per call", ",.0f"),
         ("instructions", "Median retired instructions per call", ",.0f"),

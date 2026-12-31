@@ -126,7 +126,8 @@ struct Dots {
         // Keep adjacent loads together on both planes for LDP. Alternate
         // halves of long SADs between two independent UDOT chains.
         const bool split = sad && stride >= 64;
-        const int batch = min(stride / 16, 2);
+        const bool two_pairs = target_os_macos && sad && stride == 256;
+        const int batch = two_pairs ? 4 : min(stride / 16, 2);
         // A 32-byte dot consumes two load pairs per result. Issue each
         // completed vector before starting the next eight load pairs,
         // so the allocator can reuse all four accumulators immediately.
@@ -140,15 +141,21 @@ struct Dots {
                 Inst* other = split ? WordLoops::splat(loop, loop.constant(Ty::I32, 0)) : nullptr;
                 for (int t = 0; t < stride; t += 16 * batch) {
                     int at = (j + k) * stride + t;
-                    Inst *x[2], *y[2];
+                    Inst *x[4], *y[4];
                     for (int u = 0; u < batch; ++u) x[u] = load(a, at + 16 * u);
-                    for (int u = 0; u < batch; ++u) y[u] = load(b, at + 16 * u);
+                    // For a 16x16 SAD, load A[0:32], A[32:64], B[32:64],
+                    // B[0:32]. Reverse only the order of the two B pairs.
+                    // The slot still names the same byte range in both planes.
+                    for (int u = 0; u < batch; ++u) {
+                        int slot = two_pairs ? (u ^ 2) : u;
+                        y[slot] = load(b, at + 16 * slot);
+                    }
                     for (int u = 0; u < batch; ++u) {
                         if (sad) {
                             x[u] = vec(loop, neon_vop(true, 0, neon_abs_diff), {x[u], y[u]}, Ty::I8);
                             y[u] = ones;
                         }
-                        Inst*& chain = split && u ? other : acc[k];
+                        Inst*& chain = split && (u & 1) ? other : acc[k];
                         chain = vec(loop, enc, {chain, x[u], y[u]}, Ty::I32);
                     }
                 }
