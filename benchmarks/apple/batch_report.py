@@ -47,6 +47,7 @@ def paired_rows(data, unfiltered, focus, workload):
         + {
             "q8": "computes 256 signed 32-byte dot products.",
             "nginx_hash": "hashes 512 HTTP field names.",
+            "sobel": "writes both gradients for the 62×62 interior of a 64×64 image.",
             "sad": "computes 32 sums of absolute differences for pairs of 16×16 byte blocks.",
         }[focus],
         "",
@@ -145,10 +146,22 @@ def render(folder, archived, focus):
     title, study = {
         "q8": ("Q8", "Q8 store scheduling"),
         "nginx_hash": ("NGINX hash", "NGINX header hashing"),
+        "sobel": ("OpenCV Sobel", "OpenCV Sobel halfword accumulation"),
         "sad": ("FFmpeg SAD", "FFmpeg SAD load scheduling"),
     }[focus]
     data = json.loads((folder / "run.json").read_text())
     check_inputs(data, archived, focus=focus)
+    if archived and focus == "sobel":
+        baseline = json.loads(
+            (HERE.parents[1] / "study/apple_packed/run.json").read_text()
+        )
+        assert data["compilers"]["previous"] == baseline["compilers"]["ftftlc"]
+        assert data["sources"] == baseline["sources"]
+        for worker in ("native", "c"):
+            assert (
+                data["binaries"]["ftftlc"][worker]
+                == baseline["binaries"]["ftftlc"][worker]
+            )
     assert (
         tuple(data["fields"]) == FIELDS
         and "benchmarks/apple/batches.py" in data["sources"]

@@ -84,6 +84,13 @@ def add_studies(parser):
         help="use NGINX hash instead of Q8",
     )
     study.add_argument(
+        "--sobel",
+        action="store_const",
+        const="sobel",
+        dest="focus",
+        help="use OpenCV Sobel instead of Q8",
+    )
+    study.add_argument(
         "--sad",
         action="store_const",
         const="sad",
