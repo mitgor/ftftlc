@@ -1,5 +1,7 @@
 # Compiler benchmark protocol
 
+The separate [application compute suite](compute/README.md) adds five native C and C++ tasks from llama.cpp, OpenCV, FFmpeg and NGINX. [Apple measurements](compute/results/tuned.md) and [assembly analysis](compute/assembly.md) compare the current and prior compiler builds with upstream FTLC, Clang and GCC. Run `python3 benchmarks/compute/bench.py --smoke --labels ftftlc` after building on macOS or Linux.
+
 [All nine workloads](extended/results/summary.md) · [Core results](results/summary.md) · [Downloadable dashboard](https://github.com/mitgor/ftftlc/raw/refs/heads/main/benchmarks/extended/results/dashboard.html) · [Combined CSV](extended/results/suite.csv) · [Native samples](results/sustained.json) · [Guest instruction counts](results/kernels.json)
 
 FTFTLC, upstream FTLC or its export baseline, Clang and GCC compile the same C at `-O3`. The [consumer and server extension](extended/README.md) adds four tasks to the five described here. **Nine workloads × eleven configurations × four compilers = 396 comparisons.** Each row describes a fixed amount of work. Compare compilers within a row. A byte histogram and a gzip round trip process the same number of input bytes but do different work, so we report them separately and avoid a single overall score.

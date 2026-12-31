@@ -23,6 +23,8 @@
 #endif
 #ifdef FTL_A64_UNROLL
 #include "arch/a64/word_loops.h"
+#include "arch/a64/byte_windows.h"
+#include "arch/a64/byte_tables.h"
 #include "arch/a64/crc32.h"
 #include "arch/a64/record.h"
 #include "arch/a64/radix.h"
@@ -621,6 +623,8 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
                     compute_dominators(f);
                     Backend::Record::lower(f);
                 }
+                Backend::ByteWindows::lower(f);
+                Backend::ByteTables::lower(m, f);
 #endif
                 Backend::SelectedLoad::lower(f);
                 Backend::QuotedScan::lower(f);

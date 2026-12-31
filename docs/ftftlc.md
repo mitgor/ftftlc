@@ -42,6 +42,8 @@ At `-O3` on Apple Silicon the compiler can vectorize a contiguous integer sum of
 
 The current macOS ARM64 build also recognizes bounded child selection, quoted byte scans and reflected IEEE CRC table initialization. The [Apple Silicon study](../study/apple_scan/README.md) shows the generated assembly, code size and results. The [lookup and decimal study](../study/apple_probe/README.md) covers scaled byte offsets in linear probing and guarded unrolling for radix accumulation. Build from source for these changes.
 
+The ARM64 byte reducer uses NEON dot products for matching signed or unsigned byte products, byte sums and absolute differences with 32-bit accumulation. Apple Silicon enables this by default. To disable it, pass `-march=armv8-a+nodotprod`. Linux ARM64 keeps its portable default. Pass `-march=armv8-a+dotprod` for deployments that provide `HWCAP_ASIMDDP`. On Apple ARM64, `-O3` also vectorizes bounded byte windows, batches short dot reductions and simplifies byte classification in eligible loops. The [assembly comparison](../benchmarks/compute/assembly.md) shows the generated loops and their fallback conditions. The [compute study](../benchmarks/compute/README.md) covers target selection, generated instructions and reproducible C and C++ benchmarks.
+
 The 0.1 packages passed native smoke tests on macOS ARM64, Windows x64, Linux x64 and Linux ARM64. The exporter emitted LLVM IR for each listed target on each host. The current [native measurements](../study/windows/results/summary.md) cover Windows x64 and Apple Silicon. The [inherited build notes](build.md) describe their target conventions. Inherited examples use the original compiler name and original release assets.
 
 ## Experimental ILP32 exporter
