@@ -16,6 +16,8 @@
 #ifdef FTL_ARCH_X64
 #include "arch/x64/selected_load.h"
 #include "arch/x64/fir.h"
+#include "arch/x64/byte_reduction.h"
+#include "arch/x64/histogram.h"
 #include "arch/x64/scaled_access.h"
 #include "arch/x64/quoted_scan.h"
 #endif
@@ -441,6 +443,9 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         if (target_has_vec128_int) canonicalize_constants(f);
         if (target_has_vec128_int && Facts::on) [[unlikely]] Facts::loops_seen(f);
         const bool small = m.optimize_size || (f.attrs & FnAttr::Cold);
+#ifdef FTL_ARCH_X64
+        if (loops && !small && level >= 3) Backend::ByteReduction::lower(m, f);
+#endif
 #ifdef FTL_A64_UNROLL
         if (loops && !small && level >= 3) Backend::WordLoops::lower(f, Backend::WordLoops::Kind::Histogram);
 #endif
@@ -593,6 +598,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         if constexpr (arch_info.arch == Arch::A64 || target_os_windows) {
             bool changed = fold_packed_bytes(f);
             if constexpr (!target_is_x64) changed |= fold_bit_reverse(f);
+            else if (loops && level >= 3 && !small) changed |= fold_bit_reverse(f, &m);
             if (changed) eliminate_dead_code(f);
             if (loops && level >= 3 && !small) {
                 if (fold_byte_classes(m, f)) compute_rpo(f), compute_dominators(f);
@@ -610,6 +616,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
                 Backend::QuotedScan::lower(f);
                 Backend::ScatterSLP::lower(m, f);
             }
+            Backend::WordLoops::lower_bytes(f);
             Backend::SelectedLoad::lower(f);
             Backend::ScaledAccess::lower(f);
 #endif
