@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "arch/wasm/structure.h"
+#include "arch/rgba.h"
 #ifdef FTL_A64_UNROLL
 #include "arch/a64/word_loops.h"
 #endif
@@ -579,9 +580,14 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         if (reload_constant_loads(m, f)) eliminate_dead_code(f);
         sink_into_arms(f);
         if (drop_stores_of_loaded_values(f)) drop_dead(f), eliminate_dead_code(f);
-        if constexpr (arch_info.arch == Arch::A64) {
+        if constexpr (arch_info.arch == Arch::A64 || target_os_windows) {
             bool changed = fold_packed_bytes(f);
-            if (fold_bit_reverse(f) || changed) eliminate_dead_code(f);
+            if constexpr (!target_is_x64) changed |= fold_bit_reverse(f);
+            if (changed) eliminate_dead_code(f);
+            if (loops && level >= 3 && !small) {
+                if (fold_byte_classes(m, f)) compute_rpo(f), compute_dominators(f);
+                Backend::WordLoops::lower_rgba(f);
+            }
         }
         sink_single_uses(f);
     }

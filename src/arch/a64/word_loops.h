@@ -2,37 +2,12 @@
 #pragma once
 
 #include "ir/builder.h"
-#include "arch/word_loops.h"
+#include "arch/rgba.h"
 #include "ir/neon_vops.h"
 #include "ir/util.h"
 
 namespace Ftl::Backend::WordLoops {
 using namespace IR;
-
-inline Inst* bytes(IRBuilder& ib, Inst* words) {
-    return ib.make(Op::Shl, Ty::I64, {ib.make(Op::ZExt, Ty::I64, {words}), ib.constant(Ty::I64, 2)});
-}
-
-inline Inst* plus(IRBuilder& ib, Inst* base, Inst* delta) {
-    return ib.make(Op::Add, Ty::I64, {base, delta});
-}
-
-// Compare canonical byte ranges, including the last window's right edge.
-// Mask top-byte tags for the test only. Lengths are bounded by 32-bit counts.
-inline Inst* separate(IRBuilder& ib, Inst* a, Inst* n, Inst* b, Inst* m) {
-    Inst* mask = ib.constant(Ty::I64, 0x00ffffffffffffffLL);
-    a = ib.make(Op::And, Ty::I64, {a, mask});
-    b = ib.make(Op::And, Ty::I64, {b, mask});
-    Inst* left = ib.cmp(Op::Ule, plus(ib, a, n), b);
-    Inst* right = ib.cmp(Op::Ule, plus(ib, b, m), a);
-    return ib.make(Op::Or, Ty::I32, {left, right});
-}
-
-inline Inst* splat(IRBuilder& ib, Inst* s) {
-    Inst* v = ib.make(Op::Splat, Ty::V128, {s});
-    v->mem = Ty::I32;
-    return v;
-}
 
 constexpr int groups = 4;
 inline void vectors(const Plan& p, IRBuilder& setup, IRBuilder& loop, Inst* base, Inst* out) {

@@ -18,7 +18,7 @@ inline Inst* index_of(Inst* addr) {
     return ext->op == Op::ZExt && ext->ops[0]->ty == Ty::I32 ? ext->ops[0] : nullptr;
 }
 
-enum class Kind { Window, Histogram, OrderedBytes };
+enum class Kind { Window, Histogram, OrderedBytes, Rgba };
 
 struct Plan {
     CountedLoop c{};
@@ -55,6 +55,44 @@ struct Plan {
             return false;
         ++taps;
         return true;
+    }
+
+    // Match a channel of rounded source-over, without relying on range
+    // metadata. Both products together are <= 65025, t + (t >> 8) <= 65407.
+    static bool channel(Inst* sum, Inst* x, Inst* y, int k) {
+        if (sum->op != Op::Add || !rhs(sum->ops[1], Op::Shr, 8)) return false;
+        Inst* t = sum->ops[0];
+        if (sum->ops[1]->ops[0] != t || !rhs(t, Op::Add, 128)) return false;
+        Inst* products = t->ops[0];
+        if (products->op != Op::Add) return false;
+        Inst *a = products->ops[0], *b = products->ops[1];
+        if (a->op != Op::Mul || b->op != Op::Mul) return false;
+        Inst *alpha = a->ops[1], *inv = b->ops[1];
+        if (!rhs(alpha, Op::Shr, 24) || alpha->ops[0] != x || inv->op != Op::Sub ||
+            !inv->ops[0]->is_const(255) || inv->ops[1] != alpha) return false;
+        auto component = [&](Inst* v, Inst* pixel) {
+            if (!rhs(v, Op::And, 255)) return false;
+            Inst* part = v->ops[0];
+            return k ? rhs(part, Op::Shr, k) && part->ops[0] == pixel : part == pixel;
+        };
+        return component(a->ops[0], x) && component(b->ops[0], y);
+    }
+
+    bool rgba() {
+        if (memory.size() != 3 || !word_load(memory[0]) || !word_load(memory[1])) return false;
+        Inst *x = memory[0], *y = memory[1], *out = memory[2];
+        if (index_of(x->ops[0]) != c.iv || index_of(out->ops[0]) != c.iv) return false;
+        Inst* idx = index_of(y->ops[0]);
+        if (!idx || idx->op != Op::Add || idx->ops[0] != c.iv || idx->ops[1] != c.bound) return false;
+        src = x->ops[0]->ops[0];
+        dst = out->ops[0]->ops[0];
+        if (y->ops[0]->ops[0] != src || src->block == c.body || dst->block == c.body) return false;
+        Inst* v = out->ops[1];
+        if (v->op != Op::Or || v->ops[0]->op != Op::Or || !rhs(v->ops[1], Op::Shl, 16)) return false;
+        Inst *lo = v->ops[0]->ops[0], *mid = v->ops[0]->ops[1], *hi = v->ops[1]->ops[0];
+        return rhs(lo, Op::Or, -16777216) && rhs(lo->ops[0], Op::Shr, 8) && rhs(mid, Op::And, -256) &&
+               rhs(hi, Op::Shr, 8) && channel(lo->ops[0]->ops[0], x, y, 0) &&
+               channel(mid->ops[0], x, y, 8) && channel(hi->ops[0], x, y, 16);
     }
 
     bool window() {
@@ -145,7 +183,9 @@ struct Plan {
                 return false;
         }
         if (memory.empty() || memory.back()->op != Op::Store) return false;
-        if (kind == Kind::Window) {
+        if (kind == Kind::Rgba) {
+            if (!rgba()) return false;
+        } else if (kind == Kind::Window) {
             if (!window()) return false;
         } else {
             // Ordered byte updates preserve the exact footprint. The banked

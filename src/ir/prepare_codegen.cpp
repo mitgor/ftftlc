@@ -76,9 +76,10 @@ bool fold_bit_reverse(Function& f) {
 bool fold_packed_bytes(Function& f) {
     Vec<u32> uses;
     Replacer repl(f);
-    for (Inst* mask : insts_of(f)) {
-        if (mask->op != Op::And || mask->ty != Ty::I32 || !mask->ops[1]->is_const(255)) continue;
-        Inst* shift = mask->ops[0];
+    // A byte may feed several disjoint masks (e.g. data and continuation).
+    // Only narrow when every consumer discards all the higher bits.
+    Vec<u32> masked;
+    for (Inst* shift : insts_of(f)) {
         if (shift->op != Op::Shr || shift->ty != Ty::I32) continue;
         Inst *load = shift->ops[0], *bits = shift->ops[1];
         if (load->op != Op::Load || load->mem != Ty::I32 || load->ty != Ty::I32 || load->mem_signed) continue;
@@ -90,7 +91,14 @@ bool fold_packed_bytes(Function& f) {
         if (lane->op != Op::And || !lane->ops[1]->is_const(3)) continue;
         Inst *index = lane->ops[0], *offset = addr->ops[1];
         if (uses.empty()) count_operand_uses(f, uses);
-        if (uses[load->id] != 1 || uses[shift->id] != 1 || uses[addr->id] != 1) continue;
+        if (uses[load->id] != 1 || uses[addr->id] != 1) continue;
+        if (masked.empty()) {
+            masked.resize(uses.size());
+            for (Inst* u : insts_of(f))
+                if (u->op == Op::And && u->ty == Ty::I32 && u->ops[1]->is_const() && u64(u->ops[1]->imm) <= 255)
+                    ++masked[u->ops[0]->id];
+        }
+        if (!masked[shift->id] || masked[shift->id] != uses[shift->id]) continue;
         if (index->ty == Ty::I32) {
             if (offset->op != Op::Shl || offset->ty != Ty::I64 || !offset->ops[1]->is_const(2) || uses[offset->id] != 1) continue;
             Inst* ext = offset->ops[0];
@@ -108,9 +116,93 @@ bool fold_packed_bytes(Function& f) {
         load->mem = Ty::I8;
         load->tbaa = 0;
         load->set_align(1);
-        repl.set(mask, load);
+        repl.set(shift, load);
     }
+    if (repl.to.empty()) return false;
+    for (Inst* u : insts_of(f))
+        if (u->op == Op::And && u->ops[1]->is_const(255) && repl.resolve(u->ops[0]) != u->ops[0])
+            repl.set(u, repl.resolve(u->ops[0]));
     return repl.apply(f);
+}
+
+// Merge a pair of short-circuit membership tests on an unsigned byte.
+// Only evaluate a bounded expression built entirely from total operations.
+// Use the original shift clamp and 32-bit wraparound for every table entry.
+static bool byte_predicate(Inst* i, Inst*& byte, u32 x, u64& result, int& budget) {
+    if (--budget < 0 || (i->ty != Ty::I32 && i->ty != Ty::I64)) return false;
+    auto eval = [&](int k, u64& out) { return byte_predicate(i->ops[k], byte, x, out, budget); };
+    u64 a, b;
+    if (i->is_const()) result = u64(i->imm);
+    else if (i->op == Op::Load && i->ty == Ty::I32 && i->mem == Ty::I8 && !i->mem_signed) {
+        if (byte && byte != i) return false;
+        byte = i;
+        result = x;
+    } else if (i->op == Op::ZExt && i->ops[0]->ty == Ty::I32) {
+        if (!eval(0, result)) return false;
+    } else if (i->op == Op::Select) {
+        if (!eval(0, a) || !eval(a ? 1 : 2, result)) return false;
+    } else {
+        if (i->ops.size() != 2 || !eval(0, a) || !eval(1, b)) return false;
+        switch (i->op) {
+            case Op::Add: result = a + b; break;
+            case Op::And: result = a & b; break;
+            case Op::Shr:
+                if (b >= (i->ty == Ty::I32 ? 32u : 64u)) return false;
+                result = a >> b;
+                break;
+            case Op::Ult: result = a < b; break;
+            case Op::Eq: result = a == b; break;
+            case Op::Ne: result = a != b; break;
+            default: return false;
+        }
+    }
+    if (i->ty == Ty::I32) result = u32(result);
+    return true;
+}
+
+bool fold_byte_classes(const Module& m, Function& f) {
+    for (Block* b : f.blocks) {
+        if (b->terminator()->op != Op::CondBr) continue;
+        Block *hit = b->succs[0], *other = b->succs[1];
+        if (other == b || hit == other || other->preds.size() != 1 || other->terminator()->op != Op::CondBr ||
+            other->succs[0] != hit || other->succs[1] == hit || hit->count_leading(Op::Phi)) continue;
+        // The second test now runs even on a first-test hit. Require only
+        // speculatable instructions, no memory access, division or effects.
+        bool safe = true;
+        for (Inst* i : other->insts) {
+            switch (i->op) {
+                case Op::Add: case Op::And: case Op::Shr: case Op::ZExt: case Op::Const:
+                case Op::Select: case Op::Ult: case Op::Ne: case Op::Eq: case Op::CondBr: break;
+                default: safe = false;
+            }
+        }
+        if (!safe || other->insts.size() < 7) continue;
+        Inst* byte = nullptr;
+        u8 data[256];
+        for (u32 x = 0; x < 256; ++x) {
+            int budget = 40;
+            u64 a, d;
+            if (!byte_predicate(b->terminator()->ops[0], byte, x, a, budget) || !byte ||
+                !byte_predicate(other->terminator()->ops[0], byte, x, d, budget)) {
+                safe = false;
+                break;
+            }
+            data[x] = a || d;
+        }
+        if (!safe) continue;
+        IRBuilder ib = IRBuilder(f).before_terminator(b);
+        Inst* base = ib.make(Op::GlobalAddr, Ty::I64);
+        set_imm(base, pool_constant(m, f, data, 256));
+        Inst* addr = ib.make(Op::Add, Ty::I64, {base, ib.make(Op::ZExt, Ty::I64, {byte})});
+        Inst* member = ib.load(Ty::I32, Ty::I8, addr);
+        set_operand(other->terminator(), 0, ib.cmp(Op::Ne, member, ib.constant(Ty::I32, 0)));
+        set_operand(b->terminator(), 0, ib.constant(Ty::I32, 0));
+        fold_constant_branches(f);
+        simplify_cfg(f);
+        eliminate_dead_code(f);
+        return true;
+    }
+    return false;
 }
 
 void rebase_on_increment(Function& f) {

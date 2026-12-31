@@ -166,6 +166,7 @@ bool fold_ranged_checks(Function& f);
 void expand_ovf(Function& f);
 bool fold_bit_reverse(Function& f);
 bool fold_packed_bytes(Function& f);
+bool fold_byte_classes(const Module& m, Function& f);
 bool carry_loop_values(Function& f);
 bool lower_target_ops(Function& f, bool optimized = true);
 inline constexpr i64 fp_to_u64 = 1, fp_to_u64_saturated = 2, fp_to_i64_saturated = 3;
