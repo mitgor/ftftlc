@@ -2,7 +2,7 @@
 
 [All 15 results](results.md) · [Raw counters and hashes](performance.json) · [Escape disassembly](escape.asm) · [Backend source](../../src/arch/byte_tables.h)
 
-This report covers the URI escape change. See the [subsequent Q8 study](q8/README.md) for early vector stores and the [NGINX hash study](hash/README.md) for the latest [15-workload results](hash/results.md).
+This report covers the URI escape change. Later studies cover [Q8 stores](q8/README.md), [NGINX hashing](hash/README.md) and [FFmpeg SAD load order](sad/README.md). See the [latest 15-workload results](sad/results.md).
 
 ## NGINX URI escaping
 

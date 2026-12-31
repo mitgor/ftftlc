@@ -174,7 +174,8 @@ def tables(lines, stats, focus, rounds=None):
             for k in ("previous", "ftftlc")
         ]
         values.append(saved("ftftlc", "previous"))
-        lines.append(f"| {title} | " + " | ".join(f"{v:.1f}%" for v in values) + " |")
+        cells = ("0.0%" if abs(v) < 0.05 else f"{v:.1f}%" for v in values)
+        lines.append(f"| {title} | " + " | ".join(cells) + " |")
     for key, title, fmt in [
         ("cycles", "Median cycles per call", ",.0f"),
         ("instructions", "Median retired instructions per call", ",.0f"),
