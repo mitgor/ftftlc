@@ -27,20 +27,18 @@ inline void tree(Function& f, Block* test, Block* single, Block* both, Block* jo
         return;
     if (left->block != test || right->block != test || root->ty != Ty::I32 || test->succs[0] != both) return;
     Inst* bound = cmp->ops[1];
-    // Recover the original extent of a shrinking range to avoid changing
-    // strategies partway through a large input.
+    // Confirm a shrinking bound and dispatch on its current value.
     if (bound->op != Op::Phi || bound->ops.size() != 2) return;
     Inst* n = bound->ops[0];
     if (n->op != Op::Phi || n->ops.size() != 2 || n->ops[1] != bound || n->ops[0]->op != Op::Arg ||
         !rhs(bound->ops[1], Op::Add, -1) || bound->ops[1]->ops[0] != n)
         return;
-    Inst* length = n->ops[0];
-    if (length->ty != Ty::I32) return;
+    if (bound->ty != Ty::I32) return;
     // Bound the cloned region and exclude instructions with implicit
     // control flow or live-outs that would need a new merge.
     Vec<Block*> body = {test, single, both, join, latch};
     auto inside = [&](Block* p) { return contains(body, p); };
-    if (inside(pre) || inside(exit) || pre == exit || !dominates(length->block, pre)) return;
+    if (inside(pre) || inside(exit) || pre == exit || inside(bound->block) || !dominates(bound->block, pre)) return;
     for (Block* p : body) {
         if (p->insts.size() > 32 || p->in_handler) return;
         for (Inst* i : p->insts)
@@ -62,10 +60,10 @@ inline void tree(Function& f, Block* test, Block* single, Block* both, Block* jo
     }
     pre->take_last();
     IRBuilder ib(f, pre);
-    // On a Ryzen 9950X3D, repeated random trees crossed over near
-    // 2.8k nodes. This is a cost heuristic only. Both paths are exact.
-    constexpr int max_branch_nodes = 2816;
-    ib.end(ib.cmp(Op::Ule, length, ib.constant(Ty::I32, max_branch_nodes)), test, map[test->id]);
+    // Limit the number of descents using data-dependent branches even
+    // for very large initial extents. Both strategies are exact.
+    constexpr int max_branch_nodes = 2304;
+    ib.end(ib.cmp(Op::Ule, bound, ib.constant(Ty::I32, max_branch_nodes)), test, map[test->id]);
     Block* take = f.new_block();
     both->take_last();
     IRBuilder(f, both).end(pick->ops[0], take, join);
@@ -88,25 +86,39 @@ inline void tree(Function& f, Block* test, Block* single, Block* both, Block* jo
                 check->ops[0]->ops[0]->ops[0] == root->ops[0])
                 first = check->ops[0];
         }
+        bool adjacent = first && pre->preds[0]->succs[0] == pre;
         if (!first) {
             auto setup = IRBuilder(f).before_terminator(pre);
             auto start = setup.make(Op::Shl, Ty::I32, {root->ops[0], setup.constant(Ty::I32, 1)});
             first = setup.make(Op::Add, Ty::I32, {start, setup.constant(Ty::I32, 1)});
         }
-        Inst* child = IRBuilder(f).after_phis(test).make(Op::Phi, Ty::I32, {first, tail->ops[0]});
-        auto access = IRBuilder(f).before_terminator(test);
-        Inst* ext = access.make(Op::ZExt, Ty::I64, {child});
-        Inst* off = access.make(Op::Shl, Ty::I64, {ext, access.constant(Ty::I64, 2)});
-        Inst* addr = access.make(Op::Add, Ty::I64, {a->ops[0]->ops[0], off});
-        Inst* always = access.load(Ty::I32, Ty::I32, addr);
-        always->set_align(1);
-        set_operand(right, 0, child);
-        set_operand(right, 1, IRBuilder(f).entry_const(Ty::I32, 1));
-        Replacer repl(f);
-        repl.set(left, child);
-        repl.set(a, always);
-        repl.set(value->ops[1 - k], always);
-        repl.apply(f);
+        auto carry = [&](Block* header, Inst* next, Inst* firstIndex, Inst* second, Inst* firstLoad, Inst* singleLoad,
+                         Inst* secondLoad) {
+            Inst* child = IRBuilder(f).after_phis(header).make(Op::Phi, Ty::I32, {first, next});
+            auto access = IRBuilder(f).before_terminator(header);
+            Inst* ext = access.make(Op::ZExt, Ty::I64, {child});
+            Inst* off = access.make(Op::Shl, Ty::I64, {ext, access.constant(Ty::I64, 2)});
+            Inst* addr = access.make(Op::Add, Ty::I64, {a->ops[0]->ops[0], off});
+            Inst* always = access.load(Ty::I32, Ty::I32, addr);
+            always->set_align(1);
+            set_operand(second, 0, child);
+            set_operand(second, 1, IRBuilder(f).entry_const(Ty::I32, 1));
+            // Both incoming edges proved the left index strictly below an
+            // unsigned 32-bit bound. The right index cannot wrap. Keep its
+            // load on the original edge, even with adjacent addressing.
+            if (adjacent) {
+                auto ir = IRBuilder(f).before(secondLoad);
+                set_operand(secondLoad, 0, ir.offset(WordLoops::plus(ir, a->ops[0]->ops[0], off), 4));
+            }
+            Replacer repl(f);
+            repl.set(firstIndex, child);
+            repl.set(firstLoad, always);
+            repl.set(singleLoad, always);
+            repl.apply(f);
+        };
+        Inst* one = value->ops[1 - k];
+        carry(map[test->id], vm.get(tail->ops[0]), vm.get(left), vm.get(right), vm.get(a), vm.get(one), vm.get(b));
+        carry(test, tail->ops[0], left, right, a, one, b);
         // A missing second child and an unsuccessful comparison take
         // exactly the same path after lifting the left load.
         both->succs.replace(join, single);

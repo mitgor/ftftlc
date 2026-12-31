@@ -30,7 +30,7 @@ static Inst* reverse_input(Inst* v) {
     return p ? reverse_stage(p, 1, 0x5555) : nullptr;
 }
 
-bool fold_bit_reverse(Function& f) {
+bool fold_bit_reverse(Function& f, const Module* tables) {
     Vec<Pair<Inst*, Inst*>> matches;
     for (Inst* i : insts_of(f)) {
         if (i->ty != Ty::I32) continue;
@@ -56,11 +56,35 @@ bool fold_bit_reverse(Function& f) {
                 if (Inst* x = reverse_input(r->ops[0])) matches.push_back({i, x});
         }
     }
+    Replacer bytes(f);
     for (auto [i, x] : matches) {
         IRBuilder ib = IRBuilder(f).before(i);
         if (i->op == Op::Shr) {
             Inst* bit = ib.make(Op::Shr, Ty::I32, {x, ib.constant(Ty::I32, 8)});
             set_form(i, Op::And, {bit, ib.constant(Ty::I32, 1)});
+            i->drop_ub_flags();
+            continue;
+        }
+        if (tables) {
+            // x86 has no scalar RBIT. Use one byte lookup for each live byte.
+            u8 table[256] = {};
+            for (int j = 0; j < 256; ++j)
+                for (int k = 0; k < 8; ++k)
+                    table[j] |= ((j >> k) & 1) << (7 - k);
+            Inst* base = ib.make(Op::GlobalAddr, Ty::I64);
+            set_imm(base, pool_constant(*tables, f, table, 256));
+            auto address = [&](Inst* v) {
+                Inst* byte = ib.make(Op::And, Ty::I32, {v, ib.constant(Ty::I32, 255)});
+                return ib.make(Op::Add, Ty::I64, {base, ib.make(Op::ZExt, Ty::I64, {byte})});
+            };
+            Inst* low = ib.load(Ty::I32, Ty::I8, address(x));
+            if (i->op == Op::Or) {
+                Inst* high = ib.make(Op::Shr, Ty::I32, {x, ib.constant(Ty::I32, 8)});
+                Inst* bits = ib.make(Op::Shl, Ty::I32, {low, ib.constant(Ty::I32, 8)});
+                set_form(i, Op::Or, {bits, ib.load(Ty::I32, Ty::I8, address(high))});
+            } else {
+                bytes.set(i, low);
+            }
             i->drop_ub_flags();
             continue;
         }
@@ -70,6 +94,7 @@ bool fold_bit_reverse(Function& f) {
         set_form(i, Op::Shr, {rev, shift});
         i->drop_ub_flags();
     }
+    if (!bytes.to.empty()) bytes.apply(f);
     return !matches.empty();
 }
 

@@ -229,9 +229,28 @@ def main():
         "",
         *table(costs, ".3f"),
     ]
+    heap = read("heap-trace")
+    assert heap["binaries"] == extra["binaries"]
+    assert set(heap["totals"]) == {n for n in costs if n.startswith("heap-")}
+    counts = {}
+    for name in sorted(heap["totals"]):
+        records = heap["totals"][name]
+        assert set(records) == set(COMPILERS)
+        counts[name] = {}
+        for cc, pairs in records.items():
+            assert len(pairs) == 3 and all(b > a > 0 for a, b in pairs)
+            counts[name][cc] = median((b - a) / 256 for a, b in pairs)
+    lines += [
+        "",
+        "### Additional heapsort instructions",
+        "",
+        "Estimated dynamic instructions per sort from [three paired traces](heap-trace.json) of each timed executable. The numeric suffix is the array length.",
+        "",
+        *table(counts, ",.0f"),
+    ]
     save(D / "summary.md", "\n".join(lines) + "\n")
     print(
-        "Verified 80 native results, 40 instruction traces and 48 additional measurements."
+        "Verified 80 native results, 64 instruction estimates and 48 additional measurements."
     )
 
 

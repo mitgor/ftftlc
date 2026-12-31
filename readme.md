@@ -2,13 +2,17 @@
 
 **Faster Than Faster Than Light** is an experimental C23 and C++23 compiler fork of [FTLC 0.5.9](https://github.com/rysana-os/ftlc/tree/299d60406e75694077feeba827a2e2b1acdf859a). Its Apple Silicon, Windows x64 and 32-bit code generation paths optimize packed data, variable-length fields, bounded byte comparisons and CRC loops.
 
-[Build](#build) · [Benchmark methods](benchmarks/README.md) · [Native results CSV](study/windows/results/native.csv) · [Cross-platform results](benchmarks/extended/results/suite.csv) · [Platform guides](#documentation)
+[Download 0.1](https://github.com/mitgor/ftftlc/releases/tag/v0.1.0) · [Build](#build) · [Benchmark methods](benchmarks/README.md) · [Native results CSV](study/windows/results/native.csv) · [Cross-platform results](benchmarks/extended/results/suite.csv) · [Platform guides](#documentation)
 
 ## Native benchmarks on Windows and Apple Silicon
 
 [Timing, instruction and cycle tables](study/windows/results/summary.md) · [Assembly and methodology](study/windows/README.md) · [Reproduce the measurements](study/windows/README.md#reproduce)
 
-FTFTLC had the lowest median CPU time on **8 of 10 Windows workloads**. It sorted the standard 1,024-element heap in **4.628 µs**, 3.45% less CPU time than GCC. GCC won the additional heap tests near 2,816 elements, and Clang won at 4,096. FIR uses four independent AVX2 accumulators. The JSON scanner classifies 32 bytes at once and the lookup loop folds address arithmetic into its loads. Fluid dynamics packs the four opposing pairs in each lattice cell. GCC led on gzip. GCC and Clang were effectively tied for histogram.
+On the Ryzen 9 9950X3D, FTFTLC recorded the lowest median process CPU time on **all ten standard workloads** and the lowest estimated instruction count on **nine**. Clang used fewer instructions on lookup. These results apply to the repeated inputs and compiler defaults tested here.
+
+* **Histogram** took 2.224 µs, 13.7% less CPU time than GCC and 13.8% less than Clang. The x64 loop loads four bytes directly and keeps their counter updates in order.
+* **Gzip** took 70.488 µs, 33.8% less than GCC and 41.1% less than Clang. Processing eight checksum bytes together reduces serial lookups. The complete worker grew by 9.5 KiB.
+* **Heapsort** took 4.582 µs for the standard 1,024 elements. At 4,096 elements the additional test took 45.212 µs, 16.3% less than Clang and 61.1% less than GCC. The compiler changes its child selection strategy as the heap shrinks. [All sizes and instruction counts](study/windows/results/summary.md#additional-windows-inputs) show how the gap changes with the input.
 
 ![CPU time on Windows Ryzen and Apple M4 Max](study/windows/results/cpu_us.svg)
 
@@ -19,16 +23,16 @@ Each result is median process CPU time in **µs per complete task**. Lower is be
 <!-- windows-native -->
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **4.628** | 15.614 | 11.054 | 4.794 |
-| FIR | **1.294** | 8.949 | 6.321 | 11.029 |
-| Fluid | **13.425** | 18.513 | 20.650 | 19.203 |
-| JSON scan | **3.003** | 9.722 | 7.274 | 7.064 |
-| Lookup | **2.047** | 2.584 | 2.353 | 2.525 |
-| Decimal | **2.949** | 6.196 | 4.950 | 5.639 |
-| Histogram | 3.049 | 3.048 | **2.561** | 2.567 |
-| Gzip | 115.825 | 129.408 | 118.733 | **105.647** |
-| Composite | **0.683** | 3.863 | 1.467 | 3.685 |
-| Varints | **2.117** | 4.084 | 3.306 | 5.154 |
+| Heapsort | **4.582** | 15.632 | 11.074 | 4.819 |
+| FIR | **1.289** | 8.946 | 6.304 | 11.020 |
+| Fluid | **13.410** | 18.563 | 20.596 | 19.101 |
+| JSON scan | **3.002** | 9.686 | 7.278 | 7.037 |
+| Lookup | **2.049** | 2.575 | 2.351 | 2.521 |
+| Decimal | **2.948** | 6.191 | 4.933 | 5.642 |
+| Histogram | **2.224** | 3.064 | 2.580 | 2.578 |
+| Gzip | **70.488** | 130.285 | 119.675 | 106.462 |
+| Composite | **0.683** | 3.868 | 1.466 | 3.685 |
+| Varints | **2.118** | 4.065 | 3.296 | 5.129 |
 <!-- windows-native -->
 
 [See dynamic instructions on both hosts](study/windows/results/instructions.svg) and [download all measurements](study/windows/results/native.csv), including wall time, variability, scheduling share and Apple performance-core share. Windows cycle units come from the OS. Its instruction counts come from separate DynamoRIO runs. The Mac had substantial concurrent load. See the [additional Windows inputs](study/windows/results/summary.md#additional-windows-inputs) for heap size, key distribution and input order effects.
@@ -87,6 +91,8 @@ Apple counts are rounded medians of hardware instructions retired by a native wo
 
 ## Build
 
+[Release 0.1](https://github.com/mitgor/ftftlc/releases/tag/v0.1.0) includes both tools for all four hosts. Its [measurements](https://github.com/mitgor/ftftlc/blob/v0.1.0/study/windows/results/summary.md) predate the latest Windows optimizations. Build from this checkout for the results above.
+
 The build scripts fetch FTLC 0.5.9 if needed and verify the host bootstrap against [checksums.txt](checksums.txt). Use the script for your host from the checkout root. The optional second command compiles your own source.
 
 | Host | Build FTFTLC | Compile a C program |
@@ -95,7 +101,7 @@ The build scripts fetch FTLC 0.5.9 if needed and verify the host bootstrap again
 | Linux x86-64 or ARM64 | `sh build-linux.sh` | `build/ftftlc -O3 hello.c -o hello` |
 | Windows x64 PowerShell | `./build-windows.ps1` | `./build/ftftlc.exe -O3 hello.c -o hello.exe` |
 
-The x64 bootstrap requires AVX2 and BMI2. [Build options and examples](docs/ftftlc.md) cover local bootstrap files and compiling in one command. On macOS and Linux, `sh build.sh` selects the native host automatically and also builds `build/ftftlc-ilp32` for IA-32 and embedded targets. The exporter supports a restricted freestanding integer subset. Use a matching `llc`, linker and target startup code to produce a binary.
+The x64 bootstrap requires AVX2 and BMI2. [Build options and examples](docs/ftftlc.md) cover local bootstrap files and compiling in one command. On macOS and Linux, `sh build.sh` selects the native host automatically and also builds `build/ftftlc-ilp32` for IA-32 and embedded targets. On Windows use `./build-windows.ps1 -ExportILP32` to include the exporter. The exporter supports a restricted freestanding integer subset. Use a matching `llc`, linker and target startup code to produce a binary.
 
 ```sh
 build/ftftlc-ilp32 -S -O3 --emit-ia32=i486 build/hello.c > build/i486.ll

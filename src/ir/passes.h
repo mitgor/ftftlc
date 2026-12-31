@@ -164,7 +164,7 @@ bool fold_dominated_branches(Function& f, bool null_facts, bool* signs = nullptr
 bool fold_loop_bound_compares(Function& f);
 bool fold_ranged_checks(Function& f);
 void expand_ovf(Function& f);
-bool fold_bit_reverse(Function& f);
+bool fold_bit_reverse(Function& f, const Module* tables = nullptr);
 bool fold_packed_bytes(Function& f);
 bool fold_byte_classes(const Module& m, Function& f);
 bool carry_loop_values(Function& f);
