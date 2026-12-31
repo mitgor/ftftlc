@@ -119,7 +119,7 @@ struct Expansion {
         }
         // Every remaining input produces at least one byte. Leave three
         // or more scalar iterations to overwrite all extra store bytes.
-        constexpr int width = 8;
+        constexpr int width = target_is_x64 ? 4 : 8;
         Block* wide = f.new_block();
         pre->take_last();
         IRBuilder init(f, pre), loop(f, wide);
@@ -146,20 +146,29 @@ struct Expansion {
             words[k] = loop.load(Ty::I32, Ty::I32, plus(loop, table, bytes(loop, x)));
         }
         Inst* shift = loop.constant(Ty::I32, 24);
-        // Compute each pair's total length independently. Only the sum
-        // advances the loop-carried cursor, halving its dependency chain.
         auto store = [&](Inst* index, Inst* word) {
             Inst* addr = plus(loop, dst, loop.make(Op::ZExt, Ty::I64, {index}));
             loop.store(Ty::I32, addr, word)->set_align(1);
         };
-        for (int k = 0; k < width; k += 2) {
-            Inst* a = loop.make(Op::Shr, Ty::I32, {words[k], shift});
-            Inst* b = loop.make(Op::Shr, Ty::I32, {words[k + 1], shift});
-            Inst* both = loop.make(Op::Add, Ty::I32, {a, b});
-            Inst* second = loop.make(Op::Add, Ty::I32, {out, a});
-            store(out, words[k]);
-            store(second, words[k + 1]);
-            out = loop.make(Op::Add, Ty::I32, {out, both});
+        if constexpr (target_is_x64) {
+            // Store before shifting to reuse the same x64 register for
+            // the length. Four entries keep the live set small.
+            for (Inst* word : words) {
+                store(out, word);
+                Inst* len = loop.make(Op::Shr, Ty::I32, {word, shift});
+                out = loop.make(Op::Add, Ty::I32, {out, len});
+            }
+        } else {
+            // Pair lengths to shorten the loop-carried dependency on AArch64.
+            for (int k = 0; k < width; k += 2) {
+                Inst* a = loop.make(Op::Shr, Ty::I32, {words[k], shift});
+                Inst* b = loop.make(Op::Shr, Ty::I32, {words[k + 1], shift});
+                Inst* both = loop.make(Op::Add, Ty::I32, {a, b});
+                Inst* second = loop.make(Op::Add, Ty::I32, {out, a});
+                store(out, words[k]);
+                store(second, words[k + 1]);
+                out = loop.make(Op::Add, Ty::I32, {out, both});
+            }
         }
         Inst* next = loop.offset(j, width);
         add_operand(j, next);
@@ -188,7 +197,7 @@ inline Inst* bitmap(const Module& m, Function& f, Inst* test) {
     if (!data) return nullptr;
     u8 table[256];
     for (int k = 0; k < 256; ++k) table[k] = (data[k / 8] >> (k & 7)) & 1;
-#ifdef FTL_ARCH_A64
+#if defined(FTL_ARCH_A64) || defined(FTL_OS_WINDOWS)
     Expansion plan{};
     if (plan.match(m, test->block, key, load)) plan.emit(m, f, table);
 #endif

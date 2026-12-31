@@ -37,18 +37,30 @@ with TemporaryDirectory() as work:
         suite / "edges.c",
         suite / "edges.cpp",
         Path("study/windows/byte_variants.c"),
+        Path("study/apple_neon/windows.c"),
+        Path("study/windows/signed_dot.c"),
     ):
         check_outputs(tmp, source)
+    for name, token in [("signed_dot", "vpmaddubsw"), ("escape_bounds", "0x55555555")]:
+        exe = tmp / (name + ".exe")
+        compile_one(cc, "-O3", f"study/windows/{name}.c", exe)
+        sp.run([exe], check=True, timeout=30, stdout=sp.DEVNULL)
+        dis = sp.check_output([objdump, "-d", "--no-show-raw-insn", exe], text=True)
+        if token not in dis:
+            raise RuntimeError(f"{name} missed the optimized path")
+        print("PASS", name, "optimized path")
     exe = tmp / "reductions.exe"
     compile_one(cc, "-O3", suite / "check.c", exe)
     sp.run([exe], check=True, timeout=30)
     for lang, required in [
-        ("c", ["vpsadbw", "vphaddd", "0xe1781"]),
+        ("c", ["vpsadbw", "vphaddd", "0xe1781", "0x55555555"]),
         (
             "cpp",
             [
                 "vphaddd",
-                "vpmovsxbw",
+                "vpmaddubsw",
+                "vpsubd",
+                "vpsubw",
                 "vpmaddwd",
                 "vpmovzxbw",
                 "vpunpcklwd",

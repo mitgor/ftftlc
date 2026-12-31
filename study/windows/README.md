@@ -2,9 +2,9 @@
 
 [Results](results/summary.md) · [CPU chart](results/cpu_us.svg) · [Instruction chart](results/instructions.svg) · [CSV](results/native.csv) · [Windows samples](results/windows.json) · [Instruction estimates](results/trace.json) · [Apple measurements](../apple_neon/README.md)
 
-The [Windows byte-loop study](bytes.md) covers the five new workloads, including the AVX2 Sobel and Q8 loops and the four-byte hash update. The [standard tables](results/summary.md) include all 15 tasks at plain `-O3` on a Ryzen 9 9950X3D. A [second run](results/summary.md#windows-avx2-comparison) enables AVX2 and BMI2 for Clang and GCC on the five new tasks. Both x64 FTLC compilers already require these features.
+The [new x64 assembly study](simd.md) covers shared Sobel differences, signed Q8 dot products and packed URI escaping. The [first Windows study](bytes.md) covers the four-byte hash update and block SAD. The [standard tables](results/summary.md) include all 15 tasks at plain `-O3` on a Ryzen 9 9950X3D. A [second run](results/summary.md#windows-avx2-comparison) enables AVX2 and BMI2 for Clang and GCC on the five new tasks. Both x64 FTLC compilers already require these features.
 
-All 15 Windows rows were measured again. The original [ten-task worker](../../benchmarks/native10/worker.c) compiled by FTFTLC still matches the 0.2 executable byte for byte. The two additional workers changed. The lookup and decimal control and the input sensitivity runs below are from [0.2](https://github.com/mitgor/ftftlc/tree/v0.2.0/study/windows/results).
+All 15 Windows rows were measured again. The original [ten-task worker](../../benchmarks/native10/worker.c) compiled by FTFTLC still matches the 0.2 executable byte for byte. The two additional workers changed. After integrating the [Apple hash update](https://github.com/mitgor/ftftlc/commit/b52b4fc), the [final Windows rebuild](results/rebuild.json) reproduced all three timed executables byte for byte. Its short smoke samples are excluded from the timing tables. The [separate comparison with PR #7](results/summary.md#windows-byte-loops-before-and-after) checks those workers against their previous builds. The lookup and decimal control and the input sensitivity runs below are from [0.2](https://github.com/mitgor/ftftlc/tree/v0.2.0/study/windows/results).
 
 ## What changed in 0.2
 
@@ -181,7 +181,7 @@ Follow the [Apple build, timing and control steps](../apple_neon/README.md#measu
 
 ### Windows
 
-Use the same generated `build/codec.c` and `build/native10/fixtures` as on macOS. Put the pinned upstream bootstrap at `ftlc.exe` in the scratch checkout and unpack the exact toolchains in the paths described above. The existing controller expects the new driver at the checkout root.
+Use the same generated `build/codec.c` and `build/native10/fixtures` as on macOS. Put the pinned upstream bootstrap at `ftlc.exe` in the scratch checkout and unpack the exact toolchains in the paths described above. The controller expects the new driver at the checkout root. To reproduce the two-worker control, first build [PR #7](https://github.com/mitgor/ftftlc/tree/bfb3aa2) in a separate checkout with the same bootstrap. Save its driver here as `build/before8.exe`.
 
 ```powershell
 ./build-windows.ps1 -Bootstrap ./ftlc.exe -Compile @('-O3','study/windows/verify.c','-o','build/verify.exe')
@@ -190,11 +190,16 @@ Copy-Item build/ftftlc.exe ./ftftlc.exe
 python study/windows/check_probes.py
 python study/windows/check_bytes.py
 python study/cycles/measure.py --labels ftftlc ftlc clang gcc --names lookup decimal heapsort fir fluid structural histogram gzip composite varints
+python benchmarks/standard.py --labels ftftlc --previous build/before8.exe --names q8 sobel sad nginx_hash nginx_escape
+Copy-Item build/standard/run.json build/standard/byte-control.json -Force
 python benchmarks/standard.py --names q8 sobel sad nginx_hash nginx_escape
 ./benchmarks/native10/count.ps1
 python study/cycles/trace_windows.py
 python study/windows/trace_compute.py
+python study/windows/trace_compute.py --control
 python study/windows/avx2.py
+python study/windows/recheck.py
+python benchmarks/standard.py --smoke --labels ftftlc
 llvm-mingw-20261215-ucrt-x86_64/bin/llvm-objdump.exe -d --no-show-raw-insn build/cycles/ftftlc.exe
 ```
 
@@ -206,4 +211,4 @@ Run the commands from the repository root. The AVX2 comparison reads the manifes
 
 ### Offline report
 
-Run `python3 study/windows/publish.py` to verify the committed results offline. To update the Windows results, copy `windows.json` and `trace.json` from `build/cycles`, `compute-trace.json` from `build/standard`, and `avx2.json` from `build/avx2` into `study/windows/results`. Save `build/standard/run.json` there as `compute.json`. Keep the earlier AVX2 trial (`avx2-unbatched.json`) and the separate 0.2 control and sensitivity files intact. Run `python3 study/windows/publish.py --write` to regenerate the charts, tables, CSV and both root tables. The publication checks pin the archived workers and require the ten-task FTFTLC worker to still match 0.2.
+Run `python3 study/windows/publish.py` to verify the committed results offline. To update the Windows results, copy `windows.json` and `trace.json` from `build/cycles`, `compute-trace.json`, `byte-control.json`, `nginx-repeat.json` and `byte-control-trace.json` from `build/standard`, and `avx2.json` from `build/avx2` into `study/windows/results`. Save `build/standard/run.json` there as `compute.json` and `build/standard/smoke.json` as `rebuild.json`. Keep the earlier AVX2 trial (`avx2-unbatched.json`) and the separate 0.2 control and sensitivity files intact. Run `python3 study/windows/publish.py --write` to regenerate the charts, tables, CSV and both root tables. The publication checks pin the archived workers and require the ten-task FTFTLC worker to still match 0.2.

@@ -18,6 +18,27 @@ inline Inst* vec(IRBuilder& ib, i64 enc, InitList<Inst*> ops, Ty lane) {
     return v;
 }
 
+inline Inst* ymm_op(IRBuilder& loop, i64 enc, InitList<Inst*> ops, Ty lane) {
+    Inst* v = loop.make(Op::VOp, Ty::V256, ops);
+    v->imm = enc;
+    v->mem = lane;
+    return v;
+}
+
+inline void store_interleaved(IRBuilder& loop, Inst* p, Inst* a, Inst* b) {
+    // VPUNPCK works independently in each 128-bit half. Store
+    // low and high groups at their original interleaved offsets.
+    constexpr i64 flags = vop_l256 | vop_d256 | vop_x256 | vop_y256;
+    for (int k = 0; k < 2; ++k) {
+        Inst* z = ymm_op(loop, flags | (k ? 0x69 : 0x61), {a, b}, Ty::I16);
+        for (int h = 1; h >= 0; --h) {
+            Inst* half = vec(loop, h ? x86_vop_high128 : x86_vop_low128, {z}, Ty::I16);
+            Inst* words = ymm_op(loop, x86_vop_pmovx_ymm(true, 3), {half}, Ty::I32);
+            loop.store(Ty::V256, loop.offset(p, 32 * k + 64 * h), words)->set_align(1);
+        }
+    }
+}
+
 // Two interleaved word results, each a bounded linear combination of
 // unsigned bytes in sliding windows. Track the absolute sum of coefficients
 // so all intermediate results, including differences, fit signed halfwords.
@@ -118,12 +139,6 @@ struct Window {
         } else {
             p = loop.make(Op::Phi, Ty::I64, {out});
         }
-        auto ymm = [&](i64 enc, InitList<Inst*> ops, Ty lane) {
-            Inst* v = loop.make(Op::VOp, Ty::V256, ops);
-            v->imm = enc;
-            v->mem = lane;
-            return v;
-        };
         ValueMap made;
         auto lanes = [&](auto&& self, Inst* x) -> Inst* {
             if (Inst* r = made.find(x)) return r;
@@ -134,7 +149,7 @@ struct Window {
                 if constexpr (avx) {
                     Inst* bytes = loop.load(Ty::V128, Ty::V128, ptr);
                     bytes->set_align(1);
-                    v = ymm(x86_vop_pmovx_ymm(false, 0), {bytes}, Ty::I16);
+                    v = ymm_op(loop, x86_vop_pmovx_ymm(false, 0), {bytes}, Ty::I16);
                 } else {
                     // Load exactly eight bytes into a D register, with no FP arithmetic.
                     Inst* word = loop.load(Ty::F64, Ty::F64, ptr);
@@ -155,17 +170,7 @@ struct Window {
         Inst* a = lanes(lanes, stores[0]->ops[1]);
         Inst* b = lanes(lanes, stores[1]->ops[1]);
         if constexpr (avx) {
-            // VPUNPCK works independently in each 128-bit half. Store
-            // low and high groups at their original interleaved offsets.
-            constexpr i64 flags = vop_l256 | vop_d256 | vop_x256 | vop_y256;
-            for (int k = 0; k < 2; ++k) {
-                Inst* z = ymm(flags | (k ? 0x69 : 0x61), {a, b}, Ty::I16);
-                for (int h = 0; h < 2; ++h) {
-                    Inst* half = vec(loop, h ? x86_vop_high128 : x86_vop_low128, {z}, Ty::I16);
-                    Inst* words = ymm(x86_vop_pmovx_ymm(true, 3), {half}, Ty::I32);
-                    loop.store(Ty::V256, loop.offset(p, 32 * k + 64 * h), words)->set_align(1);
-                }
-            }
+            store_interleaved(loop, p, a, b);
             Inst* step = loop.offset(j, 16);
             add_operand(j, loop.make(Op::Select, Ty::I64, {loop.cmp(Op::Ult, step, stop), step, stop}));
             loop.end(loop.cmp(Op::Ult, j, stop), wide, c.body);

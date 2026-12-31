@@ -75,6 +75,8 @@ struct Differences {
     // Window::match already bounds the sum of absolute weights by 128.
     // Reassociation and pairing can only decrease that bound.
     void emit(Function& f, const Window& w) {
+        constexpr bool avx = target_has_x86_vector_ops;
+        constexpr int halves = avx ? 1 : 2;
         const auto& c = w.c;
         Block* wide = f.new_block();
         c.pre->take_last();
@@ -103,22 +105,28 @@ struct Differences {
                 return v;
             };
             auto op = [&](Op code, Inst* a, Inst* b) {
-                Inst* v = loop.make(code, Ty::V128, {a, b});
+                Inst* v = loop.make(code, avx ? Ty::V256 : Ty::V128, {a, b});
                 v->mem = Ty::I16;
                 return v;
             };
-            Inst* delta[2][12]{};
+            Inst* delta[halves][12]{};
             for (usize t = 0; t < terms.size(); ++t) {
                 if (!terms[t].load) continue;
                 Inst *x = load(terms[t].load), *y = load(terms[t].minus);
-                for (int h = 0; h < 2; ++h) {
+                for (int h = 0; h < halves; ++h) {
+                    if constexpr (avx) {
+                        Inst* a = ymm_op(loop, x86_vop_pmovx_ymm(false, 0), {x}, Ty::I16);
+                        Inst* b = ymm_op(loop, x86_vop_pmovx_ymm(false, 0), {y}, Ty::I16);
+                        delta[h][t] = op(Op::Sub, a, b);
+                        continue;
+                    }
                     i64 enc = h ? neon_vop_extend_high(true, 0) : x86_vop_pmovx_xmm(false, 0);
                     Inst* a = vec(loop, enc, {x}, Ty::I16);
                     Inst* b = vec(loop, enc, {y}, Ty::I16);
                     delta[h][t] = op(Op::Sub, a, b);
                 }
             }
-            for (int h = 0; h < 2; ++h) {
+            for (int h = 0; h < halves; ++h) {
                 Inst* sums[2]{};
                 for (int k = 0; k < 2; ++k)
                     for (int sign : {1, -1})
@@ -129,6 +137,10 @@ struct Differences {
                             if (m > 1) v = op(Op::Shl, v, loop.constant(Ty::I32, std::countr_zero(u32(m))));
                             sums[k] = sums[k] ? op(sign > 0 ? Op::Add : Op::Sub, sums[k], v) : v;
                         }
+                if constexpr (avx) {
+                    store_interleaved(loop, loop.offset(out, 8 * at), sums[0], sums[1]);
+                    continue;
+                }
                 for (int k = 0; k < 2; ++k) {
                     Inst* z = vec(loop, neon_vop_permute(1, k ? 7 : 3), {sums[0], sums[1]}, Ty::I16);
                     for (int hi = 0; hi < 2; ++hi) {
