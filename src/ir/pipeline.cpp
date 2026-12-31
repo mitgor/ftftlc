@@ -9,14 +9,15 @@
 
 #include "arch/wasm/structure.h"
 #include "arch/rgba.h"
-#ifdef FTL_ARCH_A64
-#include "arch/a64/scatter_slp.h"
-#endif
 #if defined(FTL_ARCH_A64) || defined(FTL_ARCH_X64)
+#include "arch/scatter_slp.h"
 #include "arch/base128.h"
 #endif
 #ifdef FTL_ARCH_X64
 #include "arch/x64/selected_load.h"
+#include "arch/x64/fir.h"
+#include "arch/x64/scaled_access.h"
+#include "arch/x64/quoted_scan.h"
 #endif
 #ifdef FTL_A64_UNROLL
 #include "arch/a64/word_loops.h"
@@ -604,7 +605,13 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
 #ifdef FTL_ARCH_A64
             Backend::ScatterSLP::lower(m, f);
 #else
+            if (vectors_free(m, f)) {
+                Backend::WordLoops::lower_windows(f);
+                Backend::QuotedScan::lower(f);
+                Backend::ScatterSLP::lower(m, f);
+            }
             Backend::SelectedLoad::lower(f);
+            Backend::ScaledAccess::lower(f);
 #endif
             Backend::Base128::lower(f);
         }
