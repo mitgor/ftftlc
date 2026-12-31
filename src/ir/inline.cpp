@@ -2569,6 +2569,16 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                     u32 kept = selected_size(*g, c->ops[g->dispatch_arg]->imm);
                     if (kept <= inline_limit) ok = true, gs = kept;
                 }
+#if defined(FTL_A64_SHARE) && defined(FTL_ARCH_A64)
+                // A newly exposed call can already be on a cycle before
+                // the next loop analysis. Specialize modest, acyclic helpers
+                // when a bounded nonconstant argument drives their branches.
+                if (target_os_macos && !ok && !vector_only && !m.optimize_size && !recursive[gi] && !site_cold()
+                    && size < cap && gs <= cap - size && gs <= two_site_loop_limit && !g->is_runtime && !f->is_runtime
+                    && (ranged_args(c) & ~constant_args(c) & branchy[gi]) && !has_cycle(*g)
+                    && on_cycle(*f, c->block))
+                    ok = true;
+#endif
                 if (!ok && inline_notes_on && !vector_only && (in_loop.contains(c) || note_loop.contains(c))
                     && !site_cold() && !g->is_runtime && !f->is_runtime && !recursive[gi] && size < caller_cap)
                     [[unlikely]] {

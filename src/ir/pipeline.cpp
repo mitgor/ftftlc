@@ -12,17 +12,18 @@
 #if defined(FTL_ARCH_A64) || defined(FTL_ARCH_X64)
 #include "arch/scatter_slp.h"
 #include "arch/base128.h"
+#include "arch/selected_load.h"
+#include "arch/quoted_scan.h"
 #endif
 #ifdef FTL_ARCH_X64
-#include "arch/x64/selected_load.h"
 #include "arch/x64/fir.h"
 #include "arch/x64/byte_reduction.h"
 #include "arch/x64/histogram.h"
 #include "arch/x64/scaled_access.h"
-#include "arch/x64/quoted_scan.h"
 #endif
 #ifdef FTL_A64_UNROLL
 #include "arch/a64/word_loops.h"
+#include "arch/a64/crc32.h"
 #endif
 #include "ir/alias.h"
 #include "ir/cfg.h"
@@ -609,6 +610,13 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
 #if defined(FTL_ARCH_A64) || defined(FTL_ARCH_X64)
         if (loops && level >= 3 && !small) {
 #ifdef FTL_ARCH_A64
+            if constexpr (target_os_macos) {
+#ifdef FTL_A64_UNROLL
+                Backend::IeeeCrc::prepare(m, f);
+#endif
+                Backend::SelectedLoad::lower(f);
+                Backend::QuotedScan::lower(f);
+            }
             Backend::ScatterSLP::lower(m, f);
 #else
             if (vectors_free(m, f)) {

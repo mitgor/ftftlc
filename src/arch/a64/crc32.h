@@ -191,6 +191,57 @@ inline void bulk(Function& f, Block* init, Inst* base, u32 alignment = 1, bool a
     add_operand(idx, advance);
 }
 
+// Materialize a proven CRC initializer in 64-byte chunks. Run before
+// code generation so the constant pool is still open. Keep the hardware
+// CRC operations for the bulk input. Leave the odd last byte on the
+// original lookup path, so the initialized table stays observable.
+inline void prepare(const Module& m, Function& f) {
+    for (Block* b : f.blocks) {
+        Inst* store;
+        Inst* base = table(b, store);
+        if (!base || b->count_leading(Op::Phi) != 1) continue;
+        bool escapes = false;
+        for (Inst* i : insts_of(f))
+            if (i->block != b)
+                for (Inst* v : i->ops)
+                    if (v->block == b) escapes = true;
+        if (escapes) continue;
+        u32 words[256];
+        for (u32 j = 0; j < 256; ++j) {
+            u32 v = j;
+            for (int bit = 0; bit < 8; ++bit) v = (v >> 1) ^ ((0u - (v & 1)) & 0xedb88320u);
+            words[j] = v;
+        }
+        bulk(f, b, base, 1, false, 4);
+        auto init = IRBuilder(f).before_terminator(b->preds[0]);
+        Inst* data = init.make(Op::GlobalAddr, Ty::I64);
+        set_imm(data, pool_constant(m, f, reinterpret_cast<const u8*>(words), sizeof(words)));
+        Inst* iv = b->insts.front();
+        auto ib = IRBuilder(f).before(store);
+        Inst* off = ib.make(Op::Shl, Ty::I64, {ib.make(Op::ZExt, Ty::I64, {iv}), ib.constant(Ty::I64, 2)});
+        Inst* src = ib.make(Op::Add, Ty::I64, {data, off});
+        Inst* dst = store->ops[0];
+        Inst* chunks[4];
+        for (int k = 0; k < 64; k += 16) {
+            Inst* v = ib.load(Ty::V128, Ty::V128, ib.offset(src, k));
+            v->set_align(1);
+            chunks[k / 16] = v;
+        }
+        for (int k = 0; k < 64; k += 16) ib.store(Ty::V128, ib.offset(dst, k), chunks[k / 16])->set_align(1);
+        b->erase_inst(store);
+        set_operand(iv->ops[1], 1, IRBuilder(f).entry_const(Ty::I32, 16));
+        eliminate_dead_code(f);
+        f.cfg_changed();
+        compute_rpo(f);
+        compute_dominators(f);
+        if (verify_enabled()) {
+            verify(f);
+            verify_dominance(f, "CRC initializer");
+        }
+        return;
+    }
+}
+
 inline void lower(Function& f) {
     bool changed = false;
     usize count = f.blocks.size();

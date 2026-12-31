@@ -129,6 +129,53 @@ struct Scan {
         auto k = [&](i64 x) { return ib.constant(Ty::I32, x); };
         auto inv = [&](Inst* x) { return op(Op::Xor, x, k(-1)); };
         auto ext = [&](Inst* x) { return ib.make(Op::ZExt, Ty::I64, {x}); };
+#ifdef FTL_ARCH_A64
+        // Pair two NEON comparisons into one 32-bit mask. Each group
+        // of eight lanes contributes distinct bits, so ADDP cannot carry
+        // across byte boundaries. Keep the constants outside the loop.
+        auto setup = IRBuilder(f).before_terminator(pre);
+        Inst* weights = setup.make(Op::Splat, Ty::V128, {setup.constant(Ty::I64, i64(0x8040201008040201ULL))});
+        weights->mem = Ty::I64;
+        Inst* addr = op(Op::Add, src, ext(i));
+        Inst* chunks[] = {ib.load(Ty::V128, Ty::V128, addr), ib.load(Ty::V128, Ty::V128, ib.offset(addr, 16))};
+        for (auto v : chunks) v->set_align(1);
+        auto pair = [&](Inst* x, Inst* y) {
+            Inst* v = ib.make(Op::VOp, Ty::V128, {x, y});
+            v->imm = neon_vop(false, 0, 23); // ADDP.16B
+            return v;
+        };
+        auto bits = [&](int ch) {
+            Inst* masks[2] = {};
+            auto include = [&](int byte) {
+                Inst* bytes = WordLoops::splat(setup, setup.constant(Ty::I32, i32(u32(byte) * 0x01010101u)));
+                for (int j = 0; j < 2; ++j) {
+                    Inst* match = ib.make(Op::VOp, Ty::V128, {chunks[j], bytes});
+                    match->imm = neon_vop(true, 0, neon_eq);
+                    if (masks[j]) {
+                        match = op(Op::Or, masks[j], match);
+                        match->mem = Ty::I32;
+                    }
+                    masks[j] = match;
+                }
+            };
+            if (ch >= 0)
+                include(ch);
+            else
+                for (int byte : members) include(byte);
+            for (auto& mask : masks) {
+                mask = op(Op::And, mask, weights);
+                mask->mem = Ty::I32;
+            }
+            Inst* sums = pair(masks[0], masks[1]);
+            sums = pair(sums, sums);
+            Inst* result = ib.make(Op::VToInt, Ty::I32, {pair(sums, sums)});
+            result->imm = i64(VToIntKind::Low32);
+            return result;
+        };
+        Inst* matches = bits(-1);
+        Inst* quotes = bits(quote);
+        Inst* runs = op(Op::And, bits(slash), inv(e));
+#else
         Inst* chunk = ib.load(Ty::V256, Ty::V256, op(Op::Add, src, ext(i)));
         chunk->set_align(1);
         auto eq = [&](int ch) {
@@ -155,6 +202,7 @@ struct Scan {
         Inst* matches = bits(mask);
         Inst* quotes = bits(eq(quote));
         Inst* runs = op(Op::And, bits(eq(slash)), inv(e));
+#endif
         // Add one at the start of each escape run. Carry reaches the
         // following byte. Opposite start/end parity identifies odd runs.
         Inst* starts = op(Op::And, runs, inv(op(Op::Shl, runs, one)));

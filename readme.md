@@ -6,7 +6,9 @@
 
 ## Native benchmarks on Windows and Apple Silicon
 
-[Timing, instruction and cycle tables](study/windows/results/summary.md) · [Assembly and methodology](study/windows/README.md) · [Reproduce the measurements](study/windows/README.md#reproduce)
+[Timing, instruction and cycle tables](study/windows/results/summary.md) · [Apple assembly](study/apple_scan/README.md) · [Windows assembly](study/windows/README.md) · [Reproduce the measurements](study/windows/README.md#reproduce)
+
+On the Apple M4 Max, FTFTLC had the lowest median CPU time on **nine of ten** tasks and the fewest retired instructions on **eight**. Decimal was effectively tied with FTLC. Clang led lookup. Against the fastest competing compiler on each task, FTFTLC used **71.1% less CPU time for JSON structural scanning**, **58.6% less for gzip** and **8.6% less for heapsort**. The [paired Apple test](study/apple_scan/README.md#isolating-the-change) measures how much of the gain came from the latest compiler changes.
 
 On the Ryzen 9 9950X3D, FTFTLC recorded the lowest median process CPU time on **all ten standard workloads** and the lowest estimated instruction count on **nine**. Clang used fewer instructions on lookup. These results apply to the repeated inputs and compiler defaults tested here.
 
@@ -16,9 +18,26 @@ On the Ryzen 9 9950X3D, FTFTLC recorded the lowest median process CPU time on **
 
 ![CPU time on Windows Ryzen and Apple M4 Max](study/windows/results/cpu_us.svg)
 
-### Windows x64 on Ryzen 9 9950X3D
-
 Each result is median process CPU time in **µs per complete task**. Lower is better. All four compilers built the same source at `-O3` and ran concurrently. Each worker used three CPU seconds to warm up and ten samples of at least two CPU seconds each. Clocks, scheduling and branch predictability can change the ranking, especially for small gaps.
+
+### Apple Silicon on M4 Max
+
+<!-- apple-native -->
+| Workload | FTFTLC | FTLC | Clang | GCC |
+|---|---:|---:|---:|---:|
+| Heapsort | **8.954** | 9.798 | 11.364 | 11.611 |
+| FIR | **1.458** | 9.461 | 1.815 | 7.569 |
+| Fluid | **11.495** | 17.024 | 14.405 | 14.408 |
+| JSON scan | **3.226** | 11.457 | 11.174 | 13.278 |
+| Lookup | 3.652 | 3.676 | **3.500** | 4.274 |
+| Decimal | **4.695** | 4.700 | 5.757 | 6.259 |
+| Histogram | **2.723** | 3.251 | 3.012 | 3.097 |
+| Gzip | **50.396** | 148.704 | 132.046 | 121.853 |
+| Composite | **0.733** | 2.906 | 0.966 | 2.879 |
+| Varints | **3.306** | 5.579 | 3.870 | 4.442 |
+<!-- apple-native -->
+
+### Windows x64 on Ryzen 9 9950X3D
 
 <!-- windows-native -->
 | Workload | FTFTLC | FTLC | Clang | GCC |
@@ -65,9 +84,9 @@ On each Xtensa target, the new fast profile uses **193,824 instructions for FIR*
 
 The [RV32IMC study](study/c3_words/README.md) compares all five workloads at `-O3`. FTFTLC executed **195,868 instructions for FIR** and **106,790 for histogram**, down 35.13% and 10.32% from the previous build. All nine workloads used fewer instructions than the FTLC exporter baseline, Clang and GCC. The study also reports linked sizes and modeled cycles. Physical C3 timing remains unmeasured.
 
-## Gzip instruction counts
+## Earlier cross-platform gzip instruction counts
 
-This separate [phase-by-phase benchmark](benchmarks/results/instructions.csv) measures encoding and decoding in distinct batches on Apple Silicon. Its native counts can differ slightly from the sustained test, which alternates encoding and decoding. Each number covers **four encodes and four decodes** with the same unchanged [IR960 gzip codec](https://github.com/mitgor/ir960/blob/34ad6790870142b133899958ed8d2f70cf93d54b/ports/rtems/gzip/codec.c). All compilers use `-O3`. Lower is better. Compare compilers within a row. Different architectures perform different amounts of work per instruction.
+This separate [phase-by-phase benchmark](benchmarks/results/instructions.csv) measures encoding and decoding in distinct batches on Apple Silicon. It predates the new Apple CRC and inlining changes. For current native figures, see the [ten-task report](study/windows/results/summary.md#dynamic-instructions). Each number covers **four encodes and four decodes** with the same unchanged [IR960 gzip codec](https://github.com/mitgor/ir960/blob/34ad6790870142b133899958ed8d2f70cf93d54b/ports/rtems/gzip/codec.c). All compilers use `-O3`. Lower is better. Compare compilers within a row. Different architectures perform different amounts of work per instruction.
 
 <!-- benchmark:start -->
 | Platform | FTFTLC | FTLC¹ | Clang | GCC |
@@ -91,7 +110,7 @@ Apple counts are rounded medians of hardware instructions retired by a native wo
 
 ## Build
 
-[Release 0.1](https://github.com/mitgor/ftftlc/releases/tag/v0.1.0) includes both tools for all four hosts. Its [measurements](https://github.com/mitgor/ftftlc/blob/v0.1.0/study/windows/results/summary.md) predate the latest Windows optimizations. Build from this checkout for the results above.
+[Release 0.1](https://github.com/mitgor/ftftlc/releases/tag/v0.1.0) includes both tools for all four hosts. Its [measurements](https://github.com/mitgor/ftftlc/blob/v0.1.0/study/windows/results/summary.md) predate the latest Windows and Apple Silicon optimizations. Build from this checkout for the results above.
 
 The build scripts fetch FTLC 0.5.9 if needed and verify the host bootstrap against [checksums.txt](checksums.txt). Use the script for your host from the checkout root. The optional second command compiles your own source.
 
@@ -117,6 +136,7 @@ build/ftftlc-ilp32 -S -O3 --emit-mcu-fast=esp32s3 build/hello.c > build/s3.ll
 | [Benchmark protocol](benchmarks/README.md) | Reproduce the original five workloads and verify the charts |
 | [Consumer and server study](benchmarks/extended/README.md) | Four additional tasks, workload research and combined results across eleven targets |
 | [Native benchmarks](study/windows/README.md) | Apple Silicon and Windows x64, assembly, CPU timing, input sensitivity and fluid dynamics |
+| [Apple Silicon heapsort, JSON and gzip](study/apple_scan/README.md) | ARM64 conditional selects, NEON masks, CRC initialization and a paired timing test |
 | [Apple Silicon FIR and histogram](study/word_loops/README.md) | NEON vectorization, independent counters, code size and native timings |
 | [Apple Silicon gzip](study/arm64/README.md) | ARM64 instruction selection, packed stores and native timing |
 | [80386, 80486 and Pentium](study/x86/README.md) | IA-32 assembly, string operations, pairing and cycle estimates |
