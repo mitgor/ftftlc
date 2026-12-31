@@ -1,0 +1,27 @@
+name: Package 0.1
+on:
+  push:
+    branches: [release-build-01]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 728947627312d401c93eab9349f40917bef7be56
+          persist-credentials: false
+      - run: |
+          sh build-linux.sh -O3 study/windows/verify.c -o build/verify
+          ./build/verify
+          echo 'int square(int x) {return x*x;}' > test.c
+          for opt in ia32=i386 ia32=i486 ia32=pentium mcu-fast=esp32 mcu-fast=esp32s3 mcu-fast=rv32imc mcu=m0 mcu=m4 mcu=m33 mcu=m33net; do
+            build/ftftlc-ilp32 -S -O3 --emit-$opt test.c > "$opt.ll"
+            grep -q square "$opt.ll"
+          done
+          tar czf linux.tar.gz -C build ftftlc ftftlc-ilp32
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64
+          path: linux.tar.gz
