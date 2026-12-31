@@ -135,6 +135,9 @@
 #include "front/preprocessed_text.cpp"
 #include "driver/vscode.cpp"
 #include "driver/upgrade.cpp"
+#ifdef FTL_IA32_EXPORT
+#include "arch/ia32/export.cpp"
+#endif
 #include "driver/main.cpp"
 #include "runtime_embed.cpp"
 #include "libimage_embed.cpp"

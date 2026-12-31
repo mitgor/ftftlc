@@ -1903,6 +1903,10 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
     Vec<u64> frame_of(n + 1, 0);
     Vec<u64> param_mem(n + 1, 0);
     Vec<u8> loopy(n + 1, 0);
+#ifdef FTL_IA32_EXPORT
+    // Snapshot before inlining alters the callees and their block IDs.
+    Vec<u8> mcu_cycle(m.mcu_share_helpers ? n + 1 : 0, 0);
+#endif
     Vec<u8> float_leaf(n + 1, 0);
     auto compute_float_leaf = [&](Function* f) {
         usize k = id(f);
@@ -1963,6 +1967,9 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             if (is_strlen(f)) finish_function(strlen_fn = f, false);
     for_each_function(m, all, [&](Function& f, usize k) {
         if ((!vector_only || intrinsic[k] || forced(&f)) && &f != strlen_fn) finish_function(&f, false);
+#ifdef FTL_IA32_EXPORT
+        if (m.mcu_share_helpers && !vector_only && !f.blocks.empty()) mcu_cycle[id(&f)] = has_cycle(f);
+#endif
         if (u32 p = calls.position(&f); p != ~u32{0})
             for (Function* g : calls.of_listed(p)) callee_ids[k].push_back(u32(id(g)));
     });
@@ -2266,6 +2273,16 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
             if (inline_notes_on && !vector_only && !f->is_runtime && !depth_known) [[unlikely]]
                 for (Inst* i : calls)
                     if (in_loop_by_order(i)) note_loop.insert(i);
+#ifdef FTL_IA32_EXPORT
+            // Preserve out-of-line helpers in straight-line callers of loops.
+            bool mcu_outer = false;
+            if (m.mcu_share_helpers && !vector_only && !mcu_cycle[id(f)])
+                for (Inst* i : calls)
+                    if (i->callee && mcu_cycle[id(i->callee)]) {
+                        mcu_outer = true;
+                        break;
+                    }
+#endif
             for (usize k = 0; k < calls.size(); ++k) {
                 Inst* c = calls[k];
                 Function* g = c->callee;
@@ -2572,6 +2589,23 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                         limit = max(limit, sites(g) <= member_few_sites ? member_few_limit : member_loop_limit);
                     Facts::not_inlined(*f, *g, c, {gs, size, cap, limit, cold_inline_cost, recursive[gi] != 0, site_cold(), loop});
                 }
+#if defined(FTL_A64_SHARE) && defined(FTL_ARCH_A64)
+                // Share loop bodies called at multiple sites outside loops.
+                if (ok && !vector_only && !g->always_inline && !intrinsic[gi]
+                    && !in_loop.contains(c) && sites(g) > 1 && has_cycle(*g))
+                    ok = false;
+#endif
+#ifdef FTL_IA32_EXPORT
+                // Limit duplication of large, branchy callees on size-limited MCUs.
+                if (ok && m.mcu_share_helpers && !vector_only && !g->always_inline && !intrinsic[gi]
+                    && ((m.mcu_share_loops && g->blocks.size() > 9 && mcu_cycle[gi]) || (mcu_outer && g->blocks.size() > 2)))
+                    ok = false;
+                // On small MCUs keep substantial out-of-loop work shared.
+                // Preserve inlining at hot sites and for small leaf code.
+                if (ok && m.mcu_compact_calls && !vector_only && !g->always_inline && !intrinsic[gi]
+                    && !in_loop.contains(c) && (g->blocks.size() > 8 || has_cycle(*g)))
+                    ok = false;
+#endif
                 if (ok && !vector_only && m.optimize_size && !g->always_inline && !ai_chain && !vector
                     && !intrinsic[gi]
                     && gs > cold_inline_cost && !(live_sites(g) == 1 && !recursive[gi]))

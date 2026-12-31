@@ -1174,6 +1174,12 @@ class Lowerer {
             Inst* a = mark_narrow(emit(Op::Arg, abi_ty(src->params[i]->ty)), src->params[i]->ty);
             a->imm = i64(i);
             args.push_back(a);
+#ifdef FTL_IA32_EXPORT
+            if (src->params[i]->ty->kind == TypeKind::Ptr) {
+                f->ia32_ptr_params.resize(src->params.size(), 0);
+                f->ia32_ptr_params[i] = 1;
+            }
+#endif
             if (src->params[i]->restrict_ptr) {
                 f->restrict_params.resize(src->params.size(), 0);
                 f->restrict_params[i] = 1;

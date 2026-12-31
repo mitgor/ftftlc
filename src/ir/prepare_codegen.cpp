@@ -7,6 +7,72 @@
 
 namespace Ftl::IR {
 
+// Recognize butterfly swaps in the low halfword. The first pair of masks
+// may have been intersected with a narrower input mask by simplify().
+static Inst* reverse_stage(Inst* v, int width, int mask) {
+    if (v->op != Op::Or || v->ty != Ty::I32) return nullptr;
+    Inst *l = v->ops[0], *r = v->ops[1];
+    if (l->op != Op::Shl || !l->ops[1]->is_const(width)
+        || r->op != Op::And || !r->ops[1]->is_const(mask)) return nullptr;
+    l = l->ops[0];
+    r = r->ops[0];
+    if (l->op != Op::And || r->op != Op::Shr || !r->ops[1]->is_const(width)) return nullptr;
+    Inst* x = r->ops[0];
+    if (l->ops[0] == x && l->ops[1]->is_const(mask)) return x;
+    if (width == 1 && x->op == Op::And && x->ops[1]->is_const()
+        && l->ops[0] == x->ops[0] && l->ops[1]->is_const(mask & x->ops[1]->imm)) return x;
+    return nullptr;
+}
+
+static Inst* reverse_input(Inst* v) {
+    Inst* p = reverse_stage(v, 4, 0x0f0f);
+    if (p) p = reverse_stage(p, 2, 0x3333);
+    return p ? reverse_stage(p, 1, 0x5555) : nullptr;
+}
+
+bool fold_bit_reverse(Function& f) {
+    Vec<Pair<Inst*, Inst*>> matches;
+    for (Inst* i : insts_of(f)) {
+        if (i->ty != Ty::I32) continue;
+        if (i->op == Op::And && i->ops[1]->is_const(255)) {
+            if (Inst* x = reverse_input(i->ops[0])) matches.push_back({i, x});
+        } else if (i->op == Op::Shr && i->ops[1]->is_const(15)) {
+            // After distribution of shifts over OR, bit 15 may be read
+            // separately from the left arm of the last stage. It is bit 8
+            // of the input (15 -> 11 -> 9 -> 8).
+            Inst* l = i->ops[0];
+            if (l->op != Op::Shl || !l->ops[1]->is_const(4)) continue;
+            Inst* a = l->ops[0];
+            if (a->op != Op::And || !a->ops[1]->is_const(0x0f0f)) continue;
+            Inst* p = reverse_stage(a->ops[0], 2, 0x3333);
+            if (p)
+                if (Inst* x = reverse_stage(p, 1, 0x5555)) matches.push_back({i, x});
+        } else if (i->op == Op::Or) {
+            Inst *l = i->ops[0], *r = i->ops[1];
+            if (l->op != Op::Shl || !l->ops[1]->is_const(8)
+                || r->op != Op::Shr || !r->ops[1]->is_const(8)) continue;
+            Inst* a = l->ops[0];
+            if (a->op == Op::And && a->ops[1]->is_const(255) && a->ops[0] == r->ops[0])
+                if (Inst* x = reverse_input(r->ops[0])) matches.push_back({i, x});
+        }
+    }
+    for (auto [i, x] : matches) {
+        IRBuilder ib = IRBuilder(f).before(i);
+        if (i->op == Op::Shr) {
+            Inst* bit = ib.make(Op::Shr, Ty::I32, {x, ib.constant(Ty::I32, 8)});
+            set_form(i, Op::And, {bit, ib.constant(Ty::I32, 1)});
+            i->drop_ub_flags();
+            continue;
+        }
+        Inst* rev = ib.make(Op::GOp, Ty::I32, {x});
+        rev->imm = i64(GOpKind::BitReverse);
+        Inst* shift = ib.constant(Ty::I32, i->op == Op::Or ? 16 : 24);
+        set_form(i, Op::Shr, {rev, shift});
+        i->drop_ub_flags();
+    }
+    return !matches.empty();
+}
+
 bool fold_packed_bytes(Function& f) {
     Vec<u32> uses;
     Replacer repl(f);

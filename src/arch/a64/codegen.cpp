@@ -5,6 +5,12 @@
 
 #include "arch/a64/a64_asm.h"
 #include "arch/a64/neon_form.h"
+#include "arch/a64/crc32.h"
+#include "arch/a64/bit_window.h"
+#include "arch/a64/select_table.h"
+#ifdef FTL_A64_PACKED
+#include "arch/a64/packed.h"
+#endif
 #include "backend/funcalloc.h"
 #include "ir/cfg.h"
 #include "ir/passes.h"
@@ -57,6 +63,7 @@ struct FuncCode {
     Vec<DataFix> data;
     Vec<CallFix> calls;
     Vec<Pair<u32, u32>> code_words;
+    Vec<u16> select_table;
 };
 
 bool is_fp(Ty t) { return t == Ty::F64 || t == Ty::F32; }
@@ -140,6 +147,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
     bool optimized_, long_, tests_;
     bool bare_;
     Vec<Fold> skip_;
+    Vec<usize> table_refs_;
     usize at_ = 0;
     Vec<bool> post_, page_only_;
     Vec<bool> ccmp_;
@@ -3859,6 +3867,32 @@ class FuncGen : public FuncAlloc<FuncGen> {
         Inst* x = i->ops.empty() ? nullptr : i->ops[0];
         u32 sf = sf_of(i->ty);
         switch (i->op) {
+            case Op::GOp: {
+                if (i->imm == i64(GOpKind::SelectTable)) {
+                    u32 d = D(i, S0), key = R(x, S0);
+                    // Do not copy a block with a PC-relative literal reference.
+                    copied_ = true;
+                    if (long_) {
+                        a_.ins(b(4 + 2 * out_.select_table.size()));
+                        emit_select_table();
+                        a_.ins(adr(S1, -2 * i64(out_.select_table.size())));
+                    } else {
+                        table_refs_.push_back(a_.pos());
+                        a_.ins(adr(S1, 0));
+                    }
+                    a_.ins(ldst_reg(1, 1, false, d, S1, key, true, 2));
+                    return done(i, d);
+                }
+                if (i->imm == i64(GOpKind::IeeeCrc)) {
+                    u32 d = D(i, S0), state = R(x, S0), data = R(i->ops[1], S1);
+                    a_.ins(crc32_ieee(i->ops[1]->ty == Ty::I64, d, state, data));
+                    return done(i, d);
+                }
+                if (i->imm != i64(GOpKind::BitReverse)) fatal("unsupported a64 integer operation");
+                u32 d = D(i, S0);
+                a_.ins(rbit(sf, d, R(x, S0)));
+                return done(i, d);
+            }
             case Op::Bswap:
             case Op::Clz:
             case Op::Ctz:
@@ -4087,6 +4121,12 @@ class FuncGen : public FuncAlloc<FuncGen> {
             } else if (e.kind == SegEvent::End) loc_[v] = slot_of_[v];
     }
 
+    void emit_select_table() {
+        const auto& t = out_.select_table;
+        for (usize k = 0; k < t.size(); k += 2)
+            a_.ins(u32(t[k]) | u32(t[k+1]) << 16);
+    }
+
     void emit() {
         if (!wrap_) prologue();
         entry_moves();
@@ -4139,6 +4179,13 @@ class FuncGen : public FuncAlloc<FuncGen> {
             });
         }
         for (const SlowAtomic& s : slow_) slow_atomic(s);
+        if (!table_refs_.empty()) {
+            for (usize at : table_refs_) {
+                if (a_.pos() - at >= (usize{1} << 20)) out_of_range = true;
+                else a_.set(at, adr(S1, i64(a_.pos() - at)));
+            }
+            emit_select_table();
+        }
         for (const Fix& x : fixes_) {
             i64 off = i64(block_pos_[x.block]) - i64(x.at);
             if (x.bits == 32 && !pie_output) out_.code_words.push_back({u32(x.at), u32(block_pos_[x.block])});
@@ -4524,6 +4571,18 @@ bool emit_handwritten(Function* f, const Module& m, FuncCode& out) {
 void generate(Function* f, const Module& m, FuncCode& out, bool optimized, bool keep_fp) {
     codegen_fn = f->name.c_str();
     if (emit_handwritten(f, m, out)) return;
+    if constexpr (target_os_macos) {
+        if (optimized) {
+            BitWindow::lower(*f);
+            IeeeCrc::lower(*f);
+#ifdef FTL_A64_SELECT_TABLES
+            SelectTable::lower(*f, out.select_table);
+#endif
+#ifdef FTL_A64_PACKED
+            Packed64::lower(*f, out.select_table);
+#endif
+        }
+    }
     if (f->naked_asm)
         for (const Inst* i : insts_of(*f))
             if (is_asm(i, AsmOp::NakedBlob)) {

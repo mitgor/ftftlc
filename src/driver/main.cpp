@@ -281,6 +281,10 @@ struct Options {
     bool dep_phony = false;
     u8 strict_ansi = 0;
     bool emit_ir = false;
+#ifdef FTL_IA32_EXPORT
+    int ia32 = 0;
+    String export_cpu;
+#endif
     bool time_phases = false;
     bool time_json = false;
     bool strict_std = false;
@@ -1134,6 +1138,66 @@ Options parse_args(int argc, char** argv) {
             else if (l == "assembler-with-cpp") o.lang = Options::Lang::AsmCpp;
             else option_error("'-x %s': expected c, c++, assembler or assembler-with-cpp", l.c_str());
         } else if (a == "--emit-ir") o.emit_ir = true;
+#ifdef FTL_IA32_EXPORT
+        else if (a.starts_with("--emit-mcu")) {
+            auto sep = a.find('=');
+            if (sep == String::npos) option_error("expected --emit-mcu=<cpu>");
+            String pass = a.substr(0, sep);
+            o.export_cpu = a.substr(sep + 1);
+            bool xtensa = o.export_cpu == "esp32" || o.export_cpu == "esp32s3";
+            if (!xtensa && o.export_cpu != "m0" && o.export_cpu != "m4" && o.export_cpu != "m33" &&
+                o.export_cpu != "m33net" && o.export_cpu != "rv32imc")
+                option_error("unsupported MCU '%s'", o.export_cpu.c_str());
+            o.emit_ir = true;
+            bool arm = o.export_cpu.starts_with("m");
+            if (pass == "--emit-mcu") o.ia32 = 12;
+            else if (pass == "--emit-mcu-tiny") o.ia32 = 16;
+            else if (pass == "--emit-mcu-fast" && (xtensa || o.export_cpu == "rv32imc")) o.ia32 = 17;
+            else if (pass == "--emit-mcu-compact" && (xtensa || o.export_cpu == "rv32imc")) o.ia32 = 18;
+            else if (pass == "--emit-mcu-size" && xtensa) o.ia32 = 19;
+            else if (pass == "--emit-mcu-portable" && (xtensa || arm)) o.ia32 = 15;
+            else if (pass == "--emit-mcu-small") o.ia32 = 14;
+            else if (pass == "--emit-mcu-two") o.ia32 = 13;
+            else if (pass == "--emit-mcu-append") o.ia32 = 11;
+            else if (pass == "--emit-mcu-share") o.ia32 = 10;
+            else if (pass == "--emit-mcu-legacy") o.ia32 = xtensa ? 8 : arm ? 6 : 9;
+            else if (pass == "--emit-mcu-base") o.ia32 = 1;
+            else if (pass == "--emit-mcu-packed") o.ia32 = 2;
+            else if (pass == "--emit-mcu-tables") o.ia32 = 4;
+            else if (pass == "--emit-mcu-byte") o.ia32 = 5;
+            else if (pass == "--emit-mcu-slice") o.ia32 = 6;
+            else if (pass == "--emit-mcu-half" && xtensa) o.ia32 = 7;
+            else if (pass == "--emit-mcu-hoist") o.ia32 = 9;
+            else option_error("unsupported MCU pass '%s'", pass.c_str());
+        }
+        else if (a == "--emit-ia32-base") o.emit_ir = true, o.ia32 = 1;
+        else if (a == "--emit-ia32-packed") o.emit_ir = true, o.ia32 = 2;
+        else if (a == "--emit-ia32-tables") o.emit_ir = true, o.ia32 = 3;
+        else if (a == "--emit-ia32-init") o.emit_ir = true, o.ia32 = 4;
+        else if (a == "--emit-ia32-byte") o.emit_ir = true, o.ia32 = 5;
+        else if (a == "--emit-ia32-lea") o.emit_ir = true, o.ia32 = 6;
+        else if (a == "--emit-ia32-mix") o.emit_ir = true, o.ia32 = 7;
+        else if (a == "--emit-ia32-narrow") o.emit_ir = true, o.ia32 = 8;
+        else if (a == "--emit-ia32-split") o.emit_ir = true, o.ia32 = 9;
+        else if (a == "--emit-ia32-all-split") o.emit_ir = true, o.ia32 = 10;
+        else if (a.starts_with("--emit-ia32") && a.find('=') != String::npos) {
+            usize sep = a.find('=');
+            String pass = a.substr(0, sep), cpu = a.substr(sep + 1);
+            if (cpu != "i386" && cpu != "i486" && cpu != "pentium")
+                option_error("unsupported IA-32 CPU '%s'", cpu.c_str());
+            o.emit_ir = true;
+            o.export_cpu = cpu;
+            if (pass == "--emit-ia32") o.ia32 = 12;
+            else if (pass == "--emit-ia32-two") o.ia32 = 13;
+            else if (pass == "--emit-ia32-small") o.ia32 = 14;
+            else if (pass == "--emit-ia32-portable") o.ia32 = 15;
+            else if (pass == "--emit-ia32-tiny") o.ia32 = 16;
+            else if (pass == "--emit-ia32-legacy") {
+                o.export_cpu.clear();
+                o.ia32 = cpu == "i386" ? 8 : 9;
+            } else option_error("unsupported IA-32 pass '%s'", pass.c_str());
+        }
+#endif
         else if (a.starts_with("-I") && (a.size() > 2 || i + 1 < argc))
             o.include_dirs.push_back(a.size() > 2 ? a.substr(2) : String(argv[++i]));
         else if (a.starts_with("--embed-dir=") || a.starts_with("--embed-directory=")
@@ -3550,6 +3614,14 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
         exe.memo_all = !memo.disk.empty() || pack;
     }
     if (facts) IR::Facts::on = true, IR::Facts::begin(mod);
+#ifdef FTL_IA32_EXPORT
+    if (!opt.export_cpu.empty() && opt.ia32 >= 10)
+        mod.mcu_compact_calls = true;
+    mod.mcu_share_helpers = (opt.export_cpu == "rv32imc" && opt.ia32 >= 16)
+        || ((opt.export_cpu == "esp32" || opt.export_cpu == "esp32s3") && opt.ia32 >= 17);
+    mod.mcu_share_loops = mod.mcu_share_helpers &&
+        (opt.ia32 == 16 || (opt.export_cpu != "rv32imc" && opt.ia32 >= 18));
+#endif
     IR::optimize(mod, opt.opt_level, opt.emit_ir ? nullptr : &exe);
     if (exe.memo_on && memo.verify)
         std::fprintf(stderr, "ftlc: runtime memo: %zu functions verified\n", memo.hits.load());
@@ -3573,6 +3645,12 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     auto t4 = stamp();
     Ftl::LoopStats l4 = loops();
     if (opt.emit_ir) {
+#ifdef FTL_IA32_EXPORT
+        if (opt.ia32) {
+            Ftl::Backend::IA32::emit(mod, opt.ia32, opt.export_cpu);
+            return 0;
+        }
+#endif
         IR::print(mod, stdout);
         diag_summary();
         return 0;

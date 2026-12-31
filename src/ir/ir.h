@@ -48,7 +48,7 @@ constexpr Op ovf_arith(i64 imm) { return (imm & 3) == ovf_add ? Op::Add : (imm &
 enum class VToIntKind : u8 {MoveMaskB, MoveMaskPs, MoveMaskPd, Low64, Low32, LowF32, LowF64, CvtSs32, CvtSs64,
     CvtSd32, CvtSd64, Extract, PTestZ, PTestC, PTestNzc};
 constexpr i64 vtest_ps = 32, vtest_pd = 64, vtest_lane_mask = vtest_ps | vtest_pd;
-enum class GOpKind : u8 { Crc32, Pdep, Pext, Bzhi, Bextr, Lzcnt };
+enum class GOpKind : u8 { Crc32, Pdep, Pext, Bzhi, Bextr, Lzcnt, BitReverse, IeeeCrc, SelectTable };
 constexpr i64 splat_low_zero = 1, splat_low_any = 2;
 [[nodiscard]] inline bool is_vec_ty(Ty t) { return t == Ty::V2F64 || t == Ty::V128 || t == Ty::V256 || t == Ty::V512; }
 [[nodiscard]] inline bool is_ivec_ty(Ty t) { return t >= Ty::V128; }
@@ -480,6 +480,10 @@ struct Function {
     ThinVec<u32> deref_params;
     u64 asm_impossible_at = 0;
     ThinVec<Ty> params;
+#ifdef FTL_IA32_EXPORT
+    // FTLC widens pointers to I64 internally even for ILP32.
+    ThinVec<u8> ia32_ptr_params;
+#endif
     Vec<Block*> blocks;
     Vec<DomKid> dom_kids;
     Vec<BlockFreq> block_freq;
@@ -602,7 +606,11 @@ struct Function {
     }
 };
 #ifndef FTL_CHECKED
+#ifdef FTL_IA32_EXPORT
+static_assert(sizeof(void*) != 8 || sizeof(Function) == 480 + sizeof(String) + sizeof(ThinVec<u8>));
+#else
 static_assert(sizeof(void*) != 8 || sizeof(Function) == 480 + sizeof(String), "Function: 504 bytes (ftlc)");
+#endif
 #endif
 [[nodiscard, gnu::always_inline]] inline usize id_count(const Function& f, const Inst*) { return usize(f.next_id); }
 [[nodiscard, gnu::always_inline]] inline usize id_count(const Function& f, const Block*) { return f.blocks.size(); }
@@ -863,6 +871,10 @@ struct AsmFix {
 };
 
 struct Module {
+#ifdef FTL_IA32_EXPORT
+    bool mcu_compact_calls = false;
+    bool mcu_share_helpers = false, mcu_share_loops = false;
+#endif
     Vec<Function*> funcs;
     Unique<UnorderedMap<const Function*, Vec<AsmFix>>> asm_fixes;
     Vec<Global> globals;
