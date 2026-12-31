@@ -137,7 +137,7 @@ for cpu in CPUS:
     ir = D / (cpu + "-probe.ll")
     with ir.open("w") as f:
         compile.run(
-            D / "ftlc",
+            D / "ftftlc-ilp32",
             "-S",
             "-O3",
             "--emit-mcu=" + cpu,

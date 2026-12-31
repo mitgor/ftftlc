@@ -17,7 +17,7 @@ def build(cpu):
         ir = stem.with_suffix(".ll")
         with ir.open("w") as stream:
             compile.run(
-                D / "ftlc", "-S", "-O3", "--emit-mcu=" + cpu, src, stdout=stream
+                D / "ftftlc-ilp32", "-S", "-O3", "--emit-mcu=" + cpu, src, stdout=stream
             )
         text = ir.read_text()
         if "kernels" in src:

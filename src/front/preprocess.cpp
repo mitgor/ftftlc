@@ -1903,7 +1903,7 @@ constexpr bool is_keyword(Tok k) { return k >= Tok::KwInt && k <= Tok::KwNoexcep
 
 static const String& version_macros() {
     static const String text = [] {
-        String v = ftlc_public_version, t = "__VERSION__ \"ftlc " + v + "\"\n";
+        String v = ftlc_public_version, t = "__VERSION__ \"ftftlc " + v + "\"\n";
         usize a = v.find('.'), b = v.find('.', a + 1), e = v.find_first_not_of("0123456789", b + 1);
         t += "__FTLC_MAJOR__ " + v.substr(0, a) + "\n__FTLC_MINOR__ " + v.substr(a + 1, b - a - 1) + "\n";
         return t + "__FTLC_PATCHLEVEL__ " + v.substr(b + 1, e == String::npos ? e : e - b - 1) + "\n";
@@ -2162,7 +2162,7 @@ struct Preprocessor {
         static UnorderedSet<u32> set = [] {
             UnorderedSet<u32> r;
             for (auto& [n, _] : inttypes_macros()) r.insert(interner().intern(n));
-            static const char* const names[] = {"__FTLC__", "__attribute__", "__attribute", "__extension__",
+            static const char* const names[] = {"__FTFTLC__", "__FTLC__", "__attribute__", "__attribute", "__extension__",
                 "__restrict", "__restrict__", "restrict", "_Noreturn", "__inline", "__inline__", "__asm__", "__STDC__",
                 "__const", "__const__", "__signed", "__signed__", "__volatile", "__volatile__", "__complex", "__real",
                 "__imag",
@@ -2343,6 +2343,7 @@ struct Preprocessor {
         int_macro("__STDC_EMBED_NOT_FOUND__", 0);
         int_macro("__STDC_EMBED_FOUND__", 1);
         int_macro("__STDC_EMBED_EMPTY__", 2);
+        int_macro("__FTFTLC__", 1);
         int_macro("__FTLC__", 1);
         int_macro("__FTLC_LOAD__", 1);
         int_macro(arch_int_macro, 1);
@@ -3256,7 +3257,7 @@ struct Preprocessor {
     }
     void embed(SrcLoc loc) {
         end_trial();
-        if (in_args) fatal(loc, "#embed among a macro's arguments is not supported by FTLC yet");
+        if (in_args) fatal(loc, "#embed among a macro's arguments is not supported by FTFTLC yet");
         if (at_line_end()
             || (in[i].kind != Tok::StrLit && !(program_files && (in[i].kind == Tok::Lt || in[i].kind == Tok::Ident))))
             fatal(loc, "#embed expects \"FILENAME\"");
@@ -3292,7 +3293,7 @@ struct Preprocessor {
                 }
                 if ((limit = pp_const_expr(std::move(ex), loc)) < 0) fatal(loc, "#embed limit() is negative");
             } else {
-                fatal_printf(in[i].loc(), in[i + 1].kind == Tok::ColonColon ? "#embed parameter '%s' is not supported by FTLC yet"
+                fatal_printf(in[i].loc(), in[i + 1].kind == Tok::ColonColon ? "#embed parameter '%s' is not supported by FTFTLC yet"
                                                                    : "unknown #embed parameter '%s'", spell(in[i]).c_str());
             }
         }
@@ -3736,7 +3737,7 @@ struct Preprocessor {
             } else if (!at_line_end() && in[i].kind == Tok::Ident && interner().name(in[i].sym) == "weak"
                        && in[i + 1].kind == Tok::Ident && !in[i + 1].line_start) {
                 if (in[i + 2].kind == Tok::Assign && !in[i + 2].line_start)
-                    fatal(loc, "FTLC does not support #pragma weak NAME = TARGET");
+                    fatal(loc, "FTFTLC does not support #pragma weak NAME = TARGET");
                 lx.weak_vars.insert(u64(unit_at) << 32 | in[i + 1].sym);
             } else {
                 if (!at_line_end() && in[i].kind == Tok::Ident && in[i].sym == sym_gcc) ++i;
@@ -5054,7 +5055,7 @@ struct Preprocessor {
     void include_file(SrcLoc loc, i32 f) {
         if (f == ProgramFiles::EmptyName) fatal(loc, "empty file name in #include");
         if (f < 0) fatal(loc, "'{}' file not found", program_files->missing[-3 - f]);
-        if (in_args) fatal(loc, "#include among a macro's arguments is not supported by FTLC yet");
+        if (in_args) fatal(loc, "#include among a macro's arguments is not supported by FTFTLC yet");
         auto file = u32(f);
         program_files->taken.push_back({loc.line, file});
         u32 twin = program_files->id_file[program_files->id[file]];

@@ -34,8 +34,8 @@ inline Config config(int flag , bool always_dir = false) {
     if (!c.enabled && !always_dir) return c;
     if (const char* n = std::getenv("FTLC_NOCACHE"); n && *n && std::strcmp(n, "0") != 0) c.enabled = false;
     if (const char* d = std::getenv("FTLC_CACHE_DIR"); d && *d) c.dir = d;
-    else if (const char* x = std::getenv("XDG_CACHE_HOME"); x && *x) c.dir = String(x) + "/ftlc";
-    else if (const char* h = std::getenv("HOME"); h && *h) c.dir = String(h) + "/.cache/ftlc";
+    else if (const char* x = std::getenv("XDG_CACHE_HOME"); x && *x) c.dir = String(x) + "/ftftlc";
+    else if (const char* h = std::getenv("HOME"); h && *h) c.dir = String(h) + "/.cache/ftftlc";
     else c.enabled = false;
     if (const char* s = std::getenv("FTLC_CACHE_SIZE"); s && *s) {
         char* end = nullptr;
@@ -71,7 +71,7 @@ inline void mark(const Config& c) {
         closedir(d);
         if (!empty) return;
     }
-    put_atomic(tag_path(c), "Signature: 8a477f597d28d172789f06886806bc55\n# A cache directory made by ftlc.\n");
+    put_atomic(tag_path(c), "Signature: 8a477f597d28d172789f06886806bc55\n# A cache directory made by ftftlc.\n");
 }
 
 inline void put_u64(String& out, u64 v) { out.append(reinterpret_cast<const char*>(&v), 8); }
@@ -483,12 +483,12 @@ inline void remove_tree(const String& path) {
 
 inline int stats_or_clear_command(const Config& c, StringView what, StringView unset = {}) {
     if (c.dir.empty()) {
-        std::fprintf(stderr, "ftlc: error: no cache directory: set FTLC_CACHE_DIR, XDG_CACHE_HOME or HOME\n");
+        std::fprintf(stderr, "ftftlc: error: no cache directory: set FTLC_CACHE_DIR, XDG_CACHE_HOME or HOME\n");
         return 1;
     }
     if (what == "clear") {
         if (!marked(c) && access(c.dir.c_str(), F_OK) == 0) {
-            std::fprintf(stderr, "ftlc: error: %s has no CACHEDIR.TAG: not a cache directory ftlc made; nothing removed\n",
+            std::fprintf(stderr, "ftftlc: error: %s has no CACHEDIR.TAG: not a cache directory ftftlc made; nothing removed\n",
                          c.dir.c_str());
             return 1;
         }
@@ -551,7 +551,7 @@ inline int spawn(
 #if defined(__wasi__)
     static_cast<void>(in_fd), static_cast<void>(out_fd), static_cast<void>(err_fd), static_cast<void>(timeout);
     static_cast<void>(path);
-    Ftl::fatal("'%s': running a program is not available in the WebAssembly ftlc", args[0].c_str());
+    Ftl::fatal("'%s': running a program is not available in the WebAssembly ftftlc", args[0].c_str());
 #else
     Vec<char*> av;
     for (const String& a : args) av.push_back(const_cast<char*>(a.c_str()));
@@ -608,7 +608,7 @@ inline String read_whole_fd(int fd) {
 }
 
 inline int temp_fd(const String& dir) {
-    String t = dir + "/ftlc-XXXXXX";
+    String t = dir + "/ftftlc-XXXXXX";
     int fd = mkstemp(t.data());
     if (fd >= 0) unlink(t.c_str());
     return fd;

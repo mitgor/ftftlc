@@ -52,7 +52,7 @@ def build(label, option="", relax=False):
     else:
         with ll.open("w") as f:
             run(
-                D / "ftlc",
+                D / "ftftlc-ilp32",
                 "-S",
                 "-O3",
                 "--emit-mcu" + option + "=rv32imc",

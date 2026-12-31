@@ -91,7 +91,7 @@ def build(cpu, variant, option=None):
     else:
         with ll.open("w") as out:
             run(
-                D / "ftlc",
+                D / "ftftlc-ilp32",
                 "-S",
                 "-O3",
                 option or mcu_option(cpu, variant),

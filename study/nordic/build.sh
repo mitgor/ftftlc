@@ -16,4 +16,4 @@ if [ ! -f "$d/gen/libimage_embed.cpp" ]; then
     "$cc" $flags src/tools/mkimage.cpp -o "$d/mkimage"
     "$d/mkimage" "$d/gen/libimage.bin" "$d/gen/libimage_embed.cpp"
 fi
-"$cc" $flags src/unity.cpp -o "$d/ftlc"
+"$cc" $flags src/unity.cpp -o "$d/ftftlc-ilp32"

@@ -1,5 +1,7 @@
 # Start here
 
+> This page describes upstream FTLC. For this fork, use the [FTFTLC guide](ftftlc.md) and [build instructions](../readme.md#build).
+
 ## Install
 
 ```sh

@@ -157,7 +157,7 @@ sh study/mcu/run.sh
 For a single target after setup, use the CPU keys `esp32`, `esp32s3`, `rv32imc`, `m0`, `m4`, `m33` or `m33net`.
 
 ```sh
-FTLC_NOCACHE=1 FTLC_VERIFY_IR=1 build/mcu/ftlc -S -O3 --emit-mcu=m4 build/codec.c > build/mcu/example.ll
+FTLC_NOCACHE=1 FTLC_VERIFY_IR=1 build/mcu/ftftlc-ilp32 -S -O3 --emit-mcu=m4 build/codec.c > build/mcu/example.ll
 VARIANTS="gcc clang base ftlc" python study/mcu/compile.py m4
 VARIANTS="gcc clang base ftlc" python study/mcu/trace.py m4
 ```

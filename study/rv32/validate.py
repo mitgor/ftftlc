@@ -83,7 +83,7 @@ def checks(k):
     ll = D / "extra.ll"
     with ll.open("w") as out:
         m.run(
-            D / "ftlc",
+            D / "ftftlc-ilp32",
             "-S",
             "-O3",
             "--emit-mcu" + options[k] + "=rv32imc",

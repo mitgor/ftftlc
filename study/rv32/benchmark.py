@@ -47,7 +47,7 @@ if __name__ == "__main__":
     versions.update(
         ir960=PIN,
         codec_sha256=digest(source.read_bytes()),
-        ftlc_sha256=hashlib.sha256((D / "ftlc").read_bytes()).hexdigest(),
+        ftlc_sha256=hashlib.sha256((D / "ftftlc-ilp32").read_bytes()).hexdigest(),
     )
     (OUT / "versions.json").write_text(json.dumps(versions, indent=2) + "\n")
     (OUT / "asm").mkdir(exist_ok=True)

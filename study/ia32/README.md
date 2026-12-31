@@ -170,7 +170,7 @@ For a single object after the bootstrap and fixture preparation, select `i386`, 
 ```sh
 cpu=i386
 export FTLC_NOCACHE=1 FTLC_VERIFY_IR=1
-build/ia/ftlc -S -O3 --emit-ia32="$cpu" build/codec.c > build/ia/out.ll
+build/ia/ftftlc-ilp32 -S -O3 --emit-ia32="$cpu" build/codec.c > build/ia/out.ll
 "$(brew --prefix llvm)/bin/llc" -O3 -mcpu="$cpu" -relocation-model=static \
     -function-sections -data-sections -filetype=obj build/ia/out.ll -o build/ia/out.o
 ```

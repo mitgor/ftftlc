@@ -1,0 +1,13 @@
+name: Check benchmark data
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  results:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 benchmarks/report.py
+      - run: sh -n build.sh && sh -n benchmarks/run.sh

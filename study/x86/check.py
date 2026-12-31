@@ -80,7 +80,7 @@ def loops(cpu):
     stem = D / (cpu + "-loops")
     ir = stem.with_suffix(".ll")
     with ir.open("wb") as out:
-        b.run(D / "ftlc", "-S", "-O3", "--emit-ia32=" + cpu, src, stdout=out)
+        b.run(D / "ftftlc-ilp32", "-S", "-O3", "--emit-ia32=" + cpu, src, stdout=out)
     text = ir.read_text()
     for pat in ("repe cmpsb", "rep stosl", "1: incl"):
         assert text.count(pat) == 1, (pat, text.count(pat))

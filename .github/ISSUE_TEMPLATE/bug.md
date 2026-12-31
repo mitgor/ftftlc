@@ -1,14 +1,14 @@
 ---
 name: Bug
-about: FTLC compiles something wrongly, rejects valid code, or crashes
+about: FTFTLC compiles something wrongly, rejects valid code, or crashes
 ---
 
-**Version** (`ftlc --version`):
+**Version** (`ftftlc --version`):
 
 **Command:**
 
 ```
-ftlc ...
+ftftlc ...
 ```
 
 **Source** (as small as you can make it):

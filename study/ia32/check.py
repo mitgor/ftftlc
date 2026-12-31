@@ -78,7 +78,7 @@ def probes(cpu, option="--emit-ia32-legacy="):
     ir = D / "probes.ll"
     exe = D / "probes"
     with ir.open("wb") as fd:
-        run(D / "ftlc", "-S", "-O3", option + cpu, src, stdout=fd)
+        run(D / "ftftlc-ilp32", "-S", "-O3", option + cpu, src, stdout=fd)
     text = ir.read_text()
     assert text.count("rep movsl") == 1
     name = "@.reg.fill(" if "@.reg.fill(" in text else "@fill("

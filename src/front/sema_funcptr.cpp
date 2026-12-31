@@ -126,7 +126,7 @@ Expr* Parser::func_address(Func* f, SrcLoc loc) {
         return int_lit(-1, ptr(vt), loc);
     if (f->runtime && !in_runtime())
         if (StringView n = interner().name(f->name); n == "setjmp" || n == "sigsetjmp")
-            fatal(loc, "taking the address of '{}' (to call it through a pointer) is not supported by FTLC yet: call "
+            fatal(loc, "taking the address of '{}' (to call it through a pointer) is not supported by FTFTLC yet: call "
                        "it directly",
                   n);
     if (!f->body && !f->use_pos && !unevaluated()) {
@@ -731,7 +731,7 @@ Expr* Parser::apply_member_ptr(Expr* obj, bool via_ptr, Expr* pm, SrcLoc loc) {
     if (op->ty->is_class()) {
         Expr* c = user_conversion(op, ptr(mt->mem_of));
         if (!c) c = user_conversion(op, ptr(qual(mt->mem_of, Type::cv_const)));
-        if (!c) fatal(loc, "->* on a class object is not supported by FTLC yet");
+        if (!c) fatal(loc, "->* on a class object is not supported by FTFTLC yet");
         op = rvalue(c);
     }
     if (op->ty->kind != TypeKind::Ptr || !op->ty->base->is_class())
@@ -1066,7 +1066,7 @@ Expr* Parser::call_through_pointer(Expr* fp, Type* fty, Vec<Expr*>& args, SrcLoc
         for (Expr* x : args) {
             x = promote_vararg(decay(x));
             if (!x->ty->is_scalar())
-                fatal(x->loc, "FTLC does not support a struct, union, long double, complex or __int128 argument through a "
+                fatal(x->loc, "FTFTLC does not support a struct, union, long double, complex or __int128 argument through a "
                               "pointer to a function without a prototype");
             ps.push_back(x->ty->is_float() ? double_type : x->ty->is_ptr() ? ptr(void_type) : x->ty->size > 4 ? long_type : int_type);
             a.push_back(cast(x, ps.back()));
@@ -1805,10 +1805,10 @@ void Parser::warn_fp_casts() {
                 return func_ids_.contains(f) && (!f->cls || f->is_static) && sig_key(vt) != tk && !fp_served(vt, s.to);
             });
             if (g == at->second.end()) continue;
-            diag_note("FTLC calls through a pointer of another function type only when both signatures are scalar: "
+            diag_note("FTFTLC calls through a pointer of another function type only when both signatures are scalar: "
                       "at most six integer and eight floating-point arguments, not variadic");
             warning(Warn::FunctionPointerCast, s.loc,
-                    "a call through this pointer does not reach '{}' (or another function of type '{}') in FTLC and "
+                    "a call through this pointer does not reach '{}' (or another function of type '{}') in FTFTLC and "
                     "returns 0",
                     String(interner().name((*g)->name)), Types::display(s.from));
             continue;
@@ -1819,10 +1819,10 @@ void Parser::warn_fp_casts() {
                    return g.first->name == s.fn->name && sig_key(visible_func_type(g.first)) == tk;
                }))
             continue;
-        diag_note("FTLC calls through a pointer of another function type only when both signatures are scalar: "
+        diag_note("FTFTLC calls through a pointer of another function type only when both signatures are scalar: "
                   "at most six integer and eight floating-point arguments, not variadic");
         warning(Warn::FunctionPointerCast, s.loc,
-                "a call through this pointer does not reach '{}' in FTLC and returns 0",
+                "a call through this pointer does not reach '{}' in FTFTLC and returns 0",
                 String(interner().name(s.fn->name)));
     }
 }

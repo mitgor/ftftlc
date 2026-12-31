@@ -121,7 +121,7 @@ inline int main(int argc, char** argv, int first, bool diff) {
         else if (a.starts_with("-o") || a == "-c" || a == "-S" || a == "-E" || a == "-M" || a == "-MM"
                  || a == "-fsyntax-only" || a == "--emit-ir" || a == "--version" || a == "-V" || a == "--fix"
                  || a == "--fix-dry-run")
-            option_error("'%s' cannot be used with '%s'", argv[i], diff ? "--diff-opt" : "ftlc run");
+            option_error("'%s' cannot be used with '%s'", argv[i], diff ? "--diff-opt" : "ftftlc run");
         else if (diff && a.starts_with("-O")) opt_level = String(a);
         else if (takes_value(a) && i + 1 < argc) opts.push_back(String(a)), opts.push_back(argv[++i]);
         else if (a[0] == '-' && a.size() > 1) json |= a == "--diagnostics-format=json", opts.push_back(String(a));
@@ -129,8 +129,8 @@ inline int main(int argc, char** argv, int first, bool diff) {
     }
     if (json) Ftl::diag_set_format(Ftl::DiagFormat::Json);
     if (i >= argc)
-        option_error(diff ? "'--diff-opt' needs a source file: ftlc --diff-opt <file> [args]..."
-                          : "'ftlc run' needs a source file: ftlc run <file> [args]...");
+        option_error(diff ? "'--diff-opt' needs a source file: ftftlc --diff-opt <file> [args]..."
+                          : "'ftftlc run' needs a source file: ftftlc run <file> [args]...");
     String script = argv[i];
     Vec<String> units;
     auto is_source = [](StringView f) {
@@ -165,7 +165,7 @@ inline int main(int argc, char** argv, int first, bool diff) {
         if (s == 1 && units.empty() && sources_after && !Ftl::diag_json()) {
             String files;
             for (int f = i; f <= i + int(sources_after); ++f) files += String(" ") + argv[f];
-            std::fprintf(stderr, "ftlc: note: only %s was compiled; to compile the other source files with it, "
+            std::fprintf(stderr, "ftftlc: note: only %s was compiled; to compile the other source files with it, "
                          "end them with --: %s%s%s --%s\n", script.c_str(), program_name().c_str(),
                          diff ? " --diff-opt" : " run", files.c_str(),
                          i + 1 + int(sources_after) < argc ? " [args]..." : "");
@@ -175,7 +175,7 @@ inline int main(int argc, char** argv, int first, bool diff) {
 
     if (diff) {
         char tmpl[4096];
-        std::snprintf(tmpl, sizeof tmpl, "%s/ftlc-diff-opt-XXXXXX", temp_root().c_str());
+        std::snprintf(tmpl, sizeof tmpl, "%s/ftftlc-diff-opt-XXXXXX", temp_root().c_str());
         if (int e = mkdtemp(tmpl) ? 0 : errno)
             fatal("cannot create a temporary directory in '{}': {}", temp_root(), std::strerror(e));
         String dir = tmpl;
@@ -258,7 +258,7 @@ inline int main(int argc, char** argv, int first, bool diff) {
     if (cfg.enabled) {
         String real = real_path(script.c_str());
         Hasher h;
-        h.field("ftlc run 1").field(current_dir()).field(real.empty() ? script : real);
+        h.field("ftftlc run 1").field(current_dir()).field(real.empty() ? script : real);
         for (const String& o : opts) h.field(o);
         for (const String& u : units) {
             String r = real_path(u.c_str());
@@ -320,7 +320,7 @@ inline int main(int argc, char** argv, int first, bool diff) {
         }
     }
     char tmpl[4096];
-    std::snprintf(tmpl, sizeof tmpl, "%s/ftlc-run-XXXXXX", temp_root().c_str());
+    std::snprintf(tmpl, sizeof tmpl, "%s/ftftlc-run-XXXXXX", temp_root().c_str());
     if (int e = mkdtemp(tmpl) ? 0 : errno)
         fatal("cannot create a temporary directory in '{}': {}", temp_root(), std::strerror(e));
     String dir = tmpl, exe = dir + "/a.out";

@@ -39,7 +39,7 @@ with (out / "artifacts.csv").open("w") as f:
             if label not in ("gcc", "clang"):
                 opt = mcu_option(cpu, label)
                 with (D / "verify.ll").open("w") as tmp:
-                    run(D / "ftlc", "-S", "-O3", opt, "build/codec.c", stdout=tmp)
+                    run(D / "ftftlc-ilp32", "-S", "-O3", opt, "build/codec.c", stdout=tmp)
                 assert (D / "verify.ll").read_bytes() == stem.with_suffix(
                     ".ll"
                 ).read_bytes(), stem

@@ -109,7 +109,7 @@ For one object use the following commands. Substitute `i486` or `pentium` in bot
 
 ```sh
 cpu=i386
-FTLC_NOCACHE=1 FTLC_VERIFY_IR=1 build/x86/ftlc -S -O3 --emit-ia32="$cpu" build/codec.c >build/x86/out.ll
+FTLC_NOCACHE=1 FTLC_VERIFY_IR=1 build/x86/ftftlc-ilp32 -S -O3 --emit-ia32="$cpu" build/codec.c >build/x86/out.ll
 "$(brew --prefix llvm)/bin/llc" -O3 -mcpu="$cpu" -relocation-model=static \
     -function-sections -data-sections -filetype=obj build/x86/out.ll -o build/x86/out.o
 ```

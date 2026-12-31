@@ -120,7 +120,7 @@ sh study/c3/run.sh
 For the smallest profile, after setup run the following. Substitute `--emit-mcu=rv32imc` for fast or `--emit-mcu-two=rv32imc` for the intermediate build.
 
 ```sh
-FTLC_NOCACHE=1 FTLC_VERIFY_IR=1 build/c3/ftlc -S -O3 --emit-mcu-small=rv32imc build/codec.c > build/c3/example.ll
+FTLC_NOCACHE=1 FTLC_VERIFY_IR=1 build/c3/ftftlc-ilp32 -S -O3 --emit-mcu-small=rv32imc build/codec.c > build/c3/example.ll
 "$(brew --prefix llvm)/bin/llc" -O3 -mattr=+m,+c,+relax -target-abi=ilp32 -relocation-model=static -function-sections -data-sections -filetype=obj build/c3/example.ll -o build/c3/example.o
 ```
 

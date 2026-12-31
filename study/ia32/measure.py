@@ -74,7 +74,7 @@ def build(cpu, k, option=None):
             "-" + k if k != "ftlc" else "-legacy=" + cpu
         )
         with ir.open("wb") as fd:
-            run(D / "ftlc", "-S", "-O3", option, SRC, stdout=fd)
+            run(D / "ftftlc-ilp32", "-S", "-O3", option, SRC, stdout=fd)
         run(
             LLVM / "llc",
             "-O3",

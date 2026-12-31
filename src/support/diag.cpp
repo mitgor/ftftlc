@@ -651,7 +651,7 @@ void diag_summary() {
     fix_hint(out);
     out += '\n';
     if (d.warning_errors)
-        out += String(s.bold) + "ftlc: " + s.reset + (d.werror ? "all" : "some")
+        out += String(s.bold) + "ftftlc: " + s.reset + (d.werror ? "all" : "some")
             + " warnings being treated as errors\n";
     put_stderr(out);
     d.printed = 0;
@@ -743,11 +743,11 @@ void report_worker_fatal() {
 [[noreturn]] static void internal_error(StringView what) {
     diag_drain_held();
     std::fprintf(stderr,
-                 "ftlc: internal compiler error: %.*s\nThis is a bug in FTLC. Report it: https://rysana.com/ftlc/issues\n",
+                 "ftftlc: internal compiler error: %.*s\nThis is a bug in FTFTLC. Report it: https://github.com/mitgor/ftftlc/issues\n",
                  int(what.size()), what.data());
     if constexpr (host_is_experimental)
-        std::fprintf(stderr, "experimental: FTLC on %s is not yet tested like x86-64 Linux; "
-                             "see https://rysana.com/ftlc\n",
+        std::fprintf(stderr, "experimental: FTFTLC on %s is not yet tested like x86-64 Linux; "
+                             "see https://github.com/mitgor/ftftlc\n",
                      experimental_host_name);
     std::fflush(nullptr);
     _exit(4);

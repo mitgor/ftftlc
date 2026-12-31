@@ -137,7 +137,7 @@ sh study/nordic/run.sh
 The bundled images and PC edges can be checked with `python3 study/nordic/replay.py` using just pyelftools. To regenerate a subset after setup, use `CORES="m0 m4" python3 study/nordic/run.py ftlc tiny`. Rerun the check and replay scripts after any rebuild.
 
 ```sh
-FTLC_NOCACHE=1 FTLC_VERIFY_IR=1 build/nordic/ftlc -S -O3 --emit-mcu-small=m4 build/codec.c >build/nordic/sample.ll
+FTLC_NOCACHE=1 FTLC_VERIFY_IR=1 build/nordic/ftftlc-ilp32 -S -O3 --emit-mcu-small=m4 build/codec.c >build/nordic/sample.ll
 "$(brew --prefix llvm)/bin/llc" -O3 -mcpu=cortex-m4 -float-abi=soft -relocation-model=static -function-sections -data-sections -filetype=obj build/nordic/sample.ll -o build/nordic/sample.o
 ```
 

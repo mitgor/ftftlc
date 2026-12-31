@@ -1,0 +1,48 @@
+# Using FTFTLC
+
+Run `sh build.sh` in the checkout root. [The build script](../build.sh) selects a pinned FTLC 0.5.9 bootstrap for the host, verifies its SHA-256 against [the original manifest](../checksums.txt), embeds the runtime and builds two separate drivers. The hashes in that manifest identify upstream downloads. The new executables have different hashes.
+
+## Native compiler
+
+The Apple Silicon build combines the ARM64 table, packed-field, helper-sharing and unrolling passes. Use `build/ftftlc --version` and `build/ftftlc help all` to inspect it. The compiler defines `__FTFTLC__` and keeps `__FTLC__` and the existing `FTLC_*` environment variables for compatibility. Its default cache lives in `$XDG_CACHE_HOME/ftftlc` or `~/.cache/ftftlc`. Update from this repository and rebuild. The upstream self-updater and tool installer are disabled to avoid replacing the fork.
+
+```sh
+printf '#include <stdio.h>\nint main(void) { puts(__VERSION__); }\n' > build/version.c
+build/ftftlc -O3 build/version.c -o build/version
+build/version
+```
+
+The native reference build was tested on macOS ARM64. Linux x86-64 and AArch64 bootstrap cases are included and untested in this release. The upstream source also retains its Windows and WASI backends. Those hosts have no rows in this gzip study. The [inherited build notes](build.md) describe their target conventions. Inherited examples use the original compiler name and original release assets.
+
+## Experimental ILP32 exporter
+
+The [exporter](../src/arch/ia32/export.cpp) consumes optimized FTFTLC IR, reusing a 32-bit WASI frontend layout. It emits textual LLVM IR with target-specific assembly where pattern proofs apply. The selected processor must also be passed to the matching LLVM machine backend. Link the object with the correct ABI, startup code and linker script. The exporter is intended for freestanding little-endian integer kernels with 32-bit arguments, ordinary byte-addressable memory and naturally aligned word buffers. It does not supply a target SDK, board support package or a general C++ runtime for these processors.
+
+| Processor | Option for the benchmark | Other profiles |
+|---|---|---|
+| 80386, 80486, Pentium | `--emit-ia32=i386`, `i486` or `pentium` | `--emit-ia32-small`, `--emit-ia32-tiny` |
+| ESP32, ESP32-S3 | `--emit-mcu-fast=esp32` or `esp32s3` | `--emit-mcu-compact`, `--emit-mcu-size` |
+| ESP32-C3 | `--emit-mcu-fast=rv32imc` | `--emit-mcu-compact`, `--emit-mcu-tiny` |
+| nRF51, nRF52 | `--emit-mcu=m0` or `m4` | `--emit-mcu-small`, `--emit-mcu-tiny` |
+| nRF5340 application, nRF54L15 main | `--emit-mcu=m33` | `--emit-mcu-small`, `--emit-mcu-tiny` |
+| nRF5340 network | `--emit-mcu=m33net` | `--emit-mcu-small`, `--emit-mcu-tiny` |
+
+Append `=<cpu>` to the other profile names. The Cortex-M33 network configuration disables DSP. The full benchmark harness needs more than 16 KiB of RAM, so the M0 result is a CPU comparison and cannot be deployed unchanged on a 16 KiB board.
+
+### Example assembly generation
+
+After [preparing the benchmark](../benchmarks/README.md), use the matching Espressif LLVM tools for Xtensa.
+
+```sh
+build/ftftlc-ilp32 -S -O3 --emit-mcu-fast=esp32s3 build/codec.c > build/s3.ll
+build/mcu/esp-clang/bin/llc -O3 -mcpu=esp32s3 -relocation-model=static -filetype=asm build/s3.ll -o build/s3.s
+```
+
+For the 80486, use a standard LLVM installation with the X86 backend.
+
+```sh
+build/ftftlc-ilp32 -S -O3 --emit-ia32=i486 build/codec.c > build/i486.ll
+"$(brew --prefix llvm)/bin/llc" -O3 -mcpu=i486 -relocation-model=static -filetype=asm build/i486.ll -o build/i486.s
+```
+
+See the [IA-32](../study/ia32/measure.py), [RV32IMC](../study/c3/measure.py) and [ARM and Xtensa](../study/mcu/compile.py) scripts for exact object generation and link flags.

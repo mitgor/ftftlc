@@ -118,7 +118,7 @@ sh study/xtensa/run.sh
 In the packaged study, `python3 study/xtensa/replay.py` needs only pyelftools and the saved artifacts. It checks the source hash, recomputes counts and cycle estimates, verifies trace and binary hashes, and checks loop placement. To regenerate one build after setup use `python3 study/xtensa/run.py tiny` and then `python3 study/xtensa/replay.py --write` with all other profiles present.
 
 ```sh
-FTLC_NOCACHE=1 FTLC_VERIFY_IR=1 build/xt/ftlc -S -O3 --emit-mcu=esp32s3 build/codec.c >build/xt/sample.ll
+FTLC_NOCACHE=1 FTLC_VERIFY_IR=1 build/xt/ftftlc-ilp32 -S -O3 --emit-mcu=esp32s3 build/codec.c >build/xt/sample.ll
 build/mcu/esp-clang/bin/llc -O3 -mcpu=esp32s3 -relocation-model=static -function-sections -data-sections -filetype=obj build/xt/sample.ll -o build/xt/sample.o
 ```
 

@@ -12,7 +12,7 @@ def main(option=""):
     ir = D / "probes.ll"
     with ir.open("w") as out:
         run(
-            D / "ftlc",
+            D / "ftftlc-ilp32",
             "-S",
             "-O3",
             "--emit-mcu" + option + "=rv32imc",

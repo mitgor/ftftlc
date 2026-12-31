@@ -80,7 +80,7 @@ def verify_slicing():
 
     ir = D / "kernels.ll"
     with ir.open("w") as out:
-        run(D / "ftlc", "-S", "-O3", "--emit-mcu=m0", "study/mcu/kernels.c", stdout=out)
+        run(D / "ftftlc-ilp32", "-S", "-O3", "--emit-mcu=m0", "study/mcu/kernels.c", stdout=out)
     text = ir.read_text()
     assert text.count("\n@.slice.") == 3 and "@.slice.linear_map.3" in text
     assert "@.slice." not in text.split("define i32 @non_linear")[1]

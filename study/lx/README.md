@@ -129,7 +129,7 @@ sh study/lx/run.sh
 To emit a single object after setup, use the same target in both commands.
 
 ```sh
-FTLC_NOCACHE=1 FTLC_VERIFY_IR=1 build/lx/ftlc -S -O3 --emit-mcu-compact=esp32s3 build/codec.c >build/lx/example.ll
+FTLC_NOCACHE=1 FTLC_VERIFY_IR=1 build/lx/ftftlc-ilp32 -S -O3 --emit-mcu-compact=esp32s3 build/codec.c >build/lx/example.ll
 build/mcu/esp-clang/bin/llc -O3 -mcpu=esp32s3 -relocation-model=static -function-sections -data-sections -filetype=obj build/lx/example.ll -o build/lx/example.o
 ```
 

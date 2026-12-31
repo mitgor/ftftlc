@@ -1,5 +1,7 @@
 # Build from source
 
+> These are the upstream bootstrap notes. [Build FTFTLC from this checkout](../readme.md#build) to get the optimized drivers.
+
 With an installed `ftlc` on x86-64 Linux, from the release's top directory (on another machine see
 [other targets](#other-targets)):
 

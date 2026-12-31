@@ -1,5 +1,7 @@
 # Faster gzip code from FTLC
 
+> These studies predate the FTFTLC rename and retain historical build names. See the [new comparison of FTFTLC, FTLC, Clang and GCC](../readme.md#gzip-instruction-counts) for the current results.
+
 > The [latest LX6 and LX7 study](lx/README.md) applies the Apple Silicon and ESP32-C3 work to Xtensa. It compares new speed and size profiles against the earlier builds, GCC and Clang.
 
 > The [new ESP32-C3 study](rv32/README.md) carries the Apple Silicon work to RV32IMC and compares three smaller FTLC builds against fresh GCC and Clang results.
