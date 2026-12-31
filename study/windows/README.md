@@ -1,6 +1,6 @@
 # Native Windows x64 optimizations
 
-[Results](results/summary.md) · [CPU chart](results/cpu_us.svg) · [Instruction chart](results/instructions.svg) · [CSV](results/native.csv) · [Windows samples](results/windows.json) · [Instruction estimates](results/trace.json) · [Apple measurements](../apple_neon/README.md)
+[Results](results/summary.md) · [CPU chart](results/cpu_us.svg) · [Instruction chart](results/instructions.svg) · [CSV](results/native.csv) · [Windows samples](results/windows.json) · [Instruction estimates](results/trace.json) · [Apple measurements](../apple_packed/README.md)
 
 The [new x64 assembly study](simd.md) covers shared Sobel differences, signed Q8 dot products and packed URI escaping. The [first Windows study](bytes.md) covers the four-byte hash update and block SAD. The [standard tables](results/summary.md) include all 15 tasks at plain `-O3` on a Ryzen 9 9950X3D. A [second run](results/summary.md#windows-avx2-comparison) enables AVX2 and BMI2 for Clang and GCC on the five new tasks. Both x64 FTLC compilers already require these features.
 
@@ -165,11 +165,11 @@ The standard scan took 3.002 µs and approximately 60,053 instructions. GCC took
 
 ## Measurement
 
-Each worker was single-threaded. All four versions of a task ran together, with rotating launch order. The five additional Apple tasks also included a prior FTFTLC control. The charts show the current worker and the three comparison compilers. After at least three CPU seconds of warm-up, each process contributed ten intervals of at least two CPU seconds each. The report takes the median of the per-call ratios. Each interval checks the accumulated return value. The original runner verifies the complete defined output before and after timing, including independent gzip decompression and the flow tolerance and mass checks.
+Each worker was single-threaded. All four versions of a task ran together, with rotating launch order. All 15 Apple tasks also included a prior FTFTLC control. The charts show the current worker and the three comparison compilers. After at least three CPU seconds of warm-up, each process contributed ten intervals of at least two CPU seconds each. The report takes the median of the per-call ratios. Each interval checks the accumulated return value. The original runner verifies the complete defined output before and after timing, including independent gzip decompression and the flow tolerance and mass checks.
 
 The [counter protocol](../../benchmarks/native10/README.md#counters-and-comparability) distinguishes user plus kernel CPU time from elapsed time. Windows build 26300 reports process cycle units via QueryProcessCycleTime. These can follow a fixed-rate clock. We leave Windows CPI blank. Separate DynamoRIO runs estimate instructions on the same SHA-256-checked binaries by subtracting totals for 32 calls from totals for 288, dividing by 256 and taking the median of three pairs. Apple uses process counters. There is no frequency or core-affinity lock. CPU time includes on-core stalls. Wall time also includes descheduling. The Mac had substantial concurrent load. Use the CSV for scheduling share, performance-core share and median absolute deviation.
 
-All results apply to these resident inputs, repeated in batches. The Windows compilers were FTFTLC, FTLC 0.5.9, LLVM-MinGW Clang 23.1.8 and w64devkit GCC 16.2.0. On the M4 Max they were FTFTLC, FTLC 0.5.9, Apple Clang 21.0.0 and GNU GCC 16.2.0. The current [Apple measurements](../apple_neon/README.md) retain all ten intervals per compiler, including periods with efficiency-core execution. The combined report includes the full set of [raw intervals](../apple_neon/ten.json) for the original ten and the [five compute workloads](../apple_neon/five.json). The archived [PR #4 Apple results](results/apple.json) remain available for the earlier lookup and decimal study.
+All results apply to these resident inputs, repeated in batches. The Windows compilers were FTFTLC, FTLC 0.5.9, LLVM-MinGW Clang 23.1.8 and w64devkit GCC 16.2.0. On the M4 Max they were FTFTLC, FTLC 0.5.9, Apple Clang 21.0.0 and GNU GCC 16.2.0. The current [Apple measurements](../apple_packed/README.md) accumulate two CPU seconds per sample on batches with at least 99% of instructions retired on performance cores. [Batch records and unfiltered medians](../apple_packed/results.md) show how migrations affected the same runs. The archived [PR #4 Apple results](results/apple.json) remain available for the earlier lookup and decimal study.
 
 ## Reproduce
 
@@ -177,7 +177,7 @@ Use the [native toolchain setup](../../benchmarks/native10/reproduce.md) and Pyt
 
 ### macOS
 
-Follow the [Apple build, timing and control steps](../apple_neon/README.md#measurement-and-reproduction). The extra control runs alongside the five compute workloads only.
+Follow the [Apple build, timing and control steps](../apple_packed/README.md#measurement-and-reproduction). The baseline for all 15 tasks is the merge of PR #8.
 
 ### Windows
 
