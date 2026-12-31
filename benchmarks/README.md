@@ -2,7 +2,7 @@
 
 ## Standard native suite
 
-[Apple performance-core results](apple/results.md) · [All 15 results on Windows and Apple Silicon](../study/windows/results/summary.md) · [Windows x64 assembly and AVX2 comparison](../study/windows/bytes.md) · [Timing and instruction CSV](../study/windows/results/native.csv) · [Apple compute measurements](compute/README.md) · [Release 0.2 methodology](../study/windows/README.md#measurement)
+[Apple performance-core results](apple/q8/results.md) · [Q8 assembly](apple/q8/README.md) · [All 15 results on Windows and Apple Silicon](../study/windows/results/summary.md) · [Windows x64 assembly and AVX2 comparison](../study/windows/bytes.md) · [Timing and instruction CSV](../study/windows/results/native.csv) · [Apple compute measurements](compute/README.md) · [Release 0.2 methodology](../study/windows/README.md#measurement)
 
 The [standard runner](standard.py) measures 15 tasks by default. It runs the [original ten](native10/README.md) together with the five [application kernels](compute/README.md) using the same controller, three CPU seconds of warm-up and ten samples of at least two CPU seconds per compiler and task. The C and C++ workers retain their independent reference outputs. Every measured batch checks the return sum and each worker checks all defined output bytes before and after timing.
 
@@ -28,7 +28,9 @@ python3 benchmarks/standard.py --names q8 sobel sad nginx_hash nginx_escape
 
 The standard run writes `build/standard/run.json` and `build/standard/summary.md`. A smoke run only writes `smoke.json` as its report. Use `--labels ftftlc clang` to select compilers or `--previous PATH` to add a control. The four default compilers are FTFTLC, FTLC, Clang and GCC at `-O3`. On Linux run `sh build-linux.sh` and `python3 study/prepare.py` before invoking the Python runner. On Windows follow the [native toolchain and fixture setup](native10/reproduce.md#windows-x64). The timing table uses process CPU time on each host. Linux lacks the Apple hardware counts and Windows records process cycle units separately.
 
-For a [performance-core run](apple/README.md#reproduce), add a previous compiler to the smoke test and run `python3 benchmarks/apple/measure.py` followed by `python3 benchmarks/apple/publish.py --local`. The controller requires 99% or more of retired instructions on P cores in each selected interval. It saves all attempts in `build/standard/performance.json` and writes the verified summary to `build/standard/performance.md`.
+For the [Q8 performance-core run](apple/q8/README.md#reproduce), include the prior compiler in the smoke test, then run `python3 benchmarks/apple/batches.py`, `python3 benchmarks/apple/q8_control.py` and `python3 benchmarks/apple/batch_report.py --local`. The workers synchronize at each sample. Every included batch must retire at least 99% of its instructions on P cores. The controller accumulates at least two CPU seconds per sample and records all batches under `build/standard/batches/`.
+
+To reproduce the [earlier URI escape run](apple/README.md#reproduce), add a previous compiler to the smoke test and run `python3 benchmarks/apple/measure.py` followed by `python3 benchmarks/apple/publish.py --local`. The controller requires 99% or more of retired instructions on P cores in each selected interval. It saves all attempts in `build/standard/performance.json` and writes the verified summary to `build/standard/performance.md`.
 
 The full `sh benchmarks/run.sh` also runs the historical single-worker and emulated benchmarks below. Their published workload counts and protocols stay separate from the native suite.
 
