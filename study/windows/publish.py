@@ -148,7 +148,7 @@ def main():
     lines = [
         "# Four compilers on two native hosts",
         "",
-        "[Method and assembly](../README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](apple.json) · [Windows instruction traces](trace.json)",
+        "[Windows study](../README.md) · [Apple Silicon study](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](apple.json) · [Windows instruction traces](trace.json)",
         "",
         "Each result is a median per task at `-O3`. The lowest median is bold. Small differences may reflect clock changes or scheduling. The charts use independent scales per workload and host.",
     ]
@@ -177,8 +177,8 @@ def main():
                 for n, row in data[host].items()
             }
             lines += ["### " + label, "", *table(rows, fmt), ""]
-            if key == "cpu_us" and host == "windows":
-                marker = "<!-- windows-native -->"
+            if key == "cpu_us":
+                marker = f"<!-- {host}-native -->"
                 root = ROOT / "readme.md"
                 before, _, after = root.read_text().split(marker)
                 save(
