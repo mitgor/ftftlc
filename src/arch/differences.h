@@ -89,6 +89,13 @@ struct Differences {
             if (!center || !last) continue;
             Inst* p = ib.offset(first.base, w.c.start->imm + first.lo);
             Inst* size = ib.offset(plus(ib, stride, stride), w.count + first.hi - first.lo);
+            if constexpr (target_has_x86_vector_ops) {
+                // Intervals overlap for -(output size - 1) <= out-p < size.
+                // Translate that interval to start at zero in unsigned arithmetic.
+                i64 bias = 8 * w.count - 1;
+                Inst* delta = ib.make(Op::Sub, Ty::I64, {out, p});
+                return ib.cmp(Op::Uge, ib.offset(delta, bias), ib.offset(size, bias));
+            }
             Inst* apart = separate(ib, p, size, out, ib.constant(Ty::I64, 8 * w.count));
             // Reject a span that crosses the top-byte tag boundary.
             Inst* low = ib.make(Op::And, Ty::I64, {p, ib.constant(Ty::I64, (i64{1} << 56) - 1)});
@@ -102,7 +109,11 @@ struct Differences {
     // Reassociation and pairing can only decrease that bound.
     void emit(Function& f, const Window& w) {
         constexpr bool avx = target_has_x86_vector_ops;
-        constexpr int halves = avx ? 1 : 2;
+        // Combine two groups only when this does not add another
+        // 16 positions of work to the overlapping final group.
+        const bool packed = avx && (w.count == 32 || w.count > 48);
+        const int halves = avx && !packed ? 1 : 2;
+        const int step = packed ? 32 : 16;
         const auto& c = w.c;
         Block* wide = f.new_block();
         c.pre->take_last();
@@ -110,7 +121,7 @@ struct Differences {
         Inst* start = w.cursor->ops[c.pre_idx];
         Inst* out = plus(init, w.dst, bytes(init, start));
         Inst* safe = init.cmp(Op::Ule, start, init.constant(Ty::I32, -2 * w.count));
-        Inst* span = avx ? nullptr : row_span(init, w, out);
+        Inst* span = row_span(init, w, out);
         if (span) {
             safe = init.make(Op::And, Ty::I32, {safe, span});
         } else {
@@ -130,17 +141,33 @@ struct Differences {
                     break;
                 }
         }
+        Inst* coeffs[2]{};
+        bool scaled[12]{};
+        if (packed) {
+            // VPMADDUBSW with [1,-1] or [2,-2] forms one signed
+            // difference per pair. Its magnitude is at most 510.
+            for (usize t = 0; t < terms.size(); ++t) {
+                if (!terms[t].load) continue;
+                scaled[t] = ((terms[t].coeff[0] | terms[t].coeff[1]) & 1) == 0;
+                Inst*& v = coeffs[scaled[t]];
+                if (v) continue;
+                i32 bits = scaled[t] ? i32(0xfe02fe02) : i32(0xff01ff01);
+                v = init.make(Op::Splat, Ty::V256, {init.constant(Ty::I32, bits)});
+                v->mem = Ty::I32;
+            }
+        }
         Inst* after = init.make(Op::Add, Ty::I32, {start, init.constant(Ty::I32, 2 * w.count)});
         init.end(safe, wide, c.body);
         wide->preds = {c.pre};
-        // The last 16-byte group may repeat pixels already written. The
+        // The last group may repeat pixels already written. The
         // range tests above include the entire input halo and every store.
-        for (i64 j = 0; j < w.count; j += 16) {
-            i64 at = min(j, w.count - 16);
+        for (i64 j = 0; j < w.count; j += step) {
+            i64 at = min(j, w.count - step);
             auto load = [&](Inst* i) {
                 auto [addr, off] = base_offset(i->ops[0]);
                 Inst* p = loop.offset(addr->ops[0], c.start->imm + at + off);
-                Inst* v = loop.load(Ty::V128, Ty::V128, p);
+                Ty width = packed ? Ty::V256 : Ty::V128;
+                Inst* v = loop.load(width, width, p);
                 v->set_align(1);
                 return v;
             };
@@ -149,12 +176,18 @@ struct Differences {
                 v->mem = Ty::I16;
                 return v;
             };
-            Inst* delta[halves][12]{};
+            Inst* delta[2][12]{};
             for (usize t = 0; t < terms.size(); ++t) {
                 if (!terms[t].load) continue;
                 Inst *x = load(terms[t].load), *y = load(terms[t].minus);
                 for (int h = 0; h < halves; ++h) {
                     if constexpr (avx) {
+                        if (packed) {
+                            constexpr i64 flags = vop_l256 | vop_d256 | vop_x256 | vop_y256;
+                            Inst* z = ymm_op(loop, flags | (h ? 0x68 : 0x60), {x, y}, Ty::I8);
+                            delta[h][t] = ymm_op(loop, flags | (1 << vop_map_shift) | 4, {z, coeffs[scaled[t]]}, Ty::I16);
+                            continue;
+                        }
                         Inst* a = ymm_op(loop, x86_vop_pmovx_ymm(false, 0), {x}, Ty::I16);
                         Inst* b = ymm_op(loop, x86_vop_pmovx_ymm(false, 0), {y}, Ty::I16);
                         delta[h][t] = op(Op::Sub, a, b);
@@ -171,7 +204,7 @@ struct Differences {
                 for (int k = 0; k < 2; ++k)
                     for (int sign : {1, -1})
                         for (usize t = 0; t < terms.size(); ++t) {
-                            int m = terms[t].coeff[k] * sign;
+                            int m = terms[t].coeff[k] * sign / (scaled[t] ? 2 : 1);
                             if (!delta[h][t] || m <= 0) continue;
                             Inst* v = delta[h][t];
                             // MLA folds the shift and add into a single halfword operation.
@@ -183,7 +216,9 @@ struct Differences {
                             sums[k] = sums[k] ? op(sign > 0 ? Op::Add : Op::Sub, sums[k], v) : v;
                         }
                 if constexpr (avx) {
-                    store_interleaved(loop, loop.offset(out, 8 * at), sums[0], sums[1]);
+                    // Unpacking byte pairs leaves pixels 0..7 and 16..23
+                    // in the first result and 8..15 and 24..31 in the next.
+                    store_interleaved(loop, loop.offset(out, 8 * at + 64 * h), sums[0], sums[1], packed ? 128 : 64);
                     continue;
                 }
                 for (int k = 0; k < 2; ++k) {

@@ -120,6 +120,7 @@ struct Expansion {
         // Every remaining input produces at least one byte. Leave three
         // or more scalar iterations to overwrite all extra store bytes.
         constexpr int width = target_is_x64 ? 4 : 8;
+        constexpr int step = target_is_x64 ? 16 : width;
         Block* wide = f.new_block();
         pre->take_last();
         IRBuilder init(f, pre), loop(f, wide);
@@ -128,76 +129,80 @@ struct Expansion {
         Inst* n = init.make(Op::ZExt, Ty::I64, {bound});
         Inst* span = init.make(Op::Mul, Ty::I64, {n, init.constant(Ty::I64, 3)});
         Inst* safe = separate(init, src, n, dst, span);
-        auto enough = init.cmp(Op::Uge, bound, init.constant(Ty::I32, width + 3));
+        auto enough = init.cmp(Op::Uge, bound, init.constant(Ty::I32, step + 3));
         auto fits = init.cmp(Op::Ule, bound, init.constant(Ty::I32, 0x55555555));
         safe = init.make(Op::And, Ty::I32, {safe, init.make(Op::And, Ty::I32, {fits, enough})});
-        Inst* limit = init.make(Op::And, Ty::I64, {init.offset(n, -3), init.constant(Ty::I64, -width)});
-        Inst* zero = init.constant(Ty::I64, 0);
+        Inst* limit = init.make(Op::And, Ty::I64, {init.offset(n, -3), init.constant(Ty::I64, -step)});
+        // A running input pointer frees the index register on x64.
+        Inst* first = target_is_x64 ? src : init.constant(Ty::I64, 0);
+        Inst* stop = target_is_x64 ? plus(init, src, limit) : limit;
+        Inst* done = target_is_x64 ? init.make(Op::Trunc, Ty::I32, {limit}) : nullptr;
         Inst* start = init.constant(Ty::I32, 0);
         init.end(safe, wide, head);
         wide->preds = {pre, wide};
-        Inst* j = loop.make(Op::Phi, Ty::I64, {zero});
+        Inst* j = loop.make(Op::Phi, Ty::I64, {first});
         Inst* pos = loop.make(Op::Phi, Ty::I32, {start});
         Inst* out = pos;
-        Inst* in = plus(loop, src, j);
-        Inst* words[width];
-        Inst* chunk = nullptr;
-        for (int k = 0; k < width; ++k) {
-            Inst* x;
-            if constexpr (target_is_x64) {
-                x = loop.load(Ty::I32, Ty::I8, loop.offset(in, k));
-            } else {
-                // One unaligned little-endian word instead of four byte
-                // loads. The table still has an independent index per byte.
-                if (k % 4 == 0) {
-                    chunk = loop.load(Ty::I32, Ty::I32, loop.offset(in, k));
-                    chunk->set_align(1);
-                }
-                x = chunk;
-                if (k % 4) x = loop.make(Op::Shr, Ty::I32, {x, loop.constant(Ty::I32, (k % 4) * 8)});
-                x = loop.make(Op::And, Ty::I32, {x, loop.constant(Ty::I32, 255)});
-            }
-            words[k] = loop.load(Ty::I32, Ty::I32, plus(loop, table, bytes(loop, x)));
-        }
+        Inst* in = target_is_x64 ? j : plus(loop, src, j);
         Inst* shift = loop.constant(Ty::I32, 24);
         auto store = [&](Inst* index, Inst* word) {
             Inst* addr = plus(loop, dst, loop.make(Op::ZExt, Ty::I64, {index}));
             loop.store(Ty::I32, addr, word)->set_align(1);
         };
-        if constexpr (target_is_x64) {
-            // Store before shifting to reuse the same x64 register for
-            // the length. Four entries keep the live set small.
-            for (Inst* word : words) {
-                store(out, word);
-                Inst* len = loop.make(Op::Shr, Ty::I32, {word, shift});
-                out = loop.make(Op::Add, Ty::I32, {out, len});
+        // With a seven-bit last digit, each low 24-bit payload is
+        // below 2^23. Adding two cannot carry into their length byte.
+        bool no_carry = true;
+        for (int k = 0; k < 16; ++k) no_carry &= digits[k] < 128;
+        // Keep only four pending table entries on Windows. The last
+        // scalar iterations overwrite any excess bytes in the last store.
+        for (int block = 0; block < step; block += width) {
+            Inst* words[width];
+            Inst* chunk = nullptr;
+            for (int k = 0; k < width; ++k) {
+                Inst* x;
+                if constexpr (target_is_x64) {
+                    x = loop.load(Ty::I32, Ty::I8, loop.offset(in, block + k));
+                } else {
+                    // One unaligned little-endian word instead of four byte
+                    // loads. The table still has an independent index per byte.
+                    if (k % 4 == 0) {
+                        chunk = loop.load(Ty::I32, Ty::I32, loop.offset(in, block + k));
+                        chunk->set_align(1);
+                    }
+                    x = chunk;
+                    if (k % 4) x = loop.make(Op::Shr, Ty::I32, {x, loop.constant(Ty::I32, (k % 4) * 8)});
+                    x = loop.make(Op::And, Ty::I32, {x, loop.constant(Ty::I32, 255)});
+                }
+                words[k] = loop.load(Ty::I32, Ty::I32, plus(loop, table, bytes(loop, x)));
             }
-        } else {
-            // With a seven-bit last digit, each low 24-bit payload is
-            // below 2^23. Adding two cannot carry into their length byte.
-            bool no_carry = true;
-            for (int k = 0; k < 16; ++k) no_carry &= digits[k] < 128;
             for (int k = 0; k < width; k += 2) {
-                Inst* a = loop.make(Op::Shr, Ty::I32, {words[k], shift});
+                auto length = [&](Inst* v) { return loop.make(Op::Shr, Ty::I32, {v, shift}); };
+                // Shift the first word after its store on x64 so the
+                // destructive shift can reuse the same register.
+                Inst* a = target_is_x64 && no_carry ? nullptr : length(words[k]);
                 Inst* both;
                 if (no_carry) {
                     Inst* sum = loop.make(Op::Add, Ty::I32, {words[k], words[k + 1]});
-                    both = loop.make(Op::Shr, Ty::I32, {sum, shift});
+                    both = length(sum);
                 } else {
-                    Inst* b = loop.make(Op::Shr, Ty::I32, {words[k + 1], shift});
+                    Inst* b = length(words[k + 1]);
                     both = loop.make(Op::Add, Ty::I32, {a, b});
                 }
+                if constexpr (target_is_x64) {
+                    store(out, words[k]);
+                    if (!a) a = length(words[k]);
+                }
                 Inst* second = loop.make(Op::Add, Ty::I32, {out, a});
-                store(out, words[k]);
+                if constexpr (!target_is_x64) store(out, words[k]);
                 store(second, words[k + 1]);
                 out = loop.make(Op::Add, Ty::I32, {out, both});
             }
         }
-        Inst* next = loop.offset(j, width);
+        Inst* next = loop.offset(j, step);
         add_operand(j, next);
         add_operand(pos, out);
-        Inst* tail = loop.make(Op::Trunc, Ty::I32, {next});
-        loop.end(loop.cmp(Op::Ne, next, limit), wide, head);
+        Inst* tail = done ? done : loop.make(Op::Trunc, Ty::I32, {next});
+        loop.end(loop.cmp(Op::Ne, next, stop), wide, head);
         head->preds.push_back(wide);
         add_operand(iv, tail);
         add_operand(cursor, out);

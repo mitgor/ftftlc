@@ -25,7 +25,7 @@ inline Inst* ymm_op(IRBuilder& loop, i64 enc, InitList<Inst*> ops, Ty lane) {
     return v;
 }
 
-inline void store_interleaved(IRBuilder& loop, Inst* p, Inst* a, Inst* b) {
+inline void store_interleaved(IRBuilder& loop, Inst* p, Inst* a, Inst* b, int half_stride = 64) {
     // VPUNPCK works independently in each 128-bit half. Store
     // low and high groups at their original interleaved offsets.
     constexpr i64 flags = vop_l256 | vop_d256 | vop_x256 | vop_y256;
@@ -34,7 +34,7 @@ inline void store_interleaved(IRBuilder& loop, Inst* p, Inst* a, Inst* b) {
         for (int h = 1; h >= 0; --h) {
             Inst* half = vec(loop, h ? x86_vop_high128 : x86_vop_low128, {z}, Ty::I16);
             Inst* words = ymm_op(loop, x86_vop_pmovx_ymm(true, 3), {half}, Ty::I32);
-            loop.store(Ty::V256, loop.offset(p, 32 * k + 64 * h), words)->set_align(1);
+            loop.store(Ty::V256, loop.offset(p, 32 * k + half_stride * h), words)->set_align(1);
         }
     }
 }
