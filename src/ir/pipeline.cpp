@@ -9,6 +9,15 @@
 
 #include "arch/wasm/structure.h"
 #include "arch/rgba.h"
+#ifdef FTL_ARCH_A64
+#include "arch/a64/scatter_slp.h"
+#endif
+#if defined(FTL_ARCH_A64) || defined(FTL_ARCH_X64)
+#include "arch/base128.h"
+#endif
+#ifdef FTL_ARCH_X64
+#include "arch/x64/selected_load.h"
+#endif
 #ifdef FTL_A64_UNROLL
 #include "arch/a64/word_loops.h"
 #endif
@@ -590,6 +599,16 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             }
         }
         sink_single_uses(f);
+#if defined(FTL_ARCH_A64) || defined(FTL_ARCH_X64)
+        if (loops && level >= 3 && !small) {
+#ifdef FTL_ARCH_A64
+            Backend::ScatterSLP::lower(m, f);
+#else
+            Backend::SelectedLoad::lower(f);
+#endif
+            Backend::Base128::lower(f);
+        }
+#endif
     }
     realign_locals(f);
     if (!f.switches.empty()) lower_switches(f, target_has_jump_tables), canonicalize_constants(f);

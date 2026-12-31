@@ -2,9 +2,30 @@
 
 **Faster Than Faster Than Light** is an experimental C23 and C++23 compiler fork of [FTLC 0.5.9](https://github.com/rysana-os/ftlc/tree/299d60406e75694077feeba827a2e2b1acdf859a). Its Apple Silicon, Windows x64 and 32-bit code generation paths optimize packed data, variable-length fields, bounded byte comparisons and CRC loops.
 
-[Build](#build) · [Benchmark methods](benchmarks/README.md) · [Native results CSV](benchmarks/native10/results/native.csv) · [Cross-platform results](benchmarks/extended/results/suite.csv) · [Platform guides](#documentation)
+[Build](#build) · [Benchmark methods](benchmarks/README.md) · [Native results CSV](study/cycles/results/native.csv) · [Cross-platform results](benchmarks/extended/results/suite.csv) · [Platform guides](#documentation)
 
-## Ten native benchmarks on Apple Silicon and Windows
+## CPU time and cycles on Apple Silicon and Windows
+
+[All ten workloads and charts](study/cycles/results/summary.md) · [Assembly and timing study](study/cycles/README.md) · [Reproduce the measurements](study/cycles/README.md#reproduce)
+
+FTFTLC now packs four opposing pairs of fluid populations into ARM64 NEON vectors, decodes variable-length integers with constant shifts on both targets and reuses the winning child value in x64 heapsort. The ten benchmark sources and standard inputs are unchanged.
+
+Each number below is **median process CPU time in µs per complete task**. Lower is better. All five compilers built the same worker at `-O3` and ran together on each host. The prior column is [FTFTLC at 8296fde](https://github.com/mitgor/ftftlc/commit/8296fdea08c0977ee8e0e023dc547236d0ac611e), rebuilt and measured alongside the new version.
+
+| Host and workload | FTFTLC | Prior | FTLC | Clang | GCC | Change vs prior |
+|---|---:|---:|---:|---:|---:|---:|
+| M4 Max fluid simulation | **15.076** | 22.522 | 22.226 | 18.916 | 18.538 | −33.1% |
+| M4 Max varints | **3.843** | 4.603 | 6.418 | 4.467 | 5.158 | −16.5% |
+| Ryzen 9 9950X3D heapsort | 11.264 | 15.631 | 15.680 | 11.063 | **4.807** | −27.9% |
+| Ryzen 9 9950X3D varints | **2.129** | 2.209 | 4.117 | 3.328 | 5.190 | −3.6% |
+
+Fluid simulation on Apple fell from **67,909 to 45,564 cycles**. Varints fell from **14,262 to 11,877 cycles**. Windows reports process cycle accounting units. Each worker warms up for three CPU seconds and measures at least twenty more. The [full results](study/cycles/results/native.csv) include elapsed time, sample variability, scheduling share and instructions. Input order, core placement and competing load can change these comparisons.
+
+![CPU time and cycles across ten tasks on Apple Silicon](study/cycles/results/apple.svg)
+
+[Windows chart, timing tables and input sensitivity](study/cycles/results/summary.md#ryzen-9-9950x3d)
+
+## Earlier native benchmarks on Apple Silicon and Windows
 
 [Compare CPU time and instructions](benchmarks/native10/results/summary.md) · [Assembly and timing analysis](benchmarks/native10/README.md) · [Reproduce the measurements](benchmarks/native10/reproduce.md)
 

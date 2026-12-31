@@ -1,0 +1,300 @@
+// MIT License, see LICENSE
+#pragma once
+#include "arch/word_loops.h"
+#include "ir/neon_vops.h"
+#include "ir/passes.h"
+
+namespace Ftl::Backend::ScatterSLP {
+using namespace IR;
+using WordLoops::rhs;
+
+// Prove non-aliasing for a pair of alternating planes. Keep a common
+// row term symbolic: even at a wrapped edge the remaining byte offsets
+// must differ by less than the plane stride. All arithmetic is modulo
+// 2^64. Narrow operations are accepted only with an explicit range.
+struct Span {
+    i64 row = 0, lo = 0, hi = 0;
+    bool small() const {
+        constexpr i64 cap = 1LL << 30;
+        return -cap <= row && row <= cap && -cap <= lo && hi <= cap && lo <= hi;
+    }
+};
+
+struct Region {
+    Block *head, *latch;
+    Inst *iv, *row, *input, *output;
+    i64 width, stride;
+    Vec<Inst*> loads, stores;
+    Vec<Pair<Inst*, Inst*>> reloads;
+    int fuel = 1024;
+
+    bool span(Inst* v, Span& s) {
+        if (--fuel < 0 || v->ty != Ty::I64) return false;
+        if (v == row)
+            s = {1, 0, 0};
+        else if (v == iv)
+            s = {0, 0, width - 1};
+        else if (v->is_const())
+            s = {0, v->imm, v->imm};
+        else if (v->op == Op::ZExt && v->ops[0]->op == Op::And && v->ops[0]->ty == Ty::I32 &&
+                 v->ops[0]->ops[1]->is_const() && v->ops[0]->ops[1]->imm >= 0)
+            s = {0, 0, v->ops[0]->ops[1]->imm};
+        else if (v->op == Op::Add || (v->op == Op::Phi && v->ops.size() == 2 && v->block != head)) {
+            Span a, b;
+            if (!span(v->ops[0], a) || !span(v->ops[1], b)) return false;
+            if (v->op == Op::Add)
+                s = {a.row + b.row, a.lo + b.lo, a.hi + b.hi};
+            else {
+                if (a.row != b.row) return false;
+                s = {a.row, min(a.lo, b.lo), max(a.hi, b.hi)};
+            }
+        } else if ((v->op == Op::Mul || v->op == Op::Shl) && v->ops[1]->is_const()) {
+            i64 scale = v->ops[1]->imm;
+            if (scale < 0 || scale > (v->op == Op::Shl ? 16 : 65536) || !span(v->ops[0], s)) return false;
+            if (v->op == Op::Shl) scale = 1LL << scale;
+            s = {scale * s.row, scale * s.lo, scale * s.hi};
+        } else
+            return false;
+        return s.small();
+    }
+
+    bool planes() {
+        Inst* addr = loads.front()->ops[0];
+        if (addr->op != Op::Add || addr->ty != Ty::I64) return false;
+        input = addr->ops[0];
+        Inst* first = stores.front()->ops[0];
+        if (first->op != Op::Add || first->ty != Ty::I64) return false;
+        output = first->ops[0];
+        if (input->op != Op::Add || output->op != Op::Add || input->ops[0] != output->ops[0]) return false;
+        Inst *a = input->ops[1], *b = output->ops[1];
+        if (a->op != Op::Mul || !a->ops[1]->is_const() || !rhs(b, Op::Mul, a->ops[1]->imm)) return false;
+        stride = a->ops[1]->imm;
+        if (stride <= 0 || stride > (1LL << 32) || a->ops[0]->op != Op::ZExt || b->ops[0]->op != Op::ZExt) return false;
+        Inst *bit = a->ops[0]->ops[0], *flip = b->ops[0]->ops[0];
+        if (!rhs(bit, Op::And, 1) || !rhs(flip, Op::Xor, 1) || flip->ops[0] != bit) return false;
+        Inst* scale = addr->ops[1];
+        if (!rhs(scale, Op::Shl, 2) || scale->ops[0]->op != Op::Mul) return false;
+        Inst* cell = scale->ops[0]->ops[0];
+        if (cell->op != Op::Add || cell->ops[1] != iv) return false;
+        row = cell->ops[0];
+        Span src;
+        if (!span(scale, src)) return false;
+        for (usize k = 1; k < loads.size(); ++k) {
+            Inst* p = loads[k]->ops[0];
+            if (!rhs(p, Op::Add, 4 * k) || p->ops[0] != addr) return false;
+        }
+        src.hi += 4 * (i64(loads.size()) - 1);
+        for (Inst* st : stores) {
+            Inst* p = st->ops[0];
+            Span dst;
+            fuel = 128;
+            if (p->op != Op::Add || p->ops[0] != output || !span(p->ops[1], dst) || dst.row != src.row ||
+                dst.hi - src.lo + 4 > stride || src.hi - dst.lo + 4 > stride)
+                return false;
+        }
+        return true;
+    }
+
+    // Follow straight-line code interspersed with address diamonds.
+    // Every store is unconditional and the only loads after the first
+    // store must read previously loaded words from the opposite plane.
+    bool match(Block* h) {
+        if (h->preds.size() != 2 || h->count_leading(Op::Phi) != 1 || h->insts.size() < 32) return false;
+        head = h;
+        iv = h->insts.front();
+        if (iv->ty != Ty::I64 || !iv->ops[0]->is_const(0) || !rhs(iv->ops[1], Op::Add, 1) || iv->ops[1]->ops[0] != iv)
+            return false;
+        latch = h->preds[1];
+        Inst* end = latch->terminator();
+        if (latch == head || end->op != Op::CondBr || latch->succs[0] != head || latch->succs[1] == head) return false;
+        Inst* test = end->ops[0];
+        if (test->op != Op::Slt || test->ops[0] != iv->ops[1] || !test->ops[1]->is_const()) return false;
+        width = test->ops[1]->imm;
+        if (width < 1 || width > 65536) return false;
+        Block* b = head;
+        for (int step = 0; step < 24; ++step) {
+            for (Inst* i : b->insts) {
+                if (i->op == Op::Store) {
+                    if (i->mem != Ty::F32 || i->ops[1]->ty != Ty::F32 || stores.size() >= 9) return false;
+                    stores.push_back(i);
+                } else if (i->op == Op::Load) {
+                    if (i->mem != Ty::F32 || i->ty != Ty::F32) return false;
+                    if (stores.empty()) {
+                        if (b != head || loads.size() >= 32) return false;
+                        loads.push_back(i);
+                    } else {
+                        Inst* found = nullptr;
+                        for (Inst* l : loads)
+                            if (l->ops[0] == i->ops[0]) found = l;
+                        if (!found) return false;
+                        reloads.push_back({i, found});
+                    }
+                } else if (i->op != Op::Phi && i != b->terminator() && !is_pure(i->op))
+                    return false;
+            }
+            if (b == latch) return stores.size() >= 8 && loads.size() >= 8 && planes();
+            if (stores.empty() || b->terminator()->op != Op::CondBr) return false;
+            Block *x = b->succs[0], *y = b->succs[1];
+            if (x == y) return false;
+            for (Block* arm : {x, y}) {
+                if (arm->preds.size() != 1 || arm->terminator()->op != Op::Br) return false;
+                for (Inst* i : arm->insts)
+                    if (i != arm->terminator() && !is_pure(i->op)) return false;
+            }
+            b = x->succs[0];
+            if (y->succs[0] != b || b->preds.size() != 2 || b == head) return false;
+        }
+        return false;
+    }
+};
+
+struct Pack {
+    Inst* v[4];
+    Inst* result = nullptr;
+};
+
+struct Builder {
+    const Module& module;
+    Region& region;
+    IRBuilder ib;
+    Vec<Pack> cache;
+    Vec<Pair<Inst*, Inst*>> scalars;
+    int budget = 256;
+    int packed = 0;
+
+    Inst* scalar(Inst* i) {
+        if (--budget < 0 || i->ty != Ty::F32) return nullptr;
+        for (auto [x, y] : region.reloads)
+            if (x == i) return y;
+        for (auto [x, y] : scalars)
+            if (x == i) return y;
+        if (i->block == region.head && region.head->index_of(i) < region.head->index_of(region.stores[0])) return i;
+        if (i->op != Op::FConst && i->op != Op::FMul && i->op != Op::FAdd && i->op != Op::FSub && i->op != Op::FNeg)
+            return nullptr;
+        Inst* copy = clone_inst(ib.f, i);
+        for (Inst* o : i->ops) {
+            Inst* a = scalar(o);
+            if (!a) return nullptr;
+            copy->ops.push_back(a);
+        }
+        ib.put(copy);
+        scalars.push_back({i, copy});
+        return copy;
+    }
+
+    Inst* broadcast(Inst* x) {
+        Inst* v = ib.make(Op::Splat, Ty::V128, {x});
+        v->mem = Ty::F32;
+        return v;
+    }
+
+    Inst* vector(Pack p) {
+        if (--budget < 0) return nullptr;
+        for (Inst*& i : p.v) {
+            if (i->ty != Ty::F32) return nullptr;
+            for (auto [x, y] : region.reloads)
+                if (x == i) i = y;
+        }
+        for (const Pack& old : cache)
+            if (std::equal(old.v, old.v + 4, p.v)) return old.result;
+        Inst* x = p.v[0];
+        bool same = true, constants = true, arithmetic = x->op == Op::FAdd || x->op == Op::FSub || x->op == Op::FMul;
+        for (Inst* i : p.v) {
+            same &= i == x;
+            constants &= i->op == Op::FConst;
+            arithmetic &= i->op == x->op;
+        }
+        if (same) {
+            Inst* a = scalar(x);
+            if (!a) return nullptr;
+            p.result = broadcast(a);
+        } else if (constants) {
+            u32 bits[4];
+            for (int k = 0; k < 4; ++k)
+                bits[k] = std::bit_cast<u32>(f32_value(p.v[k]->fimm));
+            p.result = ib.make(Op::VConst, Ty::V128);
+            p.result->imm = pool_constant(module, ib.f, reinterpret_cast<const u8*>(bits), sizeof(bits));
+        } else if (arithmetic) {
+            Pack a{}, b{};
+            for (int k = 0; k < 4; ++k)
+                a.v[k] = p.v[k]->ops[0], b.v[k] = p.v[k]->ops[1];
+            Inst *left = vector(a), *right = vector(b);
+            if (!left || !right) return nullptr;
+            p.result = ib.make(x->op, Ty::V128, {left, right});
+            p.result->mem = Ty::F32;
+            ++packed;
+        } else {
+            for (usize i = 0; i + 4 <= region.loads.size(); ++i)
+                if (std::equal(p.v, p.v + 4, region.loads.begin() + i)) {
+                    p.result = ib.load(Ty::V128, Ty::V128, x->ops[0]);
+                    p.result->set_align(1);
+                    break;
+                }
+            if (!p.result) {
+                // Broadcast the most common lane, then insert only exceptions.
+                for (Inst* i : p.v)
+                    if (std::count(p.v, p.v + 4, i) > std::count(p.v, p.v + 4, x)) x = i;
+                Inst* common = scalar(x);
+                if (!common) return nullptr;
+                p.result = broadcast(common);
+                for (int k = 0; k < 4; ++k) {
+                    if (p.v[k] == x) continue;
+                    Inst* elt = scalar(p.v[k]);
+                    if (!elt) return nullptr;
+                    Inst* v = broadcast(elt);
+                    p.result = ib.make(Op::VOp, Ty::V128, {p.result, v});
+                    // Insert one pair of 16-bit lanes at a time.
+                    p.result->imm = 0x0e | (2 << vop_map_shift) | vop_has_imm | (i64(3) << (2 * k + vop_imm_shift));
+                }
+            }
+        }
+        cache.push_back(p);
+        return p.result;
+    }
+};
+
+inline void lower(const Module& m, Function& f) {
+    for (Block* h : f.blocks) {
+        Region r{};
+        if (!r.match(h)) continue;
+        // Collect speculatively so a failed match leaves the scalar graph intact.
+        Vec<Inst*> seq;
+        Builder gen{m, r, IRBuilder(f).collect(h, seq)};
+        // The last four pairs may follow a single independent scalar store.
+        usize first = r.stores.size() - 8;
+        Inst* vectors[2];
+        for (int j = 0; j < 2; ++j) {
+            Pack p{};
+            for (int k = 0; k < 4; ++k)
+                p.v[k] = r.stores[first + 2 * k + j]->ops[1];
+            vectors[j] = gen.vector(p);
+        }
+        if (!vectors[0] || !vectors[1] || gen.packed < 10) continue;
+        // Materializing a nonuniform vector literal can take several MOVK
+        // instructions. Keep it outside the inner loop.
+        usize used = 0;
+        for (Inst* i : seq) {
+            if (i->op == Op::VConst)
+                h->preds[0]->insert_before_terminator(i);
+            else
+                seq[used++] = i;
+        }
+        h->insert_range(h->index_of(r.stores[0]), seq.begin(), seq.begin() + used);
+        for (int j = 0; j < 8; ++j) {
+            Inst* store = r.stores[first + j];
+            auto ib = IRBuilder(f).before(store);
+            Inst* v = vectors[j % 2];
+            if (j >= 2) {
+                v = ib.make(Op::VOp, Ty::V128, {v});
+                v->imm = neon_vop_dup_lane(2, j / 2);
+            }
+            Inst* lane = ib.make(Op::VToInt, Ty::F32, {v});
+            lane->imm = i64(VToIntKind::LowF32);
+            set_operand(store, 1, lane);
+        }
+        eliminate_dead_code(f);
+        if (verify_enabled()) verify_dominance(f, "scatter SLP");
+        return;
+    }
+}
+} // namespace Ftl::Backend::ScatterSLP
