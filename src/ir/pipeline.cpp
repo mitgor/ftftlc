@@ -12,6 +12,7 @@
 #if defined(FTL_ARCH_A64) || defined(FTL_ARCH_X64)
 #include "arch/scatter_slp.h"
 #include "arch/base128.h"
+#include "arch/radix.h"
 #include "arch/selected_load.h"
 #include "arch/quoted_scan.h"
 #endif
@@ -27,7 +28,6 @@
 #include "arch/a64/byte_tables.h"
 #include "arch/a64/crc32.h"
 #include "arch/a64/record.h"
-#include "arch/a64/radix.h"
 #endif
 #include "ir/alias.h"
 #include "ir/cfg.h"
@@ -639,6 +639,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             Backend::WordLoops::lower_bytes(f);
             Backend::SelectedLoad::lower(f);
             Backend::ScaledAccess::lower(f);
+            if constexpr (target_os_windows) Backend::Radix::lower(f);
 #endif
             Backend::Base128::lower(f);
         }
