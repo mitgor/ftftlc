@@ -2258,6 +2258,22 @@ class FuncGen : public FuncAlloc<FuncGen> {
             return false;
         return skip_[x->id] == Fold::None || (skip_[x->id] == Fold::Remat && x->op != Op::FConst);
     }
+    // A unit-stride output store after a search can use the induction
+    // register directly. Keep copies for four-byte dependent loads.
+    bool indexed_output(const Inst* shift, const Inst* iv) const {
+        if (!shift->ops[1]->is_const(2) || iv->op != Op::Phi || iv->ops.size() != 2 ||
+            !iv->ops[0]->is_const(0) || uses_[shift->id].size() != 1)
+            return false;
+        Inst* step = iv->ops[1];
+        Inst* addr = uses_[shift->id][0];
+        if (step->op != Op::Add || step->ops[0] != iv || !step->ops[1]->is_const(1) ||
+            uses_[addr->id].size() != 1)
+            return false;
+        Inst* store = uses_[addr->id][0];
+        return store->op == Op::Store && store->mem == Ty::I32 && store->ops[0] == addr &&
+               store->block == step->block && store->block != iv->block;
+    }
+
     void fold_scaled_adds() {
 #define FTL_SCALED(b)                                                                                              \
     (b(Op::Add) | b(Op::And) | b(Op::SExt) | b(Op::ZExt) | b(Op::Trunc) | b(Op::Bswap) | b(Op::ZExt8) | b(Op::SExt8) \
@@ -2298,9 +2314,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     else if (y->op == Op::ZExt && zero_upper(y->ops[0])
                              && std::all_of(uses_[y->id].begin(), uses_[y->id].end(), [&](const Inst* u) {
                                     if constexpr (target_os_windows) {
-                                        // Keep this fold to eight-byte strides. Removing copies
-                                        // on four-byte heap walks hurt the dependent load chain.
-                                        if (u->op == Op::Shl && u->ops[1]->is_const(3) && skip_[u->id] == Fold::ScaledIndex
+                                        if (u->op == Op::Shl && skip_[u->id] == Fold::ScaledIndex
+                                            && (u->ops[1]->is_const(3) || indexed_output(u, y->ops[0]))
                                             && u->ops[0] == y && all_folded_index_uses(u)
                                             && std::all_of(uses_[u->id].begin(), uses_[u->id].end(),
                                                            [](const Inst* a) { return a->ops[0]->op == Op::Arg; }))

@@ -90,6 +90,51 @@ inline void blend_neon(const Module& m, IRBuilder& init, IRBuilder& loop, Inst* 
     }
 }
 
+// Interleave foreground and background bytes. Each 128-bit half of
+// an unpack has two pixels, with foreground alpha at bytes 6 and 14.
+inline void blend_avx2(const Module& m, IRBuilder& init, IRBuilder& loop, Inst* src, Inst* plane, Inst* dst,
+                       Inst* delta) {
+    constexpr u8 lanes[32] = {6, 6, 6, 6, 6, 6, 6, 6, 14, 14, 14, 14, 14, 14, 14, 14,
+                              6, 6, 6, 6, 6, 6, 6, 6, 14, 14, 14, 14, 14, 14, 14, 14};
+    Inst* shuffle = init.make(Op::VConst, Ty::V256);
+    shuffle->imm = pool_constant(m, init.f, lanes, sizeof lanes);
+    shuffle->mem = Ty::I8;
+    auto splat32 = [&](u32 word) {
+        Inst* v = init.make(Op::Splat, Ty::V256, {init.constant(Ty::I32, i32(word))});
+        v->mem = Ty::I32;
+        return v;
+    };
+    auto bin = [&](i64 enc, Inst* a, Inst* b) {
+        Inst* v = loop.make(Op::VOp, Ty::V256, {a, b});
+        v->imm = enc | vop_l256 | vop_d256 | vop_x256 | vop_y256;
+        return v;
+    };
+    auto load = [&](Inst* ptr) {
+        Inst* v = loop.load(Ty::V256, Ty::V256, plus(loop, ptr, delta));
+        v->set_align(1);
+        return v;
+    };
+    Inst *fg = load(src), *bg = load(plane);
+    Inst *flip = splat32(0xff00ff00), *center = splat32(0x80808080);
+    Inst *round = splat32(0x80008000), *scale = splat32(0x01010101);
+    auto half = [&](int unpack) {
+        Inst* pair = bin(unpack, fg, bg);
+        Inst* alpha = bin(1 << vop_map_shift, pair, shuffle); // VPSHUFB
+        Inst* weights = bin(0xef, alpha, flip); // a, 255-a
+        // VPMADDUBSW cannot saturate: centered bytes times weights
+        // summing to 255 give a sum in [-32640, 32385].
+        Inst* sum = bin((1 << vop_map_shift) | 4, weights, bin(0xef, pair, center));
+        // Toggle bit 15 to add 128*255 + 128. For this biased sum u,
+        // high16(257*u) equals (u + (u >> 8)) >> 8 exactly.
+        return bin(0xe4, bin(0xef, sum, round), scale); // VPMULHUW
+    };
+    Inst* lo = half(0x60); // VPUNPCKLBW
+    Inst* hi = half(0x68); // VPUNPCKHBW
+    Inst* color = bin(0x67, lo, hi); // VPACKUSWB
+    Inst* result = bin(0xeb, color, splat32(0xff000000));
+    loop.store(Ty::V256, plus(loop, dst, delta), result)->set_align(1);
+}
+
 // Four RGBA pixels per vector. RB occupy the low byte of each halfword,
 // GA the high byte. Blending A in the spare lane is harmless because
 // the result is forced opaque. No saturation or FP rounding required.
@@ -103,7 +148,8 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     // and leaves at most three scalar pixels. Keep four in flight on A76.
     const bool neon = a64_cortex_a76 || (arch_info.arch == Arch::A64 && target_os_macos);
     const int groups = a64_cortex_a76 ? 4 : 1;
-    const int step = 4 * groups;
+    constexpr bool avx2 = target_is_x64 && target_os_windows;
+    const int step = avx2 ? 8 : 4 * groups;
     Inst* limit = ib.make(Op::And, Ty::I32, {c.bound, ib.constant(Ty::I32, -step)});
     Inst* enough = ib.cmp(Op::Uge, c.bound, ib.constant(Ty::I32, step));
     Inst* valid = ib.cmp(Op::Ule, c.bound, ib.constant(Ty::I32, 0x80000000LL));
@@ -116,7 +162,9 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     Inst* plane = plus(init, p.src, size);
     Inst* i = loop.make(Op::Phi, Ty::I32, {init.constant(Ty::I32, 0)});
     Inst* delta = bytes(loop, i);
-    if (neon)
+    if constexpr (avx2)
+        blend_avx2(m, init, loop, p.src, plane, p.dst, delta);
+    else if (neon)
         blend_neon(m, init, loop, p.src, plane, p.dst, delta, opaque, groups);
     else {
         auto load = [&](Inst* ptr) {
