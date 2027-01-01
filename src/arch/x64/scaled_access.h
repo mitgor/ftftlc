@@ -167,9 +167,12 @@ inline bool group_queries(Function& f, Block* head, Block* match, Block* entry,
 // When the full run fits, use displacement addressing for the next
 // records. The masked step handles the table boundary. Each key test
 // still precedes the following load, including the empty-slot check.
-constexpr int probe_span = 10;
+constexpr int short_span = 10;
 inline Block* linear_probes(Function& f, Block* entry, Block* loop, Block* test, Block* end,
                             Inst* phi, Inst* next, Inst* pair, Inst* key, Inst* out) {
+    // Amortize the guard over 16 retries on larger tables. Keep the
+    // wrap region small when there are fewer than 64 slots.
+    const int probe_span = next->ops[1]->imm >= 63 ? 16 : short_span;
     Block *guard = f.new_block(), *step = f.new_block();
     guard->cold = true;
     entry->succs.set(0, guard);
@@ -317,7 +320,7 @@ inline void group_retries(Function& f) {
         // Position the retry path after the common payload access.
         pre->cold = loop->cold = test->cold = true;
         Block* guard = nullptr;
-        if (pair && diff->ops[1] == key && next->ops[1]->imm >= probe_span) {
+        if (pair && diff->ops[1] == key && next->ops[1]->imm >= short_span) {
             guard = linear_probes(f, pre, loop, test, end, phi, next, pair, key, out);
         } else {
             // For a low-bit mask M, ((i & M) + j) & M == (i + j) & M.
