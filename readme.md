@@ -2,7 +2,7 @@
 
 **Faster Than Faster Than Light** is an experimental C23 and C++23 compiler fork of [FTLC 0.5.9](https://github.com/rysana-os/ftlc/tree/299d60406e75694077feeba827a2e2b1acdf859a). Its Raspberry Pi 5, Apple Silicon, Windows x64 and 32-bit code generation paths optimize packed data, variable-length fields, bounded byte comparisons and CRC loops.
 
-[Download 0.3.0](https://github.com/mitgor/ftftlc/releases/tag/v0.3.0) · [Build](#build) · [Benchmark methods](benchmarks/README.md) · [Native results CSV](study/windows/results/native.csv) · [Cross-platform results](benchmarks/extended/results/suite.csv) · [Platform guides](#documentation)
+[Download 0.4.0](https://github.com/mitgor/ftftlc/releases/tag/v0.4.0) · [Build](#build) · [Benchmark methods](benchmarks/README.md) · [Native results CSV](study/windows/results/native.csv) · [Cross-platform results](benchmarks/extended/results/suite.csv) · [Platform guides](#documentation)
 
 ## Raspberry Pi 5
 
@@ -16,7 +16,7 @@ In the [three-way Q8 comparison](study/rpi5/results/latest/summary.md#short-q8-i
 
 The [standard suite](benchmarks/README.md#standard-native-suite) runs **15 workloads**. It combines the original ten with OpenCV Sobel, NGINX header hashing and URI escaping, llama.cpp Q8 dot products and FFmpeg block SAD. On Apple Silicon use `sh benchmarks/run.sh --native` to build and measure, or append `--smoke` for correctness checks.
 
-### Apple M4 Max Q8 after 0.3.0
+### Apple M4 Max Q8 scheduling
 
 In the [256-block Q8 study](benchmarks/apple/q8-throughput/results.md), FTFTLC recorded lower median process CPU time, cycles and retired instructions than FTLC, Apple Clang and GCC on **all 15 workloads**. Performance cores retired 99.965% of the instructions in the selected samples.
 
@@ -46,16 +46,16 @@ See the [Q8 remainder study](benchmarks/apple/q8-31/README.md), earlier [Q8 resu
 
 ### Windows x64
 
-On the Ryzen 9 9950X3D, FTFTLC recorded the lowest median process CPU time and estimated instruction count on **15 of 15 workloads** against FTLC 0.5.9, Clang 23.1.8 and GCC 16.2 at plain `-O3`. Block SAD was effectively tied with FTLC at 47.58 versus 47.85 ns. Build from source for the [Windows x64 changes](study/windows/blend.md).
+On a Ryzen 9 9950X3D, FTFTLC recorded the lowest median process CPU time and estimated instruction count on **15 of 15 workloads** against FTLC 0.5.9, Clang 23.1.8 and GCC 16.2 at plain `-O3` in the first run. The heapsort gap to GCC was only 0.6%, well within the sample variation. [Repeat measurements](study/windows/results/summary.md#windows-timing-variability) cover all workloads where any compiler's relative median absolute deviation exceeded 5%. FTFTLC retained the lowest median in all nine repeats. Block SAD was close at 47.7 ns versus 48.0 ns for FTLC.
 
-* **Alpha compositing** took 0.2185 µs per 2,048 pixels versus 1.4899 µs for Clang and 3.7589 µs for GCC. The AVX2 loop blends eight pixels in 23 instructions with exact integer rounding.
-* **Lookup** took 1.7906 µs per 2,048 queries versus 2.3528 µs for Clang and 2.5328 µs for GCC. Four independent retry offsets shorten the address dependency chain while preserving the exit checks.
+* **Alpha compositing** took 0.1089 µs per 2,048 pixels versus 1.5254 µs for Clang and 3.8388 µs for GCC. The [wide loop](study/windows/blend.md#alpha-compositing) blends 32 pixels in 42 instructions on this processor.
+* **Lookup** took 1.7463 µs per 2,048 queries versus 2.3859 µs for Clang and 2.5570 µs for GCC. [Grouping 16 queries](study/windows/blend.md#key-value-lookup) reduces loop overhead at the cost of 1,782 more bytes in the lookup function.
 
-In a [separate comparison with PR #17](study/windows/results/summary.md#windows-compositing-and-lookup), CPU time fell by 68.56% for compositing and 10.73% for standard lookup. Estimated instructions fell by 63.73% and 0.96%, respectively. The [earlier byte loop study](study/windows/packed.md) covers Q8, Sobel and NGINX escaping. Their executables are unchanged.
+In a [separate comparison with PR #19](study/windows/results/summary.md#windows-compositing-and-lookup), CPU time fell by 51.37% for compositing and 3.76% for standard lookup. Estimated instructions fell by 53.73% and 12.95%, respectively. The [earlier byte loop study](study/windows/packed.md) covers Q8, Sobel and NGINX escaping. Their executables are unchanged.
 
 FTFTLC and FTLC require AVX2 and BMI2 on x64. This Ryzen also supports the AVX-512 paths that FTFTLC selects at runtime. See the earlier [Zen 5 comparison](study/windows/results/summary.md#windows-zen-5-comparison) for Clang and GCC with `-march=znver5` and an additional FTFTLC worker forced to AVX2. The [Q8 instruction set comparison](study/windows/results/summary.md#windows-q8-instruction-sets) measures all three FTFTLC paths. The [five-task AVX2 comparison](study/windows/results/summary.md#windows-avx2-comparison) enables AVX2 and BMI2 for Clang and GCC.
 
-Each chart row has its own scale. The Windows data combine [ten native tasks](study/windows/results/windows.json) and [five byte workloads](study/windows/results/compute.json). Each M4 Max sample includes at least two CPU seconds from batches with 99% or more of their instructions on performance cores. The [final Apple rebuild](study/apple_groups/rebuild.json) verified the hashes of all three timed FTFTLC executables.
+Each chart row has its own scale. The Windows data combine [ten native tasks](study/windows/results/windows.json) and [five byte workloads](study/windows/results/compute.json). Each M4 Max sample includes at least two CPU seconds from batches with 99% or more of their instructions on performance cores. The [Apple rebuild](study/apple_groups/rebuild.json) verified all three timed FTFTLC executables for that study. The [0.4.0 macOS build](study/windows/results/release-macos.json) also includes [newer Q8 scheduling](https://github.com/mitgor/ftftlc/commit/5fef5f6) in its C++ worker.
 
 ![CPU time on Windows Ryzen and Apple M4 Max](study/windows/results/cpu_us.svg)
 
@@ -88,21 +88,21 @@ Each result is median process CPU time in **µs per complete task**. Lower is be
 <!-- windows-native -->
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **4.592** | 15.674 | 11.048 | 4.800 |
-| FIR | **1.292** | 8.972 | 6.313 | 11.037 |
-| Fluid | **13.417** | 18.571 | 20.646 | 19.191 |
-| JSON scan | **3.009** | 9.682 | 7.265 | 7.054 |
-| Lookup | **1.791** | 2.599 | 2.353 | 2.533 |
-| Decimal | **1.898** | 6.243 | 4.956 | 5.683 |
-| Histogram | **2.213** | 3.055 | 2.577 | 2.574 |
-| Gzip | **71.048** | 129.895 | 119.825 | 106.638 |
-| Composite | **0.218** | 3.926 | 1.490 | 3.759 |
-| Varints | **2.103** | 4.089 | 3.291 | 5.110 |
-| Q8 dot | **0.0537** | 0.2395 | 0.4922 | 0.3444 |
-| Sobel | **0.2002** | 2.9574 | 2.9779 | 3.1162 |
-| Block SAD | **0.0476** | 0.0478 | 0.4294 | 0.0949 |
-| NGINX hash | **1.0985** | 2.9904 | 2.6320 | 2.7374 |
-| NGINX escape | **0.3870** | 2.7080 | 2.8056 | 3.2046 |
+| Heapsort | **7.559** | 14.583 | 12.349 | 7.606 |
+| FIR | **1.428** | 14.588 | 8.464 | 17.315 |
+| Fluid | **18.823** | 22.905 | 27.619 | 25.765 |
+| JSON scan | **3.153** | 9.986 | 7.344 | 7.168 |
+| Lookup | **1.746** | 2.611 | 2.386 | 2.557 |
+| Decimal | **3.189** | 8.692 | 8.001 | 7.959 |
+| Histogram | **2.229** | 3.092 | 2.601 | 2.591 |
+| Gzip | **71.034** | 131.130 | 120.431 | 107.138 |
+| Composite | **0.109** | 4.022 | 1.525 | 3.839 |
+| Varints | **3.438** | 6.029 | 5.425 | 6.840 |
+| Q8 dot | **0.0707** | 0.3160 | 0.5632 | 0.4603 |
+| Sobel | **0.2768** | 4.7067 | 4.3576 | 4.9626 |
+| Block SAD | **0.0613** | 0.0677 | 0.6350 | 0.1178 |
+| NGINX hash | **1.2152** | 3.5850 | 2.8327 | 2.9802 |
+| NGINX escape | **0.3881** | 2.7257 | 2.8290 | 3.2108 |
 <!-- windows-native -->
 
 [See dynamic instructions on both hosts](study/windows/results/instructions.svg) and [download all measurements](study/windows/results/native.csv), including wall time, variability, scheduling share and Apple performance-core share. Windows cycle units come from the OS. Its instruction counts come from separate DynamoRIO runs. The Mac had substantial concurrent load. See the [additional Windows inputs](study/windows/results/summary.md#additional-windows-inputs) for heap size, key distribution and input order effects.
@@ -161,7 +161,7 @@ Apple counts are rounded medians of hardware instructions retired by a native wo
 
 ## Build
 
-[Release 0.3.0](https://github.com/mitgor/ftftlc/releases/tag/v0.3.0) includes the native compiler and ILP32 exporter for all four hosts. The macOS and Linux archives also include the Raspberry Pi 5 compiler. See the [release notes](docs/releases/0.3.0.md) for commands and platform requirements. Verify your download against `SHA256SUMS`. The drivers report the upstream-based version `0.5.9-ftftlc.3`.
+[Release 0.4.0](https://github.com/mitgor/ftftlc/releases/tag/v0.4.0) includes the native compiler and ILP32 exporter for all four hosts. The macOS and Linux archives also include the Raspberry Pi 5 compiler. See the [release notes](docs/releases/0.4.0.md) for commands and platform requirements. Verify your download against `SHA256SUMS`. The drivers report the upstream-based version `0.5.9-ftftlc.4`.
 
 The build scripts fetch FTLC 0.5.9 if needed and verify the host bootstrap against [checksums.txt](checksums.txt). Use the script for your host from the checkout root. The optional second command compiles your own source.
 

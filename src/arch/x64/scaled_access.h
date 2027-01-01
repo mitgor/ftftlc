@@ -13,6 +13,132 @@ inline bool narrow(Inst* i) {
     if (i->op == Op::Shr && i->ops[1]->is_const() && i->ops[1]->imm > 0 && i->ops[1]->imm < 32) return true;
     return i->op == Op::And && i->ops[1]->is_const() && i->ops[1]->imm >= 0;
 }
+
+constexpr int query_group = 16;
+
+// Only group a closed, zero-based query loop with no other carried
+// state. Keep a compact copy for short counts, unsigned wrap and tails.
+inline bool group_queries(Function& f, Block* head, Block* match, Block* entry,
+                          Block* retry, Block* test, Block* end, Inst* key, Inst*& write, Inst*& offset) {
+    if (key->op != Op::Load || key->block != head || head->preds.size() != 2 || head->preds[1] != end ||
+        head->count_leading(Op::Phi) != 1 || end->preds.size() != 4 ||
+        end->terminator()->op != Op::CondBr || end->succs[0] != head)
+        return false;
+    Inst* pos = WordLoops::index_of(key->ops[0]);
+    if (!pos || pos->op != Op::Add || !pos->ops[1]->is_const()) return false;
+    Inst* iv = pos->ops[0];
+    if (iv->ty != Ty::I32 || iv->op != Op::Phi || iv->block != head || !iv->ops[0]->is_const(0) ||
+        !rhs(iv->ops[1], Op::Add, 1) || iv->ops[1]->ops[0] != iv || iv->ops[1]->block != end)
+        return false;
+    Inst* cmp = end->terminator()->ops[0];
+    if (cmp->block != end || cmp->op != Op::Ult || cmp->ops[0] != iv->ops[1]) return false;
+    Inst* count = cmp->ops[1];
+    Block* pre = head->preds[0];
+    if (count->op != Op::Arg || !entry_decides(pre, true, [&](const Inst* g, bool taken) {
+            return taken && g->op == Op::Ugt && g->ops[1]->is_const(0) && g->ops[0] == count ? 1 : -1;
+        })) return false;
+    Inst* store = nullptr;
+    for (Inst* i : end->insts)
+        if (i->op == Op::Store && i->mem == Ty::I32 && WordLoops::index_of(i->ops[0]) == iv) store = i;
+    if (!store || store->ops[0]->ops[0]->op != Op::Arg || uses_in(f, iv) != 3 || uses_in(f, iv->ops[1]) != 2)
+        return false;
+    Inst* addr = store->ops[0];
+    if (uses_in(f, addr) != 1 || uses_in(f, addr->ops[1]) != 1 || uses_in(f, addr->ops[1]->ops[0]) != 1 ||
+        uses_in(f, pos) != 1 || uses_in(f, cmp) != 1)
+        return false;
+    Block* exit = end->succs[1];
+    Inst* input = key->ops[0]->ops[0];
+    u32 bias = u32(pos->ops[1]->imm);
+    if (!bias || input->op != Op::Arg || pre->succs.size() != 1 || exit->count_leading(Op::Phi)) return false;
+    Vec<Block*> body = {head, match, entry, retry, test, end};
+    auto inside = [&](Block* b) {
+        return b == head || b == match || b == entry || b == retry || b == test || b == end;
+    };
+    if (inside(pre) || inside(exit)) return false;
+    for (Block* b : body) {
+        if (b->in_handler || b->insts.size() > 32) return false;
+        for (Inst* i : b->insts)
+            if (i != b->terminator() && i->op != Op::Phi && i->op != Op::Load && i != store && !is_pure(i->op))
+                return false;
+    }
+    for (Inst* i : insts_of(f))
+        if (!inside(i->block))
+            for (Inst* op : i->ops)
+                if (inside(op->block)) return false;
+
+    Vec<Block*> map(f.blocks.size(), nullptr);
+    ValueMap vm(usize(f.next_id));
+    clone_region(f, body, map, vm);
+    exit->preds.push_back(map[end->id]);
+    for (Block* b : body) map[b->id]->hint_cold = true;
+
+    pre->take_last();
+    IRBuilder setup(f, pre);
+    Inst* limit = setup.make(Op::And, Ty::I32, {count, setup.constant(Ty::I32, -query_group)});
+    Inst* safe = setup.cmp(Op::Ule, count, setup.constant(Ty::I32, -bias));
+    safe = setup.make(Op::And, Ty::I32, {safe, setup.cmp(Op::Ne, limit, setup.constant(Ty::I32, 0))});
+    setup.end(safe, head, map[head->id]);
+    Block* tail = f.new_block();
+    tail->preds = {end};
+    end->succs.set(1, tail);
+    exit->preds.replace(end, tail);
+    IRBuilder rest(f, tail);
+    rest.end(rest.cmp(Op::Ne, limit, count), map[head->id], exit);
+    map[head->id]->preds.push_back(tail);
+    add_operand(vm.get(iv), limit);
+
+    // One byte offset indexes both arrays. Keep each query load after
+    // the previous store, including when output aliases the table.
+    auto init = IRBuilder(f).before_terminator(pre);
+    Inst* base = init.offset(input, 4 * i64(bias));
+    Inst* stop = init.make(Op::Shl, Ty::I64, {init.make(Op::ZExt, Ty::I64, {limit}), init.constant(Ty::I64, 2)});
+    offset = IRBuilder(f).after_phis(head).make(Op::Phi, Ty::I64, {init.constant(Ty::I64, 0)});
+    Inst* next = IRBuilder(f).before(cmp).offset(offset, 4 * query_group);
+    add_operand(offset, next);
+    set_form(cmp, Op::Ne, {next, stop});
+    auto q = IRBuilder(f).before(key);
+    auto d = IRBuilder(f).before(store);
+    set_operand(key, 0, q.make(Op::Add, Ty::I64, {base, offset}));
+    set_operand(store, 0, d.make(Op::Add, Ty::I64, {addr->ops[0], offset}));
+    write = store;
+    eliminate_dead_code(f);
+    return true;
+}
+
+inline void expand_queries(Function& f, Block* head, Block* match, Block* entry, Block* retry,
+                           Block* end, Inst* key, Inst* write, Inst* offset) {
+    Vec<Block*> region = {head, match, entry, retry, end};
+    for (Block* b = retry->succs[0]; b != retry; b = b->succs[0]) region.push_back(b);
+    Block* last = end;
+    Block* exit = end->succs[1];
+    Vec<Block*> joins;
+    Inst* next = offset->ops[1];
+    for (int j = 1; j < query_group; ++j) {
+        Vec<Block*> map(f.blocks.size(), nullptr);
+        ValueMap vm(usize(f.next_id));
+        vm.set(offset, offset);
+        clone_region(f, region, map, vm, head);
+        for (Block* b : region) map[b->id]->cold = b->cold;
+        Block* h = map[head->id];
+        h->preds = {last};
+        joins.push_back(h);
+        last = map[end->id];
+        last->succs.set(0, head);
+        for (Inst* op : {vm.get(key), vm.get(write)})
+            set_operand(op, 0, IRBuilder(f).before(op).offset(op->ops[0], 4 * j));
+        next = vm.get(offset->ops[1]);
+    }
+    for (Block* h : joins) {
+        Block* pred = h->preds[0];
+        pred->take_last();
+        IRBuilder(f, pred).end(nullptr, h);
+    }
+    exit->preds.replace(end, last);
+    head->preds.replace(end, last);
+    set_operand(offset, 1, next);
+    eliminate_dead_code(f);
+}
+
 // A masked probe can leave on either the sentinel or a key match.
 // Preserve both short-circuit branches and every individual load guard.
 inline void group_retries(Function& f) {
@@ -53,6 +179,7 @@ inline void group_retries(Function& f) {
         // Test a first-slot match before checking the sentinel. Both
         // predicates must be private and select the same exit value.
         Block* cmp = pre->preds[0];
+        Inst *key = nullptr, *write = nullptr, *offset = nullptr;
         if (cmp->preds.size() == 1 && cmp->insts.size() == 2 && cmp->terminator()->op == Op::CondBr &&
             cmp->succs[0] == pre && cmp->succs[1] == end) {
             Block* first = cmp->preds[0];
@@ -70,18 +197,22 @@ inline void group_retries(Function& f) {
                     Inst* zero = ca->ops[1];
                     set_operand(ca, 1, cb->ops[1]);
                     set_operand(cb, 1, zero);
+                    if (is_pow2(next->ops[1]->imm + 1) &&
+                        group_queries(f, first, cmp, pre, loop, test, end, ca->ops[1], write, offset))
+                        key = ca->ops[1];
                 }
             }
         }
         // Position the retry path after the common payload access.
         pre->cold = loop->cold = test->cold = true;
         // For a low-bit mask M, ((i & M) + j) & M == (i + j) & M.
-        // Compute four retry indices from one origin, keeping every load
+        // Use two retries per grouped query to bound code growth, four
+        // for independent probes in isolation. Keep every load
         // behind the preceding sentinel and key checks. Sparse masks
         // still need the serial recurrence.
         Inst* inc = next->ops[0];
         const bool independent = inc->block == loop && uses_in(f, inc) == 1 && is_pow2(next->ops[1]->imm + 1);
-        const int probes = independent ? 4 : 3;
+        const int probes = independent ? (key ? 2 : 4) : 3;
         for (int j = 1; j < probes; ++j) {
             Block *copy = f.new_block(), *check = f.new_block();
             copy->cold = check->cold = true;
@@ -110,6 +241,7 @@ inline void group_retries(Function& f) {
         }
         loop->preds.replace(test, prev);
         set_operand(phi, 1, slot);
+        if (key) expand_queries(f, key->block, cmp, pre, loop, end, key, write, offset);
         f.cfg_changed();
         compute_rpo(f);
         compute_dominators(f);

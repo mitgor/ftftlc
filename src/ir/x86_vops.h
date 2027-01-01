@@ -22,6 +22,9 @@ constexpr i64 x86_vmem_expand = 3LL << 60;
 constexpr i64 x86_vmem_dot_setup = 4LL << 60;
 constexpr i64 x86_vmem_expand_setup = 5LL << 60;
 
+constexpr i64 x86_vmem_blend_setup = 6LL << 60;
+constexpr i64 x86_vmem_blend = 7LL << 60;
+
 inline bool x86_difference_store(i64 enc) { return (enc >> 60) == (x86_vmem_diffs >> 60); }
 
 constexpr i64 vop_map_shift = 8, vop_prefix_shift = 10, vop_has_imm = 1 << 12, vop_ext_form = 1 << 13,

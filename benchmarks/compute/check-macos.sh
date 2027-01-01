@@ -98,12 +98,12 @@ awk '
         if ($2 == "ld1.16b" && $NF == "#64") blocks++
         if ($2 == "ldp" && $3 ~ /^q/) triple++
         if ($2 == "sdot.4s") products++
-        if ($2 == "stp" && $3 ~ /^q/ && products == 24) first++
+        if ($2 == "stp" && $3 ~ /^q/ && products == 24 && blocks == 14 && triple == 2) first++
         if ($2 == "str" && $3 ~ /^q/ && products == 24) third++
         if ($2 == "str" && $3 ~ /^d/ && products == 30) two++
         if ($2 == "str" && $3 ~ /^s/ && products == 30) one++
         if ($2 == "b") {
-            if (blocks != 12 || triple != 6 || first != 1 || third != 1 || two != 1 || one != 1) exit 1
+            if (blocks != 14 || triple != 2 || first != 1 || third != 1 || two != 1 || one != 1) exit 1
             stream = 0
             complete = 1
         }
@@ -145,7 +145,7 @@ awk '
     $2 == "sdot.4s" { dots++ }
     dots && $2 == "addp.4s" { pairs++ }
     dots && $2 == "stp" && $3 ~ /^q/ {
-        if (groups != 8 || reads || paired != 16 || zeros != 8 || dots != 16 || pairs != 6) exit 1
+        if (groups != 8 || reads != 5 || paired != 6 || zeros != 8 || dots != 16 || pairs != 6) exit 1
         store = NR
         reads = paired = loads = zeros = dots = pairs = 0
         groups++

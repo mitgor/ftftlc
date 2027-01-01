@@ -2226,6 +2226,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         return n ? k >= 0 && u64(k) <= n : k > -(1 << 24) && k < (1 << 24);
     }
     [[gnu::noinline]] static bool vmem_address(const Inst* u, const Inst* i) {
+        if (u->imm == x86_vmem_blend) return true;
         if (x86_difference_store(u->imm)) return i != u->ops[0] && i != u->ops[1];
         return u->ops[0] == i && (u->ops.size() == 1 || (u->ops.size() < 4 && u->ops[1] != i && u->ops.back() != i));
     }
@@ -7281,6 +7282,34 @@ class FuncGen : public FuncAlloc<FuncGen> {
         finish(i, d);
     }
 
+    // Replicate the same lane-local shuffle and five dword masks as
+    // the AVX2 path. Only the guarded self loop uses these registers.
+    void emit_blend_setup(Inst* i) {
+        at_addr(i->ops[0], GTmp, [&](const Mem& m) { a_.vmovdqu64_rm(ZMM16, m); });
+        Reg masks = get_gpr(i->ops[1], GTmp);
+        for (int k = 0; k < 5; ++k)
+            a_.evex_rm(2, 1, 0x58, ZMM17 + k, 0, Mem{masks, NoReg, 1, 4 * k}, 2, false, 4);
+    }
+
+    void emit_blend(Inst* i) {
+        constexpr int fg = ZMM16 + 6, bg = fg + 1, lo = bg + 1, hi = lo + 1;
+        for (int k : {0, 1})
+            at_addr(i->ops[k], GTmp, [&](const Mem& m) { a_.vmovdqu64_rm(Reg(fg + k), m); });
+        for (int pair : {lo, hi}) {
+            int alpha = pair + 2;
+            a_.evex_rr(1, 1, pair == lo ? 0x60 : 0x68, pair, fg, bg, 2); // unpack bytes
+            a_.evex_rr(2, 1, 0x00, alpha, pair, ZMM16, 2); // vpshufb
+            a_.evex_rr(1, 1, 0xef, alpha, alpha, ZMM17, 2);
+            a_.evex_rr(1, 1, 0xef, pair, pair, ZMM16 + 2, 2);
+            a_.evex_rr(2, 1, 0x04, pair, alpha, pair, 2); // vpmaddubsw
+            a_.evex_rr(1, 1, 0xef, pair, pair, ZMM16 + 3, 2);
+            a_.evex_rr(1, 1, 0xe4, pair, pair, ZMM16 + 4, 2); // vpmulhuw
+        }
+        a_.evex_rr(1, 1, 0x67, lo, lo, hi, 2); // vpackuswb
+        a_.evex_rr(1, 1, 0xeb, lo, lo, ZMM16 + 5, 2);
+        at_addr(i->ops[2], GTmp, [&](const Mem& m) { a_.vmovdqu64_mr(m, Reg(lo)); });
+    }
+
     void emit_differences(Inst* i) {
         // Widen each pair into separate registers before subtracting.
         // At most six differences survive in zmm16..21. Their right
@@ -7676,6 +7705,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
             }
             case Op::VToInt: vec_to_int(i); return;
             case Op::VMem: {
+                if (i->imm == x86_vmem_blend_setup) return emit_blend_setup(i);
+                if (i->imm == x86_vmem_blend) return emit_blend(i);
                 if (i->imm == x86_vmem_dot_setup) return emit_dot_setup(i);
                 if (i->imm == x86_vmem_expand_setup) return emit_expand_setup(i);
                 if (i->imm == x86_vmem_expand) {
@@ -8955,7 +8986,7 @@ static void init_avx_vnni(Image& img, const Module& m) {
     a.alu_ri(Alu::And, RAX, 1 << 4, false);
     if (m.dispatch_zmm_dots) {
         // Bit 4 permits VEX dots. Bit 0 additionally permits paired ZMM
-        // dots and widened gradients when the OS saves the complete
+        // dots, blends and widened gradients when the OS saves the full
         // ZMM state. Bit 1 additionally permits byte permute/compress.
         a.mov_rr(R8, RAX, false);
         usize no_vex = a.jcc(CE);

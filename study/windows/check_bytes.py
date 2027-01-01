@@ -89,6 +89,7 @@ with TemporaryDirectory() as work:
             )
         print("PASS", name, "optimized path")
     for source, token, disabled in [
+        ("study/apple_extended/rgba.c", "vpmaddubsw %zmm", ("avx512bw", "avx512vl")),
         ("study/windows/escape_bounds.c", "vpcompressb", ("avx512vbmi", "avx512vbmi2", "popcnt")),
         ("study/apple_release/windows.c", "vpermi2w", ()),
         ("study/windows/wide_edges.c", "vpermi2w", ()),
@@ -98,7 +99,9 @@ with TemporaryDirectory() as work:
             opts = ["-mno-" + feature] if feature else []
             sp.run([cc, "-O3", *opts, source, "-o", exe], check=True)
             asm = sp.check_output([objdump, "-d", "--no-show-raw-insn", exe], text=True)
-            assert (token in asm) == (feature is None), (source, feature)
+            if source.endswith("/rgba.c"):
+                assert "vpmaddubsw %ymm" in " ".join(asm.split())
+            assert (" ".join(token.split()) in " ".join(asm.split())) == (feature is None), (source, feature)
             actual = sp.check_output([exe], timeout=30)
             if feature is None:
                 expected = actual

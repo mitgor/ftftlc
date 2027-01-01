@@ -84,11 +84,11 @@ inline void increments(IRBuilder& loop, Inst* input, Inst* const* bins) {
         if constexpr (banks == 1) {
             // Visit even and odd words in pairs, seven words apart.
             // Advancing each pair by ten modulo sixteen covers every
-            // word of its parity once. Stagger odd byte positions by
-            // another four words to vary the distance between updates.
+            // word of its parity once. Start odd byte positions two
+            // words earlier to stagger updates across the batch.
             static_assert(batch == 32);
             int pos = k / 16;
-            int word = (5 * k + 2 * (k % 2) + 10 * pos + 4 * (pos % 2)) % 16;
+            int word = (5 * k + 2 * (k % 2) + 10 * pos - 2 * (pos % 2)) % 16;
             i = 8 * word + pos;
         }
         if constexpr (banks == 2) i = 8 * (k / 2 % (batch / 2)) + 2 * (k / batch) + k % 2;
@@ -178,13 +178,13 @@ inline void histogram(Function& f, const Plan& p, IRBuilder& init, Block* tail, 
 
 // Compare corresponding bytes in the first two 64-bit loads. A repeated
 // byte suggests frequent updates to the same counters. This is only a
-// scheduling hint. Both loops count the entire input from the beginning.
-inline Inst* prefer_banks(IRBuilder& init, Inst* src, Inst*& narrow, Inst*& diff) {
-    Inst* a = init.load(Ty::I64, Ty::I64, src);
+// scheduling hint. A failed pattern check restarts at the beginning.
+inline Inst* prefer_banks(IRBuilder& init, Inst* src, Inst*& narrow, Inst*& diff, Inst*& pattern) {
+    pattern = init.load(Ty::I64, Ty::I64, src);
     Inst* b = init.load(Ty::I64, Ty::I64, init.offset(src, 8));
-    a->set_align(1);
+    pattern->set_align(1);
     b->set_align(1);
-    diff = init.make(Op::Xor, Ty::I64, {a, b});
+    diff = init.make(Op::Xor, Ty::I64, {pattern, b});
     Inst* dec = init.make(Op::Sub, Ty::I64, {diff, init.constant(Ty::I64, 0x0101010101010101LL)});
     Inst* inv = init.make(Op::Xor, Ty::I64, {diff, init.constant(Ty::I64, -1)});
     Inst* bits = init.make(Op::And, Ty::I64, {inv, dec});
@@ -194,6 +194,40 @@ inline Inst* prefer_banks(IRBuilder& init, Inst* src, Inst*& narrow, Inst*& diff
     Inst* upper = init.make(Op::And, Ty::I64, {diff, init.constant(Ty::I64, i64(0xc0c0c0c0c0c0c0c0ULL))});
     narrow = init.cmp(Op::Eq, upper, zero);
     return init.cmp(Op::Ne, high, zero);
+}
+
+// A repeated eight-byte pattern can update its bins once per byte
+// position. Verify every complete batch before changing any counter.
+// On mismatch the regular banked loop starts from the original input.
+inline void repeated_words(Function& f, const Plan& p, Block* entry, Block* dense, Block* tail,
+                           Inst* pattern, Inst* limit) {
+    Block *scan = f.new_block(), *more = f.new_block(), *done = f.new_block();
+    IRBuilder setup(f, entry), check(f, scan), advance(f, more), finish(f, done);
+    Inst* stop = plus(setup, p.src, bytes(setup, limit));
+    setup.branch(nullptr, scan);
+    Inst* ptr = check.make(Op::Phi, Ty::I64, {p.src});
+    Inst* diff = nullptr;
+    for (int j = 0; j < 4; ++j) {
+        Inst* x = check.load(Ty::I64, Ty::I64, check.offset(ptr, 8 * j));
+        x->set_align(1);
+        Inst* changed = check.make(Op::Xor, Ty::I64, {pattern, x});
+        diff = diff ? check.make(Op::Or, Ty::I64, {diff, changed}) : changed;
+    }
+    check.branch(check.cmp(Op::Ne, diff, check.constant(Ty::I64, 0)), dense, more);
+    Inst* next = advance.offset(ptr, 32);
+    add_operand(ptr, next);
+    advance.branch(advance.cmp(Op::Ne, next, stop), scan, done);
+
+    Inst* copies = finish.make(Op::Shr, Ty::I32, {limit, finish.constant(Ty::I32, 1)});
+    for (int j = 0; j < 8; ++j) {
+        Inst* shifted = finish.make(Op::Shr, Ty::I64, {pattern, finish.constant(Ty::I64, 8 * j)});
+        Inst* byte = finish.make(Op::And, Ty::I64, {shifted, finish.constant(Ty::I64, 255)});
+        Inst* off = finish.make(Op::Shl, Ty::I64, {byte, finish.constant(Ty::I64, 2)});
+        Inst* bin = plus(finish, p.dst, off);
+        Inst* old = finish.load(Ty::I32, Ty::I32, bin);
+        finish.store(Ty::I32, bin, finish.make(Op::Add, Ty::I32, {old, copies}));
+    }
+    finish.branch(nullptr, tail);
 }
 
 inline void widen(Function& f, const Plan& p) {
@@ -231,23 +265,26 @@ inline void widen(Function& f, const Plan& p) {
             Block *dense = f.new_block(), *spread = f.new_block();
             Inst* narrow;
             Block *choose = f.new_block(), *medium = f.new_block();
-            Inst* diff;
-            Inst* repeats = prefer_banks(init, p.src, narrow, diff);
+            Inst *diff, *pattern;
+            Inst* repeats = prefer_banks(init, p.src, narrow, diff, pattern);
             Block *large = f.new_block(), *small = f.new_block(), *low = f.new_block();
-            init.branch(init.cmp(Op::Uge, c.bound, init.constant(Ty::I32, 512)), large, small);
+            Block *repeat = f.new_block(), *classify = f.new_block();
+            init.branch(init.cmp(Op::Eq, diff, init.constant(Ty::I64, 0)), repeat, classify);
+            repeated_words(f, p, repeat, dense, tail, pattern, limit);
+            IRBuilder size_test(f, classify);
+            size_test.branch(size_test.cmp(Op::Uge, c.bound, size_test.constant(Ty::I32, 512)), large, small);
             IRBuilder full(f, large), brief(f, small), decide(f, low);
             full.branch(repeats, dense, choose);
 
             // Short, varied inputs benefit from the direct loop. With a
             // narrow sample the scalar path usually costs less than a
-            // merge, unless the two words match or differ only in the
-            // low bit of each byte and there is enough work to amortize it.
+            // merge, unless the words differ only in the low bit of
+            // each byte and there is enough work to amortize it.
             brief.branch(narrow, low, spread);
-            Inst* same = decide.cmp(Op::Eq, diff, decide.constant(Ty::I64, 0));
             Inst* upper = decide.make(Op::And, Ty::I64, {diff, decide.constant(Ty::I64, i64(0xfefefefefefefefeULL))});
             Inst* few = decide.cmp(Op::Eq, upper, decide.constant(Ty::I64, 0));
             Inst* enough = decide.cmp(Op::Uge, c.bound, decide.constant(Ty::I32, 128));
-            Inst* banked = decide.make(Op::Or, Ty::I32, {same, decide.make(Op::And, Ty::I32, {few, enough})});
+            Inst* banked = decide.make(Op::And, Ty::I32, {few, enough});
             Inst* first = decide.constant(Ty::I32, 0);
             decide.branch(banked, dense, c.body);
             add_operand(c.iv, first);

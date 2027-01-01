@@ -159,8 +159,49 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     Inst* enough = ib.cmp(Op::Uge, c.bound, ib.constant(Ty::I32, step));
     Inst* valid = ib.cmp(Op::Ule, c.bound, ib.constant(Ty::I32, 0x80000000LL));
     Inst* safe = separate(ib, p.src, plus(ib, size, size), p.dst, size);
-    ib.end(ib.make(Op::And, Ty::I32, {safe, ib.make(Op::And, Ty::I32, {valid, enough})}), setup, c.body);
-    setup->preds = {c.pre};
+    Inst* vectorize = ib.make(Op::And, Ty::I32, {safe, ib.make(Op::And, Ty::I32, {valid, enough})});
+    Inst *wide_end = nullptr, *resume = nullptr;
+    if (avx2 && private_zmm_bank(m, f)) {
+        // Run pairs of 16-pixel vectors only on the guarded edge. AVX2
+        // handles leftover octets or the whole span on narrower CPUs.
+        constexpr int bulk = 32;
+        Block *dispatch = f.new_block(), *constants = f.new_block(), *body = f.new_block(), *check = f.new_block();
+        ib.end(vectorize, dispatch, c.body);
+        dispatch->preds = {c.pre};
+        IRBuilder test(f, dispatch), prepare(f, constants), fast(f, body), cleanup(f, check);
+        Inst* addr = test.make(Op::GlobalAddr, Ty::I64);
+        set_imm(addr, m.avx_vnni_flag);
+        Inst* flag = test.load(Ty::I32, Ty::I32, addr);
+        Inst* enabled = test.make(Op::And, Ty::I32, {flag, test.constant(Ty::I32, 1)});
+        Inst* zero = test.constant(Ty::I32, 0);
+        wide_end = test.make(Op::And, Ty::I32, {c.bound, test.constant(Ty::I32, -bulk)});
+        Inst* use = test.make(Op::And, Ty::I32, {enabled, test.cmp(Op::Ne, wide_end, zero)});
+        test.branch(test.cmp(Op::Ne, use, zero), constants, setup);
+        u8 indices[64];
+        for (int k = 0; k < 64; ++k) indices[k] = 6 + (k & 8);
+        constexpr u32 masks[] = {0xff00ff00, 0x80808080, 0x80008000, 0x01010101, 0xff000000};
+        Inst* index = prepare.make(Op::GlobalAddr, Ty::I64);
+        set_imm(index, pool_constant(m, f, indices, sizeof indices));
+        Inst* words = prepare.make(Op::GlobalAddr, Ty::I64);
+        set_imm(words, pool_constant(m, f, reinterpret_cast<const u8*>(masks), sizeof masks));
+        prepare.make(Op::VMem, Ty::None, {index, words})->imm = x86_vmem_blend_setup;
+        Inst* bg = plus(prepare, p.src, size);
+        prepare.branch(nullptr, body);
+        Inst* pos = fast.make(Op::Phi, Ty::I32, {zero});
+        Inst* delta = bytes(fast, pos);
+        for (int j = 0; j < bulk; j += 16) {
+            auto ptr = [&](Inst* base) { return fast.offset(plus(fast, base, delta), 4 * j); };
+            fast.make(Op::VMem, Ty::None, {ptr(p.src), ptr(bg), ptr(p.dst)})->imm = x86_vmem_blend;
+        }
+        Inst* next = fast.make(Op::Add, Ty::I32, {pos, fast.constant(Ty::I32, bulk)});
+        add_operand(pos, next);
+        fast.branch(fast.cmp(Op::Ult, next, wide_end), body, check);
+        cleanup.branch(cleanup.cmp(Op::Ult, wide_end, limit), setup, tail);
+        resume = init.make(Op::Phi, Ty::I32, {zero, wide_end});
+    } else {
+        ib.end(vectorize, setup, c.body);
+        setup->preds = {c.pre};
+    }
     Inst* mask = splat(init, init.constant(Ty::I32, 0x00ff00ff));
     Inst* bias = splat(init, init.constant(Ty::I32, 0x00800080));
     Inst* opaque = splat(init, init.constant(Ty::I32, 0xff000000));
@@ -174,7 +215,7 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     }
     // On Apple, run groups of four vectors first. Enter the single
     // vector loop only for a remaining group of four or more pixels.
-    Inst* start = init.constant(Ty::I32, 0);
+    Inst* start = resume ? resume : init.constant(Ty::I32, 0);
     if constexpr (apple) {
         Block* bulk = f.new_block();
         IRBuilder batch(f, bulk);
@@ -240,6 +281,7 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     add_operand(i, next);
     loop.branch(loop.cmp(Op::Ult, next, limit), wide, tail);
     if constexpr (apple) next = rest.make(Op::Phi, Ty::I32, {start, next});
+    if (wide_end) next = rest.make(Op::Phi, Ty::I32, {wide_end, next});
     rest.branch(rest.cmp(Op::Ult, next, c.bound), c.body, c.exit);
     add_operand(c.iv, next);
     compute_rpo(f);

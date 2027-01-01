@@ -25,7 +25,7 @@ inspect(
     "benchmarks/native10/worker.c",
     [
         ("decimal", "Load.i8", 11),  # ten guarded lanes and scalar tail
-        ("lookup", ", 1023\n", 4),  # four independent masked retries
+        ("lookup", ", 1023\n", 33),  # two per query plus the compact tail
         ("composite", "Load.v256", 2),
         ("composite", "Store.v256", 1),
     ],
@@ -39,6 +39,9 @@ inspect(
 )
 
 with TemporaryDirectory() as tmp:
+    edges = Path(tmp) / "edges.exe"
+    sp.run([cc, "-O3", "study/apple_groups/check.c", "-o", edges], check=True)
+    sp.run([edges], check=True, timeout=30)
 
     def output(compiler, level):
         exe = Path(tmp) / ("variants" + level + ".exe")
