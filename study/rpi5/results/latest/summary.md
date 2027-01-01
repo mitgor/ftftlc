@@ -1,47 +1,48 @@
 # Raspberry Pi 5 compiler measurements
 
 FTFTLC had the lowest median CPU time on **15 of 15** workloads.
-The geometric mean speedup was **1.81×** against the fastest other compiler on each workload.
-Against individual compilers the geometric means were 2.49× against FTLC, 2.07× against Clang, 2.25× against GCC.
+The geometric mean speedup was **1.84×** against the fastest other compiler on each workload.
+Against individual compilers the geometric means were 2.54× against FTLC, 2.10× against Clang, 2.30× against GCC.
 On 15 of 15 workloads, even the slowest FTFTLC sample took less CPU time per call than the fastest competing sample.
 
 Times are median process CPU microseconds per call. Lower is better. The last column divides the fastest competing time by FTFTLC time using unrounded medians.
 
 | Workload | FTFTLC | FTLC | Clang | GCC | Fastest rival / FTFTLC |
 |---|---:|---:|---:|---:|---:|
-| Decimal | 9.4727 | 13.7871 | 19.7388 | 19.7025 | FTLC (1.46×) |
-| Histogram | 8.7741 | 11.6617 | 11.0814 | 11.4289 | Clang (1.26×) |
-| FIR | 7.1760 | 31.9040 | 14.7099 | 34.2883 | Clang (2.05×) |
-| Heapsort | 22.2826 | 28.3460 | 31.8038 | 56.4091 | FTLC (1.27×) |
-| Gzip | 159.1885 | 350.8666 | 348.9576 | 358.6667 | Clang (2.19×) |
-| Composite | 1.6263 | 10.5505 | 4.5001 | 11.0223 | Clang (2.77×) |
-| JSON scan | 9.9522 | 31.8061 | 33.5911 | 30.3863 | GCC (3.05×) |
-| Varints | 8.7459 | 11.9584 | 11.6837 | 12.8202 | Clang (1.34×) |
-| Lookup | 7.1690 | 10.7149 | 11.3413 | 11.7691 | FTLC (1.49×) |
-| Fluid | 46.3946 | 76.4843 | 66.6871 | 65.3761 | GCC (1.41×) |
-| Q8 dot | 0.2278 | 2.1163 | 0.4120 | 0.3330 | GCC (1.46×) |
-| Sobel | 2.7989 | 11.0589 | 11.0999 | 10.3511 | GCC (3.70×) |
-| Block SAD | 0.2329 | 0.5583 | 0.8041 | 0.2893 | GCC (1.24×) |
-| NGINX hash | 4.9752 | 9.9453 | 9.7445 | 10.3963 | Clang (1.96×) |
-| NGINX escape | 5.6586 | 17.1552 | 12.9789 | 15.2073 | Clang (2.29×) |
+| Decimal | 9.4742 | 13.7752 | 19.7272 | 19.6906 | FTLC (1.45×) |
+| Histogram | 8.7165 | 11.6413 | 11.0832 | 11.4472 | Clang (1.27×) |
+| FIR | 7.1775 | 31.7905 | 14.7087 | 34.3479 | Clang (2.05×) |
+| Heapsort | 22.2155 | 28.3895 | 31.8297 | 56.4827 | FTLC (1.28×) |
+| Gzip | 159.7519 | 351.2827 | 348.9078 | 358.0045 | Clang (2.18×) |
+| Composite | 1.6278 | 10.5468 | 4.5045 | 11.0299 | Clang (2.77×) |
+| JSON scan | 9.9403 | 31.8684 | 33.5103 | 30.3992 | GCC (3.06×) |
+| Varints | 6.9705 | 11.9544 | 11.6715 | 12.8127 | Clang (1.67×) |
+| Lookup | 6.9330 | 10.5678 | 11.0438 | 11.9038 | FTLC (1.52×) |
+| Fluid | 46.2649 | 76.4462 | 66.7047 | 65.2775 | GCC (1.41×) |
+| Q8 dot | 0.2273 | 2.1178 | 0.4113 | 0.3329 | GCC (1.46×) |
+| Sobel | 2.8182 | 11.0608 | 11.0866 | 10.3393 | GCC (3.67×) |
+| Block SAD | 0.2323 | 0.5592 | 0.8040 | 0.2891 | GCC (1.24×) |
+| NGINX hash | 4.9741 | 9.9490 | 9.7383 | 10.3809 | Clang (1.96×) |
+| NGINX escape | 5.6569 | 17.1050 | 13.0090 | 15.2308 | Clang (2.30×) |
 
 [CPU time, interquartile range and hardware counts per call](medians.csv) · [All 600 samples and hashes](final.json)
 
 ## Effect of the Cortex-A76 optimizations
 
 The [two-worker comparison](control.json) ran the starting checkout and optimized build together on the same board. Each entry is a median per call over ten samples. The four-way table above comes from a separate run. Both runs used identical optimized workers, inputs and reference outputs.
-On 4 of 4 workloads, every optimized sample took less CPU time per call than every baseline sample.
+On 3 of 5 workloads, every optimized sample took less CPU time per call than every baseline sample.
 
 | Workload | CPU µs | Change | User cycles | Change | Instructions | Change |
 |---|---:|---:|---:|---:|---:|---:|
-| Lookup | 7.6589 → 7.2312 | -5.6% | 18,307.8 → 17,262.8 | -5.7% | 56,834.0 → 54,780.0 | -3.6% |
-| Histogram | 8.7958 → 8.7575 | -0.4% | 21,013.9 → 20,928.5 | -0.4% | 67,185.0 → 67,187.0 | 0.0% |
-| Block SAD | 0.2341 → 0.2321 | -0.9% | 559.2 → 554.6 | -0.8% | 2,015.0 → 2,070.0 | +2.7% |
-| Q8 dot | 0.2328 → 0.2286 | -1.8% | 556.0 → 546.2 | -1.8% | 1,564.0 → 1,588.0 | +1.5% |
+| Varints | 8.7381 → 6.9637 | -20.3% | 20,878.8 → 16,631.4 | -20.3% | 41,375.0 → 41,375.0 | 0.0% |
+| Lookup | 7.2447 → 7.0301 | -3.0% | 17,306.9 → 16,808.2 | -2.9% | 54,780.0 → 54,780.0 | 0.0% |
+| Histogram | 8.7482 → 8.7088 | -0.5% | 20,915.9 → 20,808.4 | -0.5% | 67,187.0 → 67,187.0 | 0.0% |
+| Block SAD | 0.2319 → 0.2318 | 0.0% | 554.3 → 553.7 | -0.1% | 2,070.0 → 2,070.0 | 0.0% |
+| Q8 dot | 0.2285 → 0.2289 | +0.2% | 546.5 → 546.7 | 0.0% | 1,588.0 → 1,589.0 | +0.1% |
 
-[Code generation and safeguards](../../README.md#short-inputs-and-cortex-a76-scheduling) · [Earlier block scheduling and short-input regressions](../blocks/summary.md)
+[Code generation and safeguards](../../README.md#varint-alignment-and-short-blocks) · [Earlier short inputs and varint regression](../short/summary.md)
 
-The starting compiler was built from `3d0c618` on main. The optimized compiler was built from `c29a8c4`. The native Pi build and the cross-build produced identical benchmark executables for all three workers. The timing comparisons use the same benchmark sources, fixtures and compiler options.
+The starting compiler was built from `40f2eb8` on main. The optimized compiler was built from `94ffd87`. The native Pi build and the cross-build produced identical benchmark executables for all three workers. The timing comparisons use the same benchmark sources, fixtures and compiler options.
 
 ## Hardware counters during tuning
 
@@ -49,10 +50,11 @@ These [short trials](probes.csv) ran the same two executables in alternating ord
 
 | Workload | Cycles | Instructions | Branch misses | Cache misses |
 |---|---:|---:|---:|---:|
-| Lookup | 18,545.24 → 18,646.23 | 56,834.08 → 54,780.08 | 85.98 → 121.59 | 0.25 → 0.51 |
-| Histogram | 20,994.87 → 20,955.44 | 67,185.09 → 67,187.09 | 0.97 → 1.87 | 0.29 → 0.58 |
-| Block SAD | 563.88 → 556.01 | 2,015.00 → 2,070.00 | 0.00 → 0.00 | 0.02 → 0.02 |
-| Q8 dot | 549.98 → 548.28 | 1,564.00 → 1,588.00 | 0.00 → 0.00 | 0.00 → 0.01 |
+| Varints | 20,844.65 → 16,628.94 | 41,375.08 → 41,375.07 | 33.09 → 32.06 | 0.26 → 0.25 |
+| Lookup | 18,702.19 → 17,786.96 | 54,780.09 → 54,780.08 | 126.62 → 89.80 | 0.46 → 0.40 |
+| Histogram | 20,879.40 → 20,837.90 | 67,187.09 → 67,187.08 | 1.73 → 1.79 | 0.30 → 0.60 |
+| Block SAD | 554.31 → 554.91 | 2,070.00 → 2,070.00 | 0.00 → 0.00 | 0.01 → 0.01 |
+| Q8 dot | 541.52 → 544.19 | 1,588.00 → 1,589.00 | 0.00 → 0.00 | 0.01 → 0.01 |
 
 ## Histogram sensitivity to repeated values
 
@@ -60,15 +62,15 @@ These [short trials](histogram.csv) restrict each input byte to its low bits to 
 
 | Active bins | Starting checkout | Optimized |
 |---:|---:|---:|
-| 256 | 21,058 | 20,919 |
-| 128 | 21,115 | 20,740 |
-| 64 | 21,598 | 21,708 |
-| 32 | 22,310 | 22,321 |
-| 16 | 23,645 | 23,971 |
-| 8 | 26,794 | 27,547 |
-| 4 | 25,821 | 25,658 |
-| 2 | 27,959 | 27,772 |
-| 1 | 28,333 | 28,338 |
+| 256 | 20,845 | 20,805 |
+| 128 | 20,705 | 20,568 |
+| 64 | 21,676 | 21,725 |
+| 32 | 22,300 | 22,368 |
+| 16 | 23,692 | 23,739 |
+| 8 | 27,199 | 27,184 |
+| 4 | 26,440 | 25,663 |
+| 2 | 27,722 | 27,784 |
+| 1 | 28,258 | 28,317 |
 
 The adaptive loop samples the first 16 bytes. It can choose a slower schedule if the start of the buffer is unrepresentative. Both schedules count every byte.
 
@@ -78,59 +80,77 @@ The [length trials](lengths.csv) kept both input planes intact and varied the nu
 
 | Workload | Blocks | Starting checkout | Optimized | Change |
 |---|---:|---:|---:|---:|
-| Block SAD | 1 | 31.6 | 28.2 | -11.0% |
-| Block SAD | 3 | 78.0 | 74.4 | -4.5% |
-| Block SAD | 4 | 79.1 | 80.4 | +1.6% |
-| Block SAD | 7 | 155.3 | 155.1 | -0.1% |
-| Block SAD | 8 | 150.6 | 145.6 | -3.3% |
-| Block SAD | 12 | 223.2 | 218.8 | -2.0% |
-| Block SAD | 15 | 300.4 | 296.9 | -1.2% |
-| Block SAD | 16 | 281.3 | 281.7 | +0.1% |
-| Block SAD | 17 | 316.4 | 315.4 | -0.3% |
-| Block SAD | 24 | 428.4 | 419.4 | -2.1% |
-| Block SAD | 31 | 579.6 | 572.6 | -1.2% |
-| Block SAD | 32 | 559.0 | 553.9 | -0.9% |
-| Q8 dot | 1 | 10.0 | 8.0 | -20.0% |
-| Q8 dot | 2 | 10.9 | 11.5 | +5.9% |
-| Q8 dot | 3 | 13.5 | 14.1 | +4.6% |
-| Q8 dot | 4 | 15.2 | 15.9 | +4.5% |
-| Q8 dot | 8 | 26.7 | 26.8 | +0.4% |
-| Q8 dot | 15 | 41.9 | 42.7 | +1.9% |
-| Q8 dot | 16 | 42.7 | 37.8 | -11.5% |
-| Q8 dot | 17 | 46.5 | 41.9 | -9.8% |
-| Q8 dot | 31 | 79.1 | 73.2 | -7.4% |
-| Q8 dot | 32 | 72.4 | 71.1 | -1.8% |
-| Q8 dot | 33 | 78.5 | 75.2 | -4.3% |
-| Q8 dot | 64 | 139.0 | 136.3 | -2.0% |
-| Q8 dot | 128 | 272.4 | 266.6 | -2.1% |
-| Q8 dot | 255 | 555.1 | 544.0 | -2.0% |
-| Q8 dot | 256 | 549.3 | 547.8 | -0.3% |
+| Block SAD | 1 | 28.2 | 28.2 | 0.0% |
+| Block SAD | 3 | 74.4 | 74.4 | 0.0% |
+| Block SAD | 4 | 80.4 | 77.8 | -3.2% |
+| Block SAD | 7 | 155.0 | 154.5 | -0.3% |
+| Block SAD | 8 | 145.6 | 145.5 | -0.1% |
+| Block SAD | 12 | 219.0 | 219.2 | +0.1% |
+| Block SAD | 15 | 297.0 | 294.8 | -0.7% |
+| Block SAD | 16 | 281.6 | 281.6 | 0.0% |
+| Block SAD | 17 | 315.2 | 315.3 | 0.0% |
+| Block SAD | 24 | 420.3 | 419.4 | -0.2% |
+| Block SAD | 31 | 571.2 | 570.3 | -0.1% |
+| Block SAD | 32 | 556.6 | 553.4 | -0.6% |
+| Q8 dot | 1 | 8.0 | 8.0 | 0.0% |
+| Q8 dot | 2 | 11.5 | 10.1 | -12.7% |
+| Q8 dot | 3 | 14.1 | 13.3 | -6.0% |
+| Q8 dot | 4 | 15.9 | 14.2 | -10.4% |
+| Q8 dot | 8 | 26.8 | 26.6 | -0.8% |
+| Q8 dot | 15 | 42.7 | 40.7 | -4.6% |
+| Q8 dot | 16 | 37.8 | 38.8 | +2.6% |
+| Q8 dot | 17 | 41.7 | 42.6 | +2.2% |
+| Q8 dot | 31 | 73.3 | 72.8 | -0.7% |
+| Q8 dot | 32 | 71.3 | 71.3 | 0.0% |
+| Q8 dot | 33 | 75.4 | 75.7 | +0.4% |
+| Q8 dot | 64 | 136.2 | 136.3 | +0.1% |
+| Q8 dot | 128 | 266.9 | 266.7 | -0.1% |
+| Q8 dot | 255 | 541.9 | 544.0 | +0.4% |
+| Q8 dot | 256 | 546.9 | 547.1 | 0.0% |
 
-During final verification, main advanced to `f8c27a5` with changes to the shared ARM64 backend for Apple Silicon. A [fresh native smoke test](merged.json) of the merged sources verified all 15 workloads. All three FTFTLC executables matched the timed binaries byte for byte. The smoke timings are excluded from the comparisons.
+## Short inputs against the earlier workers
 
-## Short inputs against the pre-regression build
+The [recovery trials](recovery.csv) cover the seven lengths that cost extra cycles in the [previous study](../short/summary.md#effect-of-block-count) and the seven from the [study before that](../blocks/summary.md#effect-of-block-count). Each length uses its own pre-regression worker, verified against the [saved hashes](../blocks/control.json). Values are median user cycles per call across eight alternating rounds. These trials ran separately from the length sweep.
 
-The [additional trials](recovery.csv) cover every length that took more cycles in the [earlier comparison](../blocks/summary.md#effect-of-block-count). The C and C++ workers from `7744d4a` matched the SHA-256 hashes in the [earlier run](../blocks/control.json). Each cell gives median user cycles per call across eight alternating rounds on the same board. These trials ran separately from the length sweep above.
+| Workload | Blocks | Earlier build | Earlier cycles | Current cycles | Change |
+|---|---:|---|---:|---:|---:|
+| Block SAD | 1 | `7744d4a` | 28.4 | 28.1 | -1.0% |
+| Block SAD | 3 | `7744d4a` | 75.0 | 74.4 | -0.9% |
+| Block SAD | 4 | `6af77b5` | 79.2 | 78.0 | -1.6% |
+| Block SAD | 8 | `7744d4a` | 146.6 | 145.6 | -0.7% |
+| Block SAD | 16 | `6af77b5` | 281.3 | 282.0 | +0.2% |
+| Q8 dot | 1 | `7744d4a` | 9.0 | 8.0 | -11.1% |
+| Q8 dot | 2 | `6af77b5` | 10.9 | 10.1 | -7.6% |
+| Q8 dot | 3 | `6af77b5` | 13.4 | 13.3 | -0.7% |
+| Q8 dot | 4 | `6af77b5` | 15.2 | 14.2 | -6.3% |
+| Q8 dot | 8 | `6af77b5` | 26.7 | 26.6 | -0.3% |
+| Q8 dot | 15 | `6af77b5` | 41.8 | 40.9 | -2.2% |
+| Q8 dot | 16 | `7744d4a` | 38.9 | 38.7 | -0.4% |
+| Q8 dot | 17 | `7744d4a` | 44.7 | 42.3 | -5.4% |
+| Q8 dot | 33 | `7744d4a` | 77.4 | 75.6 | -2.3% |
 
-| Workload | Blocks | Pre-regression | Optimized | Change |
-|---|---:|---:|---:|---:|
-| Block SAD | 1 | 28.5 | 28.2 | -1.0% |
-| Block SAD | 3 | 75.0 | 74.5 | -0.7% |
-| Block SAD | 8 | 146.8 | 145.4 | -0.9% |
-| Q8 dot | 1 | 9.0 | 8.0 | -11.1% |
-| Q8 dot | 16 | 38.9 | 37.8 | -2.9% |
-| Q8 dot | 17 | 44.9 | 41.9 | -6.7% |
-| Q8 dot | 33 | 77.3 | 75.2 | -2.7% |
+## Varints against the pre-regression build
 
-## Other changes since the previous report
+The [earlier report](../short/summary.md#other-changes-since-the-previous-report) showed a 25.6% increase in varint CPU time across independent runs. In this [additional paired run](reference.json), the Pi rebuilt `6af77b5` and reproduced its original native benchmark executable by SHA-256. The optimized worker matched the one in both runs above. Each entry is a median per call over ten samples.
 
-Three other workloads took over 3% more CPU time than in the [previous four-compiler run](../blocks/summary.md). The first comparison spans separate runs and intervening commits. The [additional paired run](extra.json) compares only the starting checkout and this optimization on the same board. All values are median CPU microseconds per call.
+| Metric | Pre-regression | Optimized | Change |
+|---|---:|---:|---:|
+| CPU time (µs) | 6.9551 | 6.9607 | +0.08% |
+| User cycles | 16,627.2 | 16,624.3 | -0.02% |
+| Retired instructions | 41,375.0 | 41,375.0 | 0.00% |
 
-| Workload | Earlier → current suite | Change | Starting → optimized pair | Change |
-|---|---:|---:|---:|---:|
-| Varints | 6.9623 → 8.7459 | +25.6% | 8.7330 → 8.7385 | +0.06% |
-| Decimal | 9.1655 → 9.4727 | +3.4% | 9.4624 → 9.4645 | +0.02% |
-| Heapsort | 21.5807 → 22.2826 | +3.3% | 22.2280 → 22.2202 | -0.03% |
+## Longer checks near 16 blocks
+
+The [follow-up](boundaries.csv) ran the earlier, starting and optimized workers together in rotating order for 15 rounds of about 400 ms per worker. The earlier worker came from `6af77b5` for SAD and `7744d4a` for Q8, as in the historical comparisons above. These are median user cycles per call. Both changes use the optimized worker as the numerator.
+
+| Workload | Blocks | Earlier | Starting | Optimized | vs earlier | vs starting |
+|---|---:|---:|---:|---:|---:|---:|
+| Block SAD | 16 | 281.67 | 281.46 | 281.44 | -0.08% | -0.01% |
+| Q8 dot | 16 | 38.91 | 37.79 | 38.75 | -0.42% | +2.54% |
+| Q8 dot | 17 | 44.92 | 41.90 | 42.30 | -5.83% | +0.95% |
+| Q8 dot | 33 | 77.38 | 75.19 | 75.44 | -2.51% | +0.33% |
+
+After the sustained run, the [native smoke test](merged.json) verified the merge with `9d4fda0` on main. The rebuilt compiler generated the same three benchmark executables byte for byte. Smoke timings are excluded from the comparisons.
 
 ## Measurement conditions
 
@@ -143,4 +163,4 @@ Three other workloads took over 3% more CPU time than in the [previous four-comp
 * [Standard suite](../../../../benchmarks/README.md#standard-native-suite) with resident workers, one per compiler, started in rotating order. All workers ran at nice +19 without affinity alongside existing services. Contention and shared caches can affect close results.
 * Each worker warmed up for three CPU seconds, then recorded ten samples of at least two CPU seconds each. Each batch checked the return sum. Reference checks covered the output before and after timing.
 * User cycles and retired instructions came from a per-worker Linux perf group. The runner rejects multiplexed counts. CPU time includes system time. Samples contain repeated calls on the same input.
-* [Board readings](thermal.csv) every five seconds during the four-way run from 2027-01-01T10:19:09Z to 2027-01-01T10:26:53Z. The ondemand governor was unchanged. The clock read 2.400017–2.400037 GHz and the temperature ranged from 60.0 to 70.5 °C. Of 92 readings, 0 had nonzero throttle flags.
+* [Board readings](thermal.csv) every five seconds during the four-way run from 2027-01-01T10:55:30Z to 2027-01-01T11:03:04Z. The ondemand governor was unchanged. The clock read 2.400017–2.400037 GHz and the temperature ranged from 58.4 to 71.6 °C. Of 91 readings, 0 had nonzero throttle flags.

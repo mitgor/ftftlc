@@ -87,6 +87,13 @@ for src in study/rpi5/kernels.c study/rpi5/sad.c study/rpi5/q8.cpp benchmarks/co
         if [ "$src" = study/rpi5/kernels.c ] && [ "$opt" = -O3 ]; then
             "$cc" -mcpu=rpi5 "$opt" -g -Ibuild "$src" -o "$d/blend"
             objdump -d "$d/blend" > "$d/blend.s"
+            # All five terminating bytes branch back to the same
+            # 32-byte-aligned decoder entry, even with other functions linked.
+            awk '/^[0-9a-f]+ <varints([.][^>]*)?>:/ { decoder=1 }
+                 /^$/ { decoder=0 }
+                 decoder && $3 ~ /^b[.](lo|cc)$/ && $4 ~ /[02468ace]0$/ { hits[$4]++ }
+                 END { for (target in hits) if (hits[target]>=5) exit 0
+                       exit 1 }' "$d/blend.s"
             for op in tbl umull2 umlal2 urshr raddhn2; do
                 grep -qw "$op" "$d/blend.s"
             done

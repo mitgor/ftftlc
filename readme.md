@@ -8,7 +8,9 @@
 
 On the Pi running 64-bit Linux, on Apple Silicon macOS or on Linux x86-64, run `sh build.sh --rpi5` and then `build/ftftlc-rpi5 -O3 hello.c -o hello`. Run the resulting ARM64 Linux executable on the Pi. The [Cortex-A76 guide](study/rpi5/README.md) covers the native driver, NEON scheduling, feature overrides and all 15 correctness checks.
 
-On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC at `c29a8c4` recorded the lowest median CPU time on 15 of 15 workloads at `-O3 -mcpu=cortex-a76`. The geometric mean speedup was **1.81×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload. In a separate [paired comparison](study/rpi5/results/latest/summary.md#effect-of-the-cortex-a76-optimizations) against `3d0c618`, [Cortex-A76 tuning](study/rpi5/README.md#short-inputs-and-cortex-a76-scheduling) reduced median CPU time by 5.6% for lookup, 0.4% for histogram, 0.9% for block SAD and 1.8% for Q8 dot. All seven [previously slower short inputs](study/rpi5/results/latest/summary.md#short-inputs-against-the-pre-regression-build) used fewer cycles than the pre-regression build.
+On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC at `94ffd87` had the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup was **1.84×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload.
+
+In the [paired comparison](study/rpi5/results/latest/summary.md#effect-of-the-cortex-a76-optimizations) against `40f2eb8`, [Cortex-A76 tuning](study/rpi5/README.md#varint-alignment-and-short-blocks) reduced median CPU time by 20.3% for varints, 3.0% for lookup and 0.45% for histogram. On full-size inputs, SAD took 0.03% less CPU time and Q8 took 0.20% more. In the [short-input trials](study/rpi5/results/latest/summary.md#effect-of-block-count), four-block SAD used 3.2% fewer cycles and two-block Q8 used 12.7% fewer. Sixteen-block Q8 used 2.6% more cycles.
 
 ## Standard native benchmarks
 

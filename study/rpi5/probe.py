@@ -52,7 +52,7 @@ def counters(pid):
 
 
 @contextmanager
-def worker(path, data, expected):
+def worker(path, data, expected, sample_ns=40_000_000):
     with tempfile.TemporaryDirectory(dir=ROOT) as folder:
         out = Path(folder) / "output.bin"
         (Path(folder) / "input.bin").write_bytes(data)
@@ -81,7 +81,7 @@ def worker(path, data, expected):
                     batch(n)
                     return [(v - u) / n for u, v in zip(before, read())]
 
-                repeats = max(2, round(40_000_000 / interval(2048)[0]))
+                repeats = max(2, round(sample_ns / interval(2048)[0]))
 
                 def measure():
                     interval(max(10, repeats // 10))
@@ -94,7 +94,7 @@ def worker(path, data, expected):
                 raise RuntimeError(f"{path} exited with an error")
 
 
-def trial(name, bins=None, blocks=None, original=None):
+def trial(name, bins=None, blocks=None, original=None, extended=False):
     data = (ROOT / "fixtures" / (name + ".bin")).read_bytes()
     expected = (ROOT / "fixtures" / (name + ".ref")).read_bytes()
     if blocks is not None:
@@ -112,19 +112,23 @@ def trial(name, bins=None, blocks=None, original=None):
     folder = ROOT / {"q8": "cpp", "sad": "c"}.get(name, "native")
     paths = {label: folder / label for label in LABELS}
     if original is not None:
-        paths = {
-            "original": original / folder.name / "previous",
-            "ftftlc": paths["ftftlc"],
-        }
+        revision, root, label = original
+        earlier = root / folder.name / label
+        if extended:
+            paths[revision] = earlier
+        else:
+            paths = {revision: earlier, "ftftlc": paths["ftftlc"]}
     rows = {label: [] for label in paths}
     with ExitStack() as stack:
+        duration = 400_000_000 if extended else 40_000_000
         measure = {
-            label: stack.enter_context(worker(path, data, expected))
+            label: stack.enter_context(worker(path, data, expected, duration))
             for label, path in paths.items()
         }
         order = tuple(paths)
-        for i in range(8):
-            for label in order[::-1] if i % 2 else order:
+        for i in range(15 if extended else 8):
+            start = i % len(order)
+            for label in order[start:] + order[:start]:
                 rows[label].append(measure[label]())
     for label, samples in rows.items():
         for i, sample in enumerate(samples, 1):
@@ -138,16 +142,27 @@ LENGTHS = {
 
 # All positive cycle deltas in results/blocks/summary.md.
 REGRESSIONS = {"sad": (1, 3, 8), "q8": (1, 16, 17, 33)}
+# All positive cycle deltas in results/short/summary.md.
+SHORT = {"sad": (4, 16), "q8": (2, 3, 4, 8, 15)}
 
 
-def sweep(path, lengths, original=None):
+def sweep(path, trials, extended=False):
     with path.open("w") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(["blocks", "workload", "compiler", "sample", "cpu_ns", *EVENTS])
-        for name, sizes in lengths.items():
-            for n in sizes:
-                for row in trial(name, blocks=n, original=original):
-                    writer.writerow([n, *row])
+        for lengths, original in trials:
+            for name, sizes in lengths.items():
+                for n in sizes:
+                    for row in trial(name, blocks=n, original=original, extended=extended):
+                        writer.writerow([n, *row])
+
+
+def extended_trials(path, original):
+    # Recheck the half-loop boundary and Q8 tails in longer batches.
+    sweep(path, [
+        ({"sad": (16,)}, ("6af77b5", original, "ftftlc")),
+        ({"q8": (16, 17, 33)}, ("7744d4a", original, "previous")),
+    ], extended=True)
 
 
 def main():
@@ -155,7 +170,7 @@ def main():
     parser.add_argument(
         "--original",
         type=Path,
-        help="directory with the saved pre-regression c/previous and cpp/previous workers",
+        help="directory with the saved C and C++ workers from the blocks comparison",
     )
     args = parser.parse_args()
     if sys.platform != "linux" or platform.machine() != "aarch64":
@@ -164,23 +179,30 @@ def main():
     dest.mkdir(exist_ok=True)
     if args.original:
         control = Path(__file__).parent / "results/blocks/control.json"
-        hashes = json.loads(control.read_text())["binaries"]["previous"]
-        for lang in ("c", "cpp"):
-            path = args.original / lang / "previous"
-            if hashlib.sha256(path.read_bytes()).hexdigest() != hashes[lang]:
-                raise ValueError(f"{path} does not match the pre-regression binary")
-        sweep(dest / "recovery.csv", REGRESSIONS, args.original)
+        hashes = json.loads(control.read_text())["binaries"]
+        trials = []
+        for revision, label, sizes in (
+            ("7744d4a", "previous", REGRESSIONS),
+            ("6af77b5", "ftftlc", SHORT),
+        ):
+            for lang in ("c", "cpp"):
+                path = args.original / lang / label
+                if hashlib.sha256(path.read_bytes()).hexdigest() != hashes[label][lang]:
+                    raise ValueError(f"{path} does not match {revision}")
+            trials.append((sizes, (revision, args.original, label)))
+        sweep(dest / "recovery.csv", trials)
+        extended_trials(dest / "boundaries.csv", args.original)
     with (dest / "probes.csv").open("w") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(["workload", "compiler", "sample", "cpu_ns", *EVENTS])
-        for name in ("lookup", "histogram", "sad", "q8"):
+        for name in ("varints", "lookup", "histogram", "sad", "q8"):
             writer.writerows(trial(name))
     with (dest / "histogram.csv").open("w") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(["active_bins", "schedule", "sample", "cpu_ns", *EVENTS])
         for bins in (256, 128, 64, 32, 16, 8, 4, 2, 1):
             writer.writerows(trial("histogram", bins))
-    sweep(dest / "lengths.csv", LENGTHS)
+    sweep(dest / "lengths.csv", [(LENGTHS, None)])
 
 
 if __name__ == "__main__":
