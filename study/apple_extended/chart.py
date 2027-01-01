@@ -34,9 +34,12 @@ if __name__ == "__main__":
     if not __debug__:
         sys.exit("Enable assertions")
     grouped = "--groups" in sys.argv
-    if grouped:
+    wide = "--wide" in sys.argv
+    if wide:
+        HERE = HERE.parent / "apple_wide"
+    elif grouped:
         HERE = HERE.parent / "apple_groups"
-    output = chart(json.loads((HERE / "run.json").read_text()), "5c5f9e6" if grouped else "2dedd62")
+    output = chart(json.loads((HERE / "run.json").read_text()), "ebb4856" if wide else "5c5f9e6" if grouped else "2dedd62")
     path = HERE / "cpu.svg"
     if "--write" in sys.argv:
         path.write_text(output)
