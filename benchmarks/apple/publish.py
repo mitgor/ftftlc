@@ -35,6 +35,7 @@ def check_inputs(data, archived, *, focus="nginx_escape"):
             "q8-ahead": "q8-ahead/loops.asm",
             "q8-middle": "q8-middle/loops.asm",
             "q8-tail": "q8-tail/loops.asm",
+            "q8-eight": "q8-eight/loops.asm",
             "nginx_hash": "hash/loops.asm",
             "sad": "sad/loops.asm",
             "sobel": "sobel/loops.asm",
