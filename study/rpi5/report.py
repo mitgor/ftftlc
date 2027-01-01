@@ -139,7 +139,8 @@ RUNS = {
     RESULTS / "four": ["fir", "varints", "fluid", "sad"],
     RESULTS / "lookup": ["lookup", "histogram", "sad"],
     RESULTS / "blend": ["heapsort", "composite", "varints", "fluid"],
-    RESULTS / "latest": ["lookup", "histogram", "heapsort", "sad"],
+    RESULTS / "recovery": ["lookup", "histogram", "heapsort", "sad"],
+    RESULTS / "latest": ["lookup", "histogram", "sad", "q8"],
 }
 
 
@@ -164,6 +165,9 @@ def tuned_comparison(paired, names):
         previous = (
             "[Earlier lookup, histogram and SAD experiment](../lookup/summary.md)"
         )
+    elif "q8" in names:
+        section = "lookup-histogram-sad-and-q8-dot"
+        previous = "[Earlier lookup recovery and loop scheduling](../recovery/summary.md)"
     elif "lookup" in names and "heapsort" in names:
         section = "lookup-recovery-and-loop-scheduling"
         previous = "[Earlier suite and lookup regression](../blend/summary.md)"
@@ -241,7 +245,7 @@ def histogram_trials(path, latest=False):
             assert sorted(int(r["sample"]) for r in samples) == list(range(1, 9))
             cycles.append(median(float(r["cycles"]) for r in samples))
         table.append(f"| {n} | " + " | ".join(f"{c:,.0f}" for c in cycles) + " |")
-    note = "All three schedules" if latest else "Both schedules"
+    note = "Both schedules" if latest else "All three schedules"
     return f"""## Histogram sensitivity to repeated values
 
 These [short trials](histogram.csv) restrict each input byte to its low bits to vary the number of active bins. The 256-bin row uses the standard input. Each cell gives median user cycles per call across eight rounds with rotating execution order. These samples are separate from the sustained comparisons.
@@ -251,6 +255,41 @@ These [short trials](histogram.csv) restrict each input byte to its low bits to 
 {chr(10).join(table)}
 
 The adaptive loop samples the first 16 bytes. It can choose a slower schedule if the start of the buffer is unrepresentative. {note} count every byte."""
+
+
+def length_trials(path):
+    if __package__:
+        from .probe import LENGTHS
+    else:
+        from probe import LENGTHS
+
+    with path.open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 16 * sum(map(len, LENGTHS.values()))
+    lines = []
+    for name, sizes in LENGTHS.items():
+        for n in sizes:
+            pair = []
+            for label in ("previous", "ftftlc"):
+                samples = [
+                    r for r in rows
+                    if r["workload"] == name and int(r["blocks"]) == n
+                    and r["compiler"] == label
+                ]
+                assert sorted(int(r["sample"]) for r in samples) == list(range(1, 9))
+                assert all(float(r["cycles"]) > 0 for r in samples)
+                pair.append(median(float(r["cycles"]) for r in samples))
+            old, new = pair
+            change = round(100 * (new / old - 1), 1)
+            delta = f"{change:+.1f}%" if change else "0.0%"
+            lines.append(f"| {NAMES[name]} | {n} | {old:.1f} | {new:.1f} | {delta} |")
+    return f"""## Effect of block count
+
+The [length trials](lengths.csv) kept both input planes intact and varied the number of requested results. Each worker verified the matching prefix of the reference. Values are median user cycles per call across eight alternating rounds, including dispatch and loop setup. Negative changes mean fewer cycles. The standard suite measures 32 SAD and 256 Q8 blocks.
+
+| Workload | Blocks | Starting checkout | Optimized | Change |
+|---|---:|---:|---:|---:|
+{chr(10).join(lines)}"""
 
 
 def render(directory):
@@ -263,6 +302,14 @@ def render(directory):
         tuned_comparison(paired, names) if follow_up else heap_comparison(suite, paired)
     )
     if directory == RESULTS / "latest":
+        assert set(paired["binaries"]["previous"]) == {"native", "c", "cpp"}
+        comparison += """
+
+The starting compiler was built from `7744d4a` on main. The optimized compiler was built from `6af77b5`. The native Pi build and the cross-build produced identical benchmark executables for all three workers. The timing comparisons use the same benchmark sources, fixtures and compiler options."""
+        comparison += "\n\n" + counter_trials(directory / "probes.csv", names)
+        comparison += "\n\n" + histogram_trials(directory / "histogram.csv", latest=True)
+        comparison += "\n\n" + length_trials(directory / "lengths.csv")
+    if directory == RESULTS / "recovery":
         regression = load(RESULTS / "blend/final.json", NAMES, COMPILERS)
         earlier = load(RESULTS / "lookup/final.json", NAMES, COMPILERS)
         recovery = load(directory / "recovery.json", ["lookup"], ["ftftlc", "previous"])

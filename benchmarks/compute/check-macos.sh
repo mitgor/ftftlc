@@ -66,6 +66,7 @@ build/ftftlc -O3 "$edges" --emit-ir benchmarks/compute/edges.c > "$dir/edges.ir"
 awk '
     /^func / { fn = $2; sub(/[.(].*/, "", fn); seen[fn] = 1 }
     / = Shr .*, 24$/ { lengths[fn]++ }
+    / = Shr .*, 56$/ { high[fn]++ }
     /:i64 = Select .*, 0$/ { masked[fn]++ }
     /:i64 = Mul .*, 4228250625$/ { grouped[fn]++ }
     END {
@@ -74,8 +75,9 @@ awk '
         if (lengths["nginx_hash"] != 2 || masked["nginx_hash"] != 3 ||
             grouped["seeded"] != 1 || masked["seeded"] != 3 ||
             grouped["last_byte"] != 1 || masked["last_byte"]) exit 1
-        # Eight length extracts plus the high byte of each input word.
-        if (lengths["nginx_escape"] != 10 || lengths["plain"] != 10 ||
+        # Eight length extracts and byte 3 use shift 24. Byte 7 uses shift 56.
+        if (lengths["nginx_escape"] != 9 || lengths["plain"] != 9 ||
+            high["nginx_escape"] != 1 || high["plain"] != 1 ||
             !seen["mutable"] || lengths["mutable"] ||
             !seen["other_mask"] || lengths["other_mask"]) exit 1
     }
@@ -96,12 +98,12 @@ awk '
         loads = (last_load == NR - 1 ? loads + 1 : 1)
         last_load = NR
     }
-    groups >= 8 && $2 == "movi.2d" && loads == (groups == 9 ? 4 : 8) { zeros++ }
+    groups >= 8 && $2 == "movi.2d" { zeros++ }
     $2 == "sdot.4s" { dots++ }
     dots && $2 == "addp.4s" { pairs++ }
     dots && $2 == "str" && $3 ~ /^q/ {
-        if (groups != 8 || loads != 8 || zeros != 4 || dots != 8 || pairs != 3) exit 1
-        loads = zeros = dots = pairs = 0
+        if (groups != 8 || reads != 4 || loads || zeros != 4 || dots != 8 || pairs != 3) exit 1
+        reads = loads = zeros = dots = pairs = 0
         groups++
     }
     groups == 9 && $2 == "str" && $3 ~ /^d/ {

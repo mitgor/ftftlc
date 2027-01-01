@@ -154,28 +154,26 @@ struct Expansion {
         // lengths. Keep separate zero-extending byte loads on x64.
         for (int block = 0; block < step; block += width) {
             Inst* words[width];
-            Inst* chunk = nullptr;
-            Inst* packed_bytes = nullptr;
+            Inst* input = nullptr;
             if constexpr (!target_is_x64) {
-                packed_bytes = loop.load(Ty::I64, Ty::I64, loop.offset(j, block));
-                packed_bytes->set_align(1);
+                input = loop.load(Ty::I64, Ty::I64, loop.offset(j, block));
+                input->set_align(1);
             }
             for (int k = 0; k < width; ++k) {
-                Inst* x;
+                Inst* offset;
                 if constexpr (target_is_x64) {
-                    x = loop.load(Ty::I32, Ty::I8, loop.offset(j, block + k));
+                    Inst* x = loop.load(Ty::I32, Ty::I8, loop.offset(j, block + k));
+                    offset = bytes(loop, x);
                 } else {
-                    // Index each half of a single unaligned eight-byte load.
-                    if (k % 4 == 0) {
-                        Inst* part = packed_bytes;
-                        if (k) part = loop.make(Op::Shr, Ty::I64, {part, loop.constant(Ty::I64, 32)});
-                        chunk = loop.make(Op::Trunc, Ty::I32, {part});
-                    }
-                    x = chunk;
-                    if (k % 4) x = loop.make(Op::Shr, Ty::I32, {x, loop.constant(Ty::I32, (k % 4) * 8)});
-                    x = loop.make(Op::And, Ty::I32, {x, loop.constant(Ty::I32, 255)});
+                    // Extract all eight table indices directly from one register.
+                    // Keep the index wide through the scaled address so UBFX
+                    // can feed LDR without a truncation or a high-half shift.
+                    Inst* x = input;
+                    if (k) x = loop.make(Op::Shr, Ty::I64, {x, loop.constant(Ty::I64, k * 8)});
+                    if (k != 7) x = loop.make(Op::And, Ty::I64, {x, loop.constant(Ty::I64, 255)});
+                    offset = loop.make(Op::Shl, Ty::I64, {x, loop.constant(Ty::I64, 2)});
                 }
-                words[k] = loop.load(Ty::I32, Ty::I32, plus(loop, table, bytes(loop, x)));
+                words[k] = loop.load(Ty::I32, Ty::I32, plus(loop, table, offset));
             }
             for (int k = 0; k < width; k += 2) {
                 auto length = [&](Inst* v) {

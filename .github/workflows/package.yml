@@ -30,7 +30,15 @@ jobs:
           build/ftftlc -O3 study/apple_probe/check.c -o build/probe-check
           ./build/probe-check
           sh scripts/check-export.sh
-          tar czf linux.tar.gz -C build ftftlc ftftlc-ilp32
+          sh build.sh --rpi5
+          build/ftftlc-rpi5 -O3 study/rpi5/runtime.c -o build/board
+          readelf -h build/board | grep -q AArch64
+          if [ "$(uname -m)" = aarch64 ]; then
+            build/ftftlc -mcpu=rpi5 -O3 study/rpi5/runtime.c -o build/explicit
+            cmp build/board build/explicit
+            ./build/board
+          fi
+          tar czf linux.tar.gz -C build ftftlc ftftlc-ilp32 ftftlc-rpi5
       - uses: actions/upload-artifact@v4
         with:
           name: linux-${{ matrix.arch }}

@@ -148,8 +148,11 @@ inline void lower(Function& f) {
         Block* prev = loop;
         Inst* offset = next;
         Inst* carry = next;
-        // Spread the collision tests over more branch sites on A76.
-        int probes = independent && stream_queries(f, origin, end) ? 10 : 5;
+        // Give the retry group its own aligned entry. Separating more
+        // collision depths on A76 reduces misses on long probe chains.
+        const bool streaming = independent && stream_queries(f, origin, end);
+        if (streaming) loop->align_loop32 = true;
+        const int probes = streaming ? 20 : 5;
         for (int j = 1; j < probes; ++j) {
             Block* copy = f.new_block();
             copy->hint_cold = true;

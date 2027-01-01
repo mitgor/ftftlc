@@ -224,7 +224,7 @@
 40121c:  xorl          %esi, %esi
 
 # Q8 | clang | kernels.cpp
-# SHA-256 f0d3155ca7c10e4748dc7a134c5477106ae7b2a489878de80da8310d1a57271f
+# SHA-256 f73e7417fb3be52070b4941fba982ca1860a6d76fb8c9bbf48e7027b04fdf3d1
 0000000140001520  <_ZL2q8PKhjPj>:
 140001520:  subq          $0x18, %rsp
 140001524:  movdqa        %xmm6, (%rsp)
@@ -742,7 +742,7 @@
 4012e0:  jne           0x401201 <.text+0x201>
 
 # Additional Q8 run | clang | -O3 -mavx2 -mbmi2 -mavxvnni -mavx512f -mavx512bw -mavx512vl -mavx512vnni
-# SHA-256 8abe619356e4deb8aa7b99079126e80b00d2a678d1d01aec43934956ccddb488
+# SHA-256 fbd439c6d16ed77e28292e318adc491357a21cfc73bd4417f7b8cb907bee4edb
 0000000140001520  <_ZL2q8PKhjPj>:
 140001520:  leal          -0x101(%rdx), %r9d
 140001527:  xorl          %eax, %eax
