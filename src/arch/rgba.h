@@ -175,7 +175,21 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     Inst* limit = ib.make(Op::And, Ty::I32, {c.bound, ib.constant(Ty::I32, -step)});
     Inst* enough = ib.cmp(Op::Uge, c.bound, ib.constant(Ty::I32, step));
     Inst* valid = ib.cmp(Op::Ule, c.bound, ib.constant(Ty::I32, 0x80000000LL));
-    Inst* safe = separate(ib, p.src, plus(ib, size, size), p.dst, size);
+    Inst* safe;
+    if constexpr (apple) {
+        // Both planes advance together. A store at or below the first
+        // cursor can only overwrite pixels already read. The same holds
+        // at the second cursor exactly. Exclude both forward hazards.
+        Inst* addr = ib.constant(Ty::I64, 0x00ffffffffffffffLL);
+        Inst* src = ib.make(Op::And, Ty::I64, {p.src, addr});
+        Inst* dst = ib.make(Op::And, Ty::I64, {p.dst, addr});
+        Inst* diff = ib.make(Op::Sub, Ty::I64, {dst, src});
+        Inst* outer = ib.make(Op::Or, Ty::I32, {ib.cmp(Op::Ule, dst, src),
+                                                ib.cmp(Op::Uge, diff, plus(ib, size, size))});
+        safe = ib.make(Op::Or, Ty::I32, {outer, ib.cmp(Op::Eq, diff, size)});
+    } else {
+        safe = separate(ib, p.src, plus(ib, size, size), p.dst, size);
+    }
     Inst* vectorize = ib.make(Op::And, Ty::I32, {safe, ib.make(Op::And, Ty::I32, {valid, enough})});
     Inst *wide_end = nullptr, *resume = nullptr;
     if (avx2 && private_zmm_bank(m, f)) {

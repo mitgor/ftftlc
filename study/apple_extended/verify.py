@@ -7,10 +7,13 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-WIDE = "--wide" in sys.argv
+CURSOR = "--cursor" in sys.argv
+WIDE = "--wide" in sys.argv or CURSOR
 GROUPS = "--groups" in sys.argv or WIDE
-BASE = 20 if WIDE else 18 if GROUPS else 16
-if GROUPS:
+BASE = 22 if CURSOR else 20 if WIDE else 18 if GROUPS else 16
+if CURSOR:
+    HERE = ROOT / "study/apple_cursor"
+elif GROUPS:
     HERE = ROOT / ("study/apple_wide" if WIDE else "study/apple_groups")
 sys.path.insert(0, str(ROOT / "benchmarks/apple"))
 from batch_report import (
@@ -37,7 +40,17 @@ def verify(run):
             assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest, path
     assert run["cpu"] == "Apple M4 Max" and tuple(run["fields"]) == FIELDS
     # Pin each control to its own merge and all three worker binaries.
-    if WIDE:
+    if CURSOR:
+        assert run["compilers"]["previous"]["sha256"] == (
+            "d06b5bf97a660704a4d74a41e5625c2272d866b54b9e1a52c61042225061f382"
+        )
+        assert run["binaries"]["previous"] == {
+            "c": "952c8d8b39eb283b3603a1bc9cfd1053b899937b9ce9566497f3d02051c92672",
+            "cpp": "de44789821ce1a3aebce634bee3ba9d80d8c8343a78bbd942777ef42df52c16e",
+            "native": "fca319afeda9553dfd46cbf4c968906498c9fe2e3f6787822763f94e01864597",
+        }
+        assert run["binaries"]["ftftlc"]["native"] != run["binaries"]["previous"]["native"]
+    elif WIDE:
         release = json.loads((ROOT / "study/windows/results/release-macos.json").read_text())
         assert run["compilers"]["previous"] == release["compilers"]["ftftlc"]
         # The Mach-O signature includes the output filename. The
@@ -93,8 +106,12 @@ def verify(run):
         lookup = lookup.split("; previous SHA-256")[0]
         assert blend.count("ld1.16b") == 2 and blend.count("st1.16b") == 1
         assert blend.count("], #64") == 3
-        assert lookup.count("uxtw #3]") == 48
-        assert lookup.count(", #32\n") == 16
+        if CURSOR:
+            assert "zip1.16b" in blend and "zip1.8h" in blend
+            assert lookup.count("#0x3f9\n") == 32
+            assert lookup.count("[x6, #0x30]") == 32
+        assert lookup.count("uxtw #3]") == (64 if CURSOR else 48)
+        assert lookup.count(", #32\n") == (32 if CURSOR else 16)
     for label in LABELS:
         assert run["binaries"][label]["native"] in asm
     return {n: verify_task(HERE, run, n) for n in NAMES}
@@ -129,6 +146,34 @@ def verify_repeat(run):
         kept = 100 * sum(r["accepted"] for r in samples) / sum(r["attempted"] for r in samples)
         cells = " | ".join(f"{t:.4f}" for t in times.values())
         lines.append(f"| [{title}](repeat/{name}.json.gz) | {cells} | {delta:+.2f}% | {kept:.1f}% |")
+    return lines
+
+
+def alias_report(run):
+    folder = HERE / "alias"
+    data = json.loads((folder / "run.json").read_text())
+    for name in ("inplace.c", "inplace.py"):
+        path = HERE / name
+        assert data["sources"][str(path.relative_to(ROOT))] == hashlib.sha256(path.read_bytes()).hexdigest()
+    for ext in ("bin", "ref"):
+        path = "build/standard/fixtures/composite." + ext
+        assert data["sources"][path] == run["sources"][path]
+    labels = ("previous", "ftftlc")
+    all_times = verify_task(folder, data, "composite", labels)
+    lines = [
+        "## Foreground as output",
+        "",
+        "This [separate check](inplace.c) uses the unchanged compositing function with its original input and writes the result over the foreground. Each batch includes one input restore. The first call produces opaque pixels, so later calls preserve them. Only the two FTFTLC builds ran together. These [batches](alias/composite.json.gz) are excluded from the standard charts.",
+        "",
+        "| Build | CPU µs | CPU µs including migrations | Cycles | Instructions |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    for label, title in zip(labels, ("PR #22", "FTFTLC")):
+        r = summarize(data, "composite", label)
+        lines.append(
+            f"| {title} | {r['cpu_us']:.4f} | {all_times[label]/1000:.4f} | "
+            f"{r['cycles']:,.0f} | {r['instructions']:,.0f} |"
+        )
     return lines
 
 
@@ -208,6 +253,8 @@ def render():
         extra.append(f"| [{NAMES[n]}]({n}.json.gz) | " + " | ".join(parts) + " |")
     if GROUPS:
         extra += ["", *verify_repeat(data)]
+    if CURSOR:
+        extra += ["", *alias_report(data)]
     return report + "\n".join(extra) + "\n"
 
 

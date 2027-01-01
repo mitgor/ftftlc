@@ -28,7 +28,9 @@ inline Inst* record_key(Block* pred, Inst* base, Inst* slot) {
 // A short group of consecutive queries can share one loop test. Each
 // copy still reads its key after the preceding payload store. This also
 // gives the predictor a separate collision branch for each position.
-constexpr int query_group = 16;
+// Apple uses more branch sites but shorter constant-offset runs than
+// the A76. Keep both group sizes powers of two for the tail mask.
+constexpr int query_group = target_os_macos ? 32 : 16;
 inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, Block* end, Block* guard) {
     Vec<Block*> region = {head, entry, retry, end};
     if (guard) {
@@ -198,11 +200,11 @@ inline Inst* load_pair(Function& f, Inst* key, Inst* index) {
     return full;
 }
 
-// The A76 can issue loads at constant offsets from a single record
+// AArch64 can issue loads at constant offsets from a single record
 // address. Prove the whole run is in range, but keep the original
 // termination test before every subsequent load. Near the end of the
 // table the masked loop takes one step and checks for room again.
-constexpr int probe_span = 18;
+constexpr int probe_span = target_os_macos ? 6 : 18;
 inline Block* linear_probes(Function& f, Block* entry, Block* loop, Block* end, Inst* base, u32 mask,
                             Inst* origin, Inst* slot, Inst* next, Inst* pair, Inst* selected) {
     Block *guard = f.new_block(), *step = f.new_block();
@@ -354,11 +356,10 @@ inline void lower(Function& f) {
             }
         }
         Block* guard = nullptr;
-        if (a64_cortex_a76 && pair && mask >= probe_span) {
+        if (pair && mask >= probe_span) {
             guard = linear_probes(f, entry, loop, end, base, mask, origin, byte, next, pair, selected);
         } else {
-            // Keep 32 unrolled Apple retries, spread over twice as many
-            // independent branch sites. Long probe chains still loop.
+            // Small tables and unpaired loads retain masked retries.
             const int probes = grouped ? (a64_cortex_a76 ? 5 : 2) : streaming ? (a64_cortex_a76 ? 58 : 8) : 5;
             for (int j = 1; j < probes; ++j) {
                 Block* copy = f.new_block();
