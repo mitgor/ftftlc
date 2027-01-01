@@ -1,0 +1,1783 @@
+{
+  "cpu": "AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD",
+  "os": "Windows-11-10.0.26300-SP0",
+  "flags": [
+    "-O3"
+  ],
+  "smoke": false,
+  "workers": {
+    "q8": "cpp",
+    "sobel": "cpp",
+    "sad": "c",
+    "nginx_hash": "c",
+    "nginx_escape": "c"
+  },
+  "compilers": {
+    "ftftlc": {
+      "version": "ftftlc 0.5.9-ftftlc.3 (x64-windows, experimental)",
+      "sha256": "7ce1387b7970b75aa57503cae21fb163c18fef8b9136a8c011776b75c02c117e"
+    },
+    "ftlc": {
+      "version": "ftlc 0.5.9 (x64-windows, experimental)",
+      "sha256": "615cca9c5744792ecf2c5fa00f5432965ff235d240d0fbbf1d98393a693185d2"
+    },
+    "clang": {
+      "version": "clang version 23.1.8 (https://github.com/llvm/llvm-project.git 8bd1f7f0e77138b8a5a310dd1d74e74510aa32a3)",
+      "sha256": "40c541726fcbe8ebb78f54f13c0a5303b82ce20d0b192ab18a6034444ef852ed"
+    },
+    "gcc": {
+      "version": "gcc.exe (GCC) 16.2.0",
+      "sha256": "923f073994b3756c68a65462eb07da805855a465ae66217f6dfde462b61dd2e7"
+    }
+  },
+  "binaries": {
+    "ftftlc": {
+      "c": "0ab83d5fe90ee961f726be9f62c0899e5d37079a15447e5660992f24ad2fe450",
+      "cpp": "0ea29c8a882bf267e758efe7f76dff1611ae94d616fba8da20d4057e3d5712af"
+    },
+    "ftlc": {
+      "c": "7a44ad28d554523f5b3a872217b793eb9673b89920eebdf3842024866e77cb5b",
+      "cpp": "81c187fab9bc5503a4ff4d8e8c7106f9671c2261be7d619ea0d03fdb5f81c575"
+    },
+    "clang": {
+      "c": "cf5977524179b5dc0ee5c91f0a38741d2e84890992a3f04f3c89ebf8402681c7",
+      "cpp": "a6f7b8d7f6e5ad9c3d91e8f2d77e65e01c288994241dd30a07b5dab5a4d5083e"
+    },
+    "gcc": {
+      "c": "4bc9576363485169c90d69bb96f5977091ad8a1bacdb0aaed655959575bd1620",
+      "cpp": "dd1c60e399670ff31b98a04bc0360cddf0bfe1088d736841498e031ff5884929"
+    }
+  },
+  "sources": {
+    "benchmarks/compute/bench.py": "9467ba8863f5e2f2c3a5311a5fec8d25a02617613fc09f290b848248bd1969b8",
+    "benchmarks/compute/fixtures.py": "df8f55cf9fe94e8a6436813762ecd6414e8632bfdeaf13e349c1bb1bb84e6a57",
+    "benchmarks/compute/kernels.c": "001d76f1d486685e8a68fbd3caff9c1a94b218214d7e1d5378dfd5961afbe6ba",
+    "benchmarks/compute/kernels.cpp": "56725550962344733b4f72e53cac19a9381459842acecca84ee8a31500e901d3",
+    "benchmarks/compute/worker.h": "9a2ee6c688cd2fcd217d251c892fbb3f2e90fb005cb6ab1e5aac778623bff511",
+    "benchmarks/native10/run.py": "574599ffde43da95f45d4500f1df7e5b4a762e03e68b9012b23b54f887bb08f1",
+    "benchmarks/standard.py": "b2e1030af948b6d112642ae78f69aa1cdf2d6d69b635ee51b37e3613cc515eea",
+    "benchmarks/suite/counters.c": "9b800541de67a23d9284d6dba65dde17dd0ff1cbb3c8957ee402a9e796a87418",
+    "build/standard/fixtures/nginx_escape.bin": "c0e55c95fdfc4257c6b1638f330ee61a338c507c1c5532877de2011b6b97eaf7",
+    "build/standard/fixtures/nginx_escape.ref": "bee0386fa3df8613cdfe04d9a67db3c8ff4aaf851486e4992dcb40db58a018a8",
+    "build/standard/fixtures/nginx_hash.bin": "4c99122deeb6d905f4abd53e242102cda87c2b2f110a445ee2c86bb060f74026",
+    "build/standard/fixtures/nginx_hash.ref": "adae79a3201b09180cdb2c1aebc957650ef599c126ea413afbe4b8bf886a12e4",
+    "build/standard/fixtures/q8.bin": "891c73de8dc473e08beeb4bbefae6a8f1e94c9b30982a48302e0b40cc7ac1dff",
+    "build/standard/fixtures/q8.ref": "0c0cf419e104e4a66aa13ad14c49e2e8e7113092fda227a8ceb7187e42b798e0",
+    "build/standard/fixtures/sad.bin": "a5050484c296c9a9bcc3a29c97c43eee51fef00f867022d5432507149875ee41",
+    "build/standard/fixtures/sad.ref": "5a22ff7a94950cfac5667d9b81c43b4c5faacb596cf6867641617b09c6a17cab",
+    "build/standard/fixtures/sobel.bin": "aef7c053f91620818cfd86acd7bee58c9f5c75ec116b2ef47cc5fe926a631000",
+    "build/standard/fixtures/sobel.ref": "4cd34db291dbfbcb293273c1f305229e8c90afd210cf129c35ecffc919e87b04"
+  },
+  "results": {
+    "q8": {
+      "ftftlc": {
+        "max_error": 0,
+        "samples": [
+          {
+            "repeats": 37329908,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8599195860,
+            "p_instructions": 0,
+            "wall_ns": 2006897200
+          },
+          {
+            "repeats": 37017367,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8535670773,
+            "p_instructions": 0,
+            "wall_ns": 1992369400
+          },
+          {
+            "repeats": 37116810,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8565134932,
+            "p_instructions": 0,
+            "wall_ns": 1998746600
+          },
+          {
+            "repeats": 37279298,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8574270007,
+            "p_instructions": 0,
+            "wall_ns": 2000948400
+          },
+          {
+            "repeats": 37548391,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8653654878,
+            "p_instructions": 0,
+            "wall_ns": 2019627800
+          },
+          {
+            "repeats": 37252160,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8597292323,
+            "p_instructions": 0,
+            "wall_ns": 2005979900
+          },
+          {
+            "repeats": 37054439,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8517271435,
+            "p_instructions": 0,
+            "wall_ns": 1987555100
+          },
+          {
+            "repeats": 37001667,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8604038476,
+            "p_instructions": 0,
+            "wall_ns": 2007955200
+          },
+          {
+            "repeats": 37127161,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8576243943,
+            "p_instructions": 0,
+            "wall_ns": 2001520900
+          },
+          {
+            "repeats": 37264183,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8578121679,
+            "p_instructions": 0,
+            "wall_ns": 2001910100
+          }
+        ]
+      },
+      "ftlc": {
+        "max_error": 0,
+        "samples": [
+          {
+            "repeats": 8328473,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8585410779,
+            "p_instructions": 0,
+            "wall_ns": 2003640800
+          },
+          {
+            "repeats": 8327427,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8559966934,
+            "p_instructions": 0,
+            "wall_ns": 1997870100
+          },
+          {
+            "repeats": 8386415,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8664555265,
+            "p_instructions": 0,
+            "wall_ns": 2022096400
+          },
+          {
+            "repeats": 8294548,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8528970973,
+            "p_instructions": 0,
+            "wall_ns": 1990476300
+          },
+          {
+            "repeats": 8330832,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8558342426,
+            "p_instructions": 0,
+            "wall_ns": 1997342900
+          },
+          {
+            "repeats": 8356438,
+            "cpu_ns": 2015625000,
+            "instructions": 0,
+            "cycles": 8631500422,
+            "p_instructions": 0,
+            "wall_ns": 2014146200
+          },
+          {
+            "repeats": 8321844,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8579922576,
+            "p_instructions": 0,
+            "wall_ns": 2002663500
+          },
+          {
+            "repeats": 8235023,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8564022869,
+            "p_instructions": 0,
+            "wall_ns": 1998645800
+          },
+          {
+            "repeats": 8376717,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8626255164,
+            "p_instructions": 0,
+            "wall_ns": 2013141000
+          },
+          {
+            "repeats": 8295540,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8507947042,
+            "p_instructions": 0,
+            "wall_ns": 1985493100
+          }
+        ]
+      },
+      "clang": {
+        "max_error": 0,
+        "samples": [
+          {
+            "repeats": 4098412,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8610193645,
+            "p_instructions": 0,
+            "wall_ns": 2009450700
+          },
+          {
+            "repeats": 4085787,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8580622644,
+            "p_instructions": 0,
+            "wall_ns": 2002494300
+          },
+          {
+            "repeats": 4073205,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8556761263,
+            "p_instructions": 0,
+            "wall_ns": 1996847200
+          },
+          {
+            "repeats": 4086996,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8570019702,
+            "p_instructions": 0,
+            "wall_ns": 2000148300
+          },
+          {
+            "repeats": 4092446,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8578744860,
+            "p_instructions": 0,
+            "wall_ns": 2002010800
+          },
+          {
+            "repeats": 4066178,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8567253041,
+            "p_instructions": 0,
+            "wall_ns": 1999748900
+          },
+          {
+            "repeats": 4066265,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8543048309,
+            "p_instructions": 0,
+            "wall_ns": 1993808400
+          },
+          {
+            "repeats": 4096722,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8629934261,
+            "p_instructions": 0,
+            "wall_ns": 2014206000
+          },
+          {
+            "repeats": 4090865,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8590187351,
+            "p_instructions": 0,
+            "wall_ns": 2004557000
+          },
+          {
+            "repeats": 4102070,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8585618502,
+            "p_instructions": 0,
+            "wall_ns": 2003631100
+          }
+        ]
+      },
+      "gcc": {
+        "max_error": 0,
+        "samples": [
+          {
+            "repeats": 5787279,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8539347305,
+            "p_instructions": 0,
+            "wall_ns": 1992731800
+          },
+          {
+            "repeats": 5798743,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8597378178,
+            "p_instructions": 0,
+            "wall_ns": 2006366700
+          },
+          {
+            "repeats": 5754551,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8538256724,
+            "p_instructions": 0,
+            "wall_ns": 1992725500
+          },
+          {
+            "repeats": 5843941,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8594585783,
+            "p_instructions": 0,
+            "wall_ns": 2005559900
+          },
+          {
+            "repeats": 5853736,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8615666404,
+            "p_instructions": 0,
+            "wall_ns": 2010873800
+          },
+          {
+            "repeats": 5806380,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8597639547,
+            "p_instructions": 0,
+            "wall_ns": 2006233400
+          },
+          {
+            "repeats": 5775540,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8518041406,
+            "p_instructions": 0,
+            "wall_ns": 1987987200
+          },
+          {
+            "repeats": 5849953,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8666543332,
+            "p_instructions": 0,
+            "wall_ns": 2022587300
+          },
+          {
+            "repeats": 5806692,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8597377749,
+            "p_instructions": 0,
+            "wall_ns": 2006347800
+          },
+          {
+            "repeats": 5818637,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8573503500,
+            "p_instructions": 0,
+            "wall_ns": 2000749400
+          }
+        ]
+      }
+    },
+    "sobel": {
+      "ftlc": {
+        "max_error": 0,
+        "samples": [
+          {
+            "repeats": 691896,
+            "cpu_ns": 2015625000,
+            "instructions": 0,
+            "cycles": 8811573868,
+            "p_instructions": 0,
+            "wall_ns": 2056421100
+          },
+          {
+            "repeats": 673381,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8577785166,
+            "p_instructions": 0,
+            "wall_ns": 2001967600
+          },
+          {
+            "repeats": 670930,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8521614914,
+            "p_instructions": 0,
+            "wall_ns": 1988889000
+          },
+          {
+            "repeats": 674007,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8571288808,
+            "p_instructions": 0,
+            "wall_ns": 2000326300
+          },
+          {
+            "repeats": 674604,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8575368372,
+            "p_instructions": 0,
+            "wall_ns": 2001346300
+          },
+          {
+            "repeats": 673233,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8561764416,
+            "p_instructions": 0,
+            "wall_ns": 1998084600
+          },
+          {
+            "repeats": 680931,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8663214874,
+            "p_instructions": 0,
+            "wall_ns": 2021904500
+          },
+          {
+            "repeats": 670982,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8541650814,
+            "p_instructions": 0,
+            "wall_ns": 1993348000
+          },
+          {
+            "repeats": 679415,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8624119035,
+            "p_instructions": 0,
+            "wall_ns": 2012864700
+          },
+          {
+            "repeats": 676395,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8573509507,
+            "p_instructions": 0,
+            "wall_ns": 2000765300
+          }
+        ]
+      },
+      "clang": {
+        "max_error": 0,
+        "samples": [
+          {
+            "repeats": 672737,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8595098688,
+            "p_instructions": 0,
+            "wall_ns": 2005882600
+          },
+          {
+            "repeats": 674988,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8629585779,
+            "p_instructions": 0,
+            "wall_ns": 2013944100
+          },
+          {
+            "repeats": 673812,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8591235033,
+            "p_instructions": 0,
+            "wall_ns": 2004953100
+          },
+          {
+            "repeats": 668993,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8527030998,
+            "p_instructions": 0,
+            "wall_ns": 1990228700
+          },
+          {
+            "repeats": 672161,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8585405631,
+            "p_instructions": 0,
+            "wall_ns": 2003666700
+          },
+          {
+            "repeats": 671669,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8554686885,
+            "p_instructions": 0,
+            "wall_ns": 1996443500
+          },
+          {
+            "repeats": 677118,
+            "cpu_ns": 2015625000,
+            "instructions": 0,
+            "cycles": 8632870434,
+            "p_instructions": 0,
+            "wall_ns": 2014897400
+          },
+          {
+            "repeats": 678236,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8660964564,
+            "p_instructions": 0,
+            "wall_ns": 2021189800
+          },
+          {
+            "repeats": 675009,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8595833892,
+            "p_instructions": 0,
+            "wall_ns": 2006263500
+          },
+          {
+            "repeats": 678268,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8638467627,
+            "p_instructions": 0,
+            "wall_ns": 2016084100
+          }
+        ]
+      },
+      "gcc": {
+        "max_error": 0,
+        "samples": [
+          {
+            "repeats": 647401,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8578261608,
+            "p_instructions": 0,
+            "wall_ns": 2001922100
+          },
+          {
+            "repeats": 642906,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8586015526,
+            "p_instructions": 0,
+            "wall_ns": 2003788400
+          },
+          {
+            "repeats": 645637,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8548763512,
+            "p_instructions": 0,
+            "wall_ns": 1995137800
+          },
+          {
+            "repeats": 652877,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8595636469,
+            "p_instructions": 0,
+            "wall_ns": 2005941900
+          },
+          {
+            "repeats": 645594,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8540476997,
+            "p_instructions": 0,
+            "wall_ns": 1993075100
+          },
+          {
+            "repeats": 653125,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8664462978,
+            "p_instructions": 0,
+            "wall_ns": 2022074100
+          },
+          {
+            "repeats": 644971,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8576542226,
+            "p_instructions": 0,
+            "wall_ns": 2001620300
+          },
+          {
+            "repeats": 649177,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8524416310,
+            "p_instructions": 0,
+            "wall_ns": 1989377600
+          },
+          {
+            "repeats": 648641,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8589785172,
+            "p_instructions": 0,
+            "wall_ns": 2004768900
+          },
+          {
+            "repeats": 643330,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8564428041,
+            "p_instructions": 0,
+            "wall_ns": 1998796000
+          }
+        ]
+      },
+      "ftftlc": {
+        "max_error": 0,
+        "samples": [
+          {
+            "repeats": 9981727,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8578161615,
+            "p_instructions": 0,
+            "wall_ns": 2001900100
+          },
+          {
+            "repeats": 9978006,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8570389225,
+            "p_instructions": 0,
+            "wall_ns": 2000197300
+          },
+          {
+            "repeats": 9969762,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8563631454,
+            "p_instructions": 0,
+            "wall_ns": 1998672900
+          },
+          {
+            "repeats": 9946620,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8568068535,
+            "p_instructions": 0,
+            "wall_ns": 1999744000
+          },
+          {
+            "repeats": 9980345,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8588250804,
+            "p_instructions": 0,
+            "wall_ns": 2004375200
+          },
+          {
+            "repeats": 10006138,
+            "cpu_ns": 2015625000,
+            "instructions": 0,
+            "cycles": 8591371942,
+            "p_instructions": 0,
+            "wall_ns": 2005141100
+          },
+          {
+            "repeats": 10017873,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8607938183,
+            "p_instructions": 0,
+            "wall_ns": 2008863600
+          },
+          {
+            "repeats": 9927242,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8535999130,
+            "p_instructions": 0,
+            "wall_ns": 1992038600
+          },
+          {
+            "repeats": 10062316,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8627680950,
+            "p_instructions": 0,
+            "wall_ns": 2013613800
+          },
+          {
+            "repeats": 9977434,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8567047032,
+            "p_instructions": 0,
+            "wall_ns": 1999513500
+          }
+        ]
+      }
+    },
+    "sad": {
+      "clang": {
+        "max_error": 0,
+        "samples": [
+          {
+            "repeats": 4543507,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8584272097,
+            "p_instructions": 0,
+            "wall_ns": 2003271800
+          },
+          {
+            "repeats": 4482467,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8526304369,
+            "p_instructions": 0,
+            "wall_ns": 1989890200
+          },
+          {
+            "repeats": 4466399,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8677402492,
+            "p_instructions": 0,
+            "wall_ns": 2025250500
+          },
+          {
+            "repeats": 4349132,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8567249204,
+            "p_instructions": 0,
+            "wall_ns": 1999188200
+          },
+          {
+            "repeats": 4448162,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8548698711,
+            "p_instructions": 0,
+            "wall_ns": 1995113400
+          },
+          {
+            "repeats": 4575702,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8589452134,
+            "p_instructions": 0,
+            "wall_ns": 2004644200
+          },
+          {
+            "repeats": 4575635,
+            "cpu_ns": 2015625000,
+            "instructions": 0,
+            "cycles": 8606796955,
+            "p_instructions": 0,
+            "wall_ns": 2008552500
+          },
+          {
+            "repeats": 4591258,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8569676748,
+            "p_instructions": 0,
+            "wall_ns": 1999867600
+          },
+          {
+            "repeats": 4621139,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8551052457,
+            "p_instructions": 0,
+            "wall_ns": 1995641900
+          },
+          {
+            "repeats": 4632399,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8608012009,
+            "p_instructions": 0,
+            "wall_ns": 2009076700
+          }
+        ]
+      },
+      "gcc": {
+        "max_error": 0,
+        "samples": [
+          {
+            "repeats": 20996277,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8563342609,
+            "p_instructions": 0,
+            "wall_ns": 1998415900
+          },
+          {
+            "repeats": 21059890,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8591018265,
+            "p_instructions": 0,
+            "wall_ns": 2005087300
+          },
+          {
+            "repeats": 21291084,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8670432736,
+            "p_instructions": 0,
+            "wall_ns": 2023668300
+          },
+          {
+            "repeats": 21023801,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8573640847,
+            "p_instructions": 0,
+            "wall_ns": 2000834000
+          },
+          {
+            "repeats": 21081509,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8572921498,
+            "p_instructions": 0,
+            "wall_ns": 2000887500
+          },
+          {
+            "repeats": 20949957,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8533453130,
+            "p_instructions": 0,
+            "wall_ns": 1991648700
+          },
+          {
+            "repeats": 21127766,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8621897499,
+            "p_instructions": 0,
+            "wall_ns": 2012216500
+          },
+          {
+            "repeats": 20977797,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8519916577,
+            "p_instructions": 0,
+            "wall_ns": 1988443000
+          },
+          {
+            "repeats": 21166508,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8607388829,
+            "p_instructions": 0,
+            "wall_ns": 2008770200
+          },
+          {
+            "repeats": 21140231,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8585688031,
+            "p_instructions": 0,
+            "wall_ns": 2003682300
+          }
+        ]
+      },
+      "ftftlc": {
+        "max_error": 0,
+        "samples": [
+          {
+            "repeats": 42100118,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8578695521,
+            "p_instructions": 0,
+            "wall_ns": 2001951600
+          },
+          {
+            "repeats": 42194594,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8593092994,
+            "p_instructions": 0,
+            "wall_ns": 2005426400
+          },
+          {
+            "repeats": 42110705,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8581845429,
+            "p_instructions": 0,
+            "wall_ns": 2002931900
+          },
+          {
+            "repeats": 42081458,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8570954894,
+            "p_instructions": 0,
+            "wall_ns": 2000139300
+          },
+          {
+            "repeats": 42021544,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8563842206,
+            "p_instructions": 0,
+            "wall_ns": 1998642500
+          },
+          {
+            "repeats": 42132157,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8596268223,
+            "p_instructions": 0,
+            "wall_ns": 2006090900
+          },
+          {
+            "repeats": 41862034,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8575755906,
+            "p_instructions": 0,
+            "wall_ns": 2001292900
+          },
+          {
+            "repeats": 42004023,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8559233866,
+            "p_instructions": 0,
+            "wall_ns": 1997498800
+          },
+          {
+            "repeats": 42119339,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8595306405,
+            "p_instructions": 0,
+            "wall_ns": 2005908600
+          },
+          {
+            "repeats": 41873879,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8528679996,
+            "p_instructions": 0,
+            "wall_ns": 1990406900
+          }
+        ]
+      },
+      "ftlc": {
+        "max_error": 0,
+        "samples": [
+          {
+            "repeats": 41586072,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8547541150,
+            "p_instructions": 0,
+            "wall_ns": 1994742400
+          },
+          {
+            "repeats": 42151964,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8621648559,
+            "p_instructions": 0,
+            "wall_ns": 2011935100
+          },
+          {
+            "repeats": 41668591,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8525921058,
+            "p_instructions": 0,
+            "wall_ns": 1989769800
+          },
+          {
+            "repeats": 41851019,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8562086770,
+            "p_instructions": 0,
+            "wall_ns": 1998171400
+          },
+          {
+            "repeats": 42050615,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8621029214,
+            "p_instructions": 0,
+            "wall_ns": 2011964500
+          },
+          {
+            "repeats": 41568396,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8521044956,
+            "p_instructions": 0,
+            "wall_ns": 1988723600
+          },
+          {
+            "repeats": 42092585,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8614439309,
+            "p_instructions": 0,
+            "wall_ns": 2010294000
+          },
+          {
+            "repeats": 41578199,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8526628843,
+            "p_instructions": 0,
+            "wall_ns": 1990073000
+          },
+          {
+            "repeats": 42051096,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8610348592,
+            "p_instructions": 0,
+            "wall_ns": 2009375800
+          },
+          {
+            "repeats": 41980593,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8597082028,
+            "p_instructions": 0,
+            "wall_ns": 2006309600
+          }
+        ]
+      }
+    },
+    "nginx_hash": {
+      "gcc": {
+        "max_error": 0,
+        "samples": [
+          {
+            "repeats": 733054,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8570763055,
+            "p_instructions": 0,
+            "wall_ns": 2000130300
+          },
+          {
+            "repeats": 742087,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8676294284,
+            "p_instructions": 0,
+            "wall_ns": 2024691100
+          },
+          {
+            "repeats": 732252,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8566107939,
+            "p_instructions": 0,
+            "wall_ns": 1999084500
+          },
+          {
+            "repeats": 730984,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8549993626,
+            "p_instructions": 0,
+            "wall_ns": 1995328900
+          },
+          {
+            "repeats": 731966,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8570754442,
+            "p_instructions": 0,
+            "wall_ns": 2000164500
+          },
+          {
+            "repeats": 736941,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8627311469,
+            "p_instructions": 0,
+            "wall_ns": 2013292400
+          },
+          {
+            "repeats": 739990,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8664327798,
+            "p_instructions": 0,
+            "wall_ns": 2021937600
+          },
+          {
+            "repeats": 736829,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8593223076,
+            "p_instructions": 0,
+            "wall_ns": 2005186800
+          },
+          {
+            "repeats": 728734,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8523469502,
+            "p_instructions": 0,
+            "wall_ns": 1989065000
+          },
+          {
+            "repeats": 731357,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8567138424,
+            "p_instructions": 0,
+            "wall_ns": 1999235200
+          }
+        ]
+      },
+      "ftftlc": {
+        "max_error": 0,
+        "samples": [
+          {
+            "repeats": 1820542,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8570409832,
+            "p_instructions": 0,
+            "wall_ns": 2000130600
+          },
+          {
+            "repeats": 1829857,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8600732782,
+            "p_instructions": 0,
+            "wall_ns": 2006896500
+          },
+          {
+            "repeats": 1830475,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8601840993,
+            "p_instructions": 0,
+            "wall_ns": 2007203000
+          },
+          {
+            "repeats": 1833341,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8579768075,
+            "p_instructions": 0,
+            "wall_ns": 2001886000
+          },
+          {
+            "repeats": 1806773,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8546955314,
+            "p_instructions": 0,
+            "wall_ns": 1994672200
+          },
+          {
+            "repeats": 1822984,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8575914300,
+            "p_instructions": 0,
+            "wall_ns": 2001143600
+          },
+          {
+            "repeats": 1814269,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8554227672,
+            "p_instructions": 0,
+            "wall_ns": 1996255800
+          },
+          {
+            "repeats": 1835729,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8629017967,
+            "p_instructions": 0,
+            "wall_ns": 2013498000
+          },
+          {
+            "repeats": 1820507,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8558445857,
+            "p_instructions": 0,
+            "wall_ns": 1997490100
+          },
+          {
+            "repeats": 1834125,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8631257943,
+            "p_instructions": 0,
+            "wall_ns": 2014284400
+          }
+        ]
+      },
+      "ftlc": {
+        "max_error": 0,
+        "samples": [
+          {
+            "repeats": 669631,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8568441935,
+            "p_instructions": 0,
+            "wall_ns": 1999476200
+          },
+          {
+            "repeats": 671658,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8592871962,
+            "p_instructions": 0,
+            "wall_ns": 2005141100
+          },
+          {
+            "repeats": 669120,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8578204519,
+            "p_instructions": 0,
+            "wall_ns": 2001829000
+          },
+          {
+            "repeats": 667973,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8589007905,
+            "p_instructions": 0,
+            "wall_ns": 2004296100
+          },
+          {
+            "repeats": 661370,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8515327122,
+            "p_instructions": 0,
+            "wall_ns": 1987335000
+          },
+          {
+            "repeats": 675234,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8652062972,
+            "p_instructions": 0,
+            "wall_ns": 2019075800
+          },
+          {
+            "repeats": 669123,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8559715406,
+            "p_instructions": 0,
+            "wall_ns": 1997228400
+          },
+          {
+            "repeats": 671535,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8585606492,
+            "p_instructions": 0,
+            "wall_ns": 2003619300
+          },
+          {
+            "repeats": 672061,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8601901064,
+            "p_instructions": 0,
+            "wall_ns": 2007296300
+          },
+          {
+            "repeats": 663015,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8537608647,
+            "p_instructions": 0,
+            "wall_ns": 1992408300
+          }
+        ]
+      },
+      "clang": {
+        "max_error": 0,
+        "samples": [
+          {
+            "repeats": 760439,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8583313276,
+            "p_instructions": 0,
+            "wall_ns": 2003056100
+          },
+          {
+            "repeats": 761601,
+            "cpu_ns": 2015625000,
+            "instructions": 0,
+            "cycles": 8595001690,
+            "p_instructions": 0,
+            "wall_ns": 2005935400
+          },
+          {
+            "repeats": 764936,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8633646870,
+            "p_instructions": 0,
+            "wall_ns": 2014710700
+          },
+          {
+            "repeats": 759476,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8596125770,
+            "p_instructions": 0,
+            "wall_ns": 2006006900
+          },
+          {
+            "repeats": 763642,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8592339800,
+            "p_instructions": 0,
+            "wall_ns": 2005236800
+          },
+          {
+            "repeats": 757799,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8540945214,
+            "p_instructions": 0,
+            "wall_ns": 1993220200
+          },
+          {
+            "repeats": 757936,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8593671161,
+            "p_instructions": 0,
+            "wall_ns": 2005477400
+          },
+          {
+            "repeats": 761039,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8578551286,
+            "p_instructions": 0,
+            "wall_ns": 2001983500
+          },
+          {
+            "repeats": 755597,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8532568503,
+            "p_instructions": 0,
+            "wall_ns": 1991266500
+          },
+          {
+            "repeats": 759744,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8599918149,
+            "p_instructions": 0,
+            "wall_ns": 2006793000
+          }
+        ]
+      }
+    },
+    "nginx_escape": {
+      "ftftlc": {
+        "max_error": 0,
+        "samples": [
+          {
+            "repeats": 5139397,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8518583932,
+            "p_instructions": 0,
+            "wall_ns": 1988030700
+          },
+          {
+            "repeats": 5209297,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8616320492,
+            "p_instructions": 0,
+            "wall_ns": 2010754600
+          },
+          {
+            "repeats": 5106754,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8541181273,
+            "p_instructions": 0,
+            "wall_ns": 1993500300
+          },
+          {
+            "repeats": 5089026,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8558521375,
+            "p_instructions": 0,
+            "wall_ns": 1997440400
+          },
+          {
+            "repeats": 5168080,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8596523611,
+            "p_instructions": 0,
+            "wall_ns": 2006314600
+          },
+          {
+            "repeats": 5128714,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8523426582,
+            "p_instructions": 0,
+            "wall_ns": 1989319100
+          },
+          {
+            "repeats": 5147369,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8616635080,
+            "p_instructions": 0,
+            "wall_ns": 2010970800
+          },
+          {
+            "repeats": 5115223,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8533772871,
+            "p_instructions": 0,
+            "wall_ns": 1991530100
+          },
+          {
+            "repeats": 5282796,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8782842386,
+            "p_instructions": 0,
+            "wall_ns": 2049668000
+          },
+          {
+            "repeats": 5148152,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8562305235,
+            "p_instructions": 0,
+            "wall_ns": 1998228500
+          }
+        ]
+      },
+      "ftlc": {
+        "max_error": 0,
+        "samples": [
+          {
+            "repeats": 736634,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8551592387,
+            "p_instructions": 0,
+            "wall_ns": 1995799800
+          },
+          {
+            "repeats": 735194,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8539148597,
+            "p_instructions": 0,
+            "wall_ns": 1992751900
+          },
+          {
+            "repeats": 738142,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8572318016,
+            "p_instructions": 0,
+            "wall_ns": 2000515600
+          },
+          {
+            "repeats": 740618,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8593078877,
+            "p_instructions": 0,
+            "wall_ns": 2005424600
+          },
+          {
+            "repeats": 737821,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8572782423,
+            "p_instructions": 0,
+            "wall_ns": 2000685200
+          },
+          {
+            "repeats": 736570,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8569356995,
+            "p_instructions": 0,
+            "wall_ns": 2000039700
+          },
+          {
+            "repeats": 737525,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8568394296,
+            "p_instructions": 0,
+            "wall_ns": 1999625600
+          },
+          {
+            "repeats": 731390,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8534200775,
+            "p_instructions": 0,
+            "wall_ns": 1991792400
+          },
+          {
+            "repeats": 741308,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8614665492,
+            "p_instructions": 0,
+            "wall_ns": 2010395800
+          },
+          {
+            "repeats": 739612,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8588211747,
+            "p_instructions": 0,
+            "wall_ns": 2004369100
+          }
+        ]
+      },
+      "clang": {
+        "max_error": 0,
+        "samples": [
+          {
+            "repeats": 720184,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8689363852,
+            "p_instructions": 0,
+            "wall_ns": 2027947900
+          },
+          {
+            "repeats": 710637,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8532843214,
+            "p_instructions": 0,
+            "wall_ns": 1991371300
+          },
+          {
+            "repeats": 708408,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8550545566,
+            "p_instructions": 0,
+            "wall_ns": 1995520200
+          },
+          {
+            "repeats": 706404,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8583144585,
+            "p_instructions": 0,
+            "wall_ns": 2003277400
+          },
+          {
+            "repeats": 720359,
+            "cpu_ns": 2015625000,
+            "instructions": 0,
+            "cycles": 8681347708,
+            "p_instructions": 0,
+            "wall_ns": 2026154400
+          },
+          {
+            "repeats": 721122,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8656915055,
+            "p_instructions": 0,
+            "wall_ns": 2020362500
+          },
+          {
+            "repeats": 711196,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8572883282,
+            "p_instructions": 0,
+            "wall_ns": 2000689800
+          },
+          {
+            "repeats": 712748,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8596782893,
+            "p_instructions": 0,
+            "wall_ns": 2006434800
+          },
+          {
+            "repeats": 715364,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8593119637,
+            "p_instructions": 0,
+            "wall_ns": 2005573100
+          },
+          {
+            "repeats": 721425,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8669924547,
+            "p_instructions": 0,
+            "wall_ns": 2023397500
+          }
+        ]
+      },
+      "gcc": {
+        "max_error": 0,
+        "samples": [
+          {
+            "repeats": 629028,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8645425816,
+            "p_instructions": 0,
+            "wall_ns": 2017602900
+          },
+          {
+            "repeats": 621308,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8531870673,
+            "p_instructions": 0,
+            "wall_ns": 1991153600
+          },
+          {
+            "repeats": 629655,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8666353201,
+            "p_instructions": 0,
+            "wall_ns": 2022700100
+          },
+          {
+            "repeats": 621654,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8553278309,
+            "p_instructions": 0,
+            "wall_ns": 1996141000
+          },
+          {
+            "repeats": 623493,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8593505492,
+            "p_instructions": 0,
+            "wall_ns": 2005612200
+          },
+          {
+            "repeats": 617733,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8508165471,
+            "p_instructions": 0,
+            "wall_ns": 1985655900
+          },
+          {
+            "repeats": 628127,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8620604351,
+            "p_instructions": 0,
+            "wall_ns": 2011730400
+          },
+          {
+            "repeats": 619044,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8555598524,
+            "p_instructions": 0,
+            "wall_ns": 1996962500
+          },
+          {
+            "repeats": 622733,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8551924603,
+            "p_instructions": 0,
+            "wall_ns": 1995776300
+          },
+          {
+            "repeats": 625666,
+            "cpu_ns": 2000000000,
+            "instructions": 0,
+            "cycles": 8604326917,
+            "p_instructions": 0,
+            "wall_ns": 2007928600
+          }
+        ]
+      }
+    }
+  }
+}
