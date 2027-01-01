@@ -252,11 +252,22 @@ struct Dots {
         one.branch(nullptr, c.exit);
     }
 
-    void store_dots(IRBuilder& loop, Inst* a, Inst* b, Inst* out, int j, int count = 4) const {
+    struct DotPrefix {
+        Inst *x[2], *y[2];
+    };
+
+    void store_dots(IRBuilder& loop, Inst* a, Inst* b, Inst* out, int j, int count = 4,
+                    const DotPrefix* first = nullptr) const {
         // Start both planes' paired loads before clearing accumulators.
         // Four results need 16 input registers and four accumulators.
         Inst *x[8], *y[8];
-        for (int k = 0; k < count; ++k) {
+        if (first) {
+            for (int h : {0, 1}) {
+                x[h] = first->x[h];
+                y[h] = first->y[h];
+            }
+        }
+        for (int k = first ? 1 : 0; k < count; ++k) {
             int at = (j + k) * stride;
             for (int h = 0; h < 2; ++h) x[2 * k + h] = read_vector(loop, a, at + 16 * h);
             for (int h = 0; h < 2; ++h) y[2 * k + h] = read_vector(loop, b, at + 16 * h);
@@ -332,6 +343,11 @@ struct Dots {
         ones->mem = Ty::I64;
         Inst* other = init.offset(src, gap);
         Block *one = f.new_block(), *multi = f.new_block(), *pair = f.new_block(), *triple = f.new_block();
+        // Keep the pair on the short path. Move the other reductions
+        // out of line so the wide path reaches its exit over less code.
+        if (!f.profiled) one->hint_cold = triple->hint_cold = true;
+        one->align_loop32 = true;
+        pair->stream_vectors = true;
         SadPrefix prefix;
         for (int i = 0; i < 4; ++i) prefix.x[i] = read_vector(init, src, 16 * i);
         for (int i = 0; i < 4; ++i) prefix.y[i] = read_vector(init, other, 16 * i);
@@ -514,6 +530,16 @@ struct Dots {
         for (int j = 0; j < 16; j += 4) {
             Block* partial = f.new_block();
             IRBuilder check(f, group);
+            // The one-result remainder has already branched away.
+            // Issue the first pair of loads on each plane before deciding
+            // whether the remaining group contains two, three or four dots.
+            DotPrefix first;
+            if (!j) {
+                group->stream_vectors = true;
+                for (int h : {0, 1}) first.x[h] = read_vector(check, x, 16 * h);
+                for (int h : {0, 1}) first.y[h] = read_vector(check, y, 16 * h);
+            }
+            const DotPrefix* prefix = j ? nullptr : &first;
             if (j == 12) check.branch(nullptr, partial);
             else {
                 Block* work = f.new_block();
@@ -521,7 +547,7 @@ struct Dots {
                 check.branch(check.cmp(Op::Ult, rem, check.constant(Ty::I32, j + 4)), partial, work);
                 work->stream_vectors = true;
                 IRBuilder ib(f, work);
-                store_dots(ib, x, y, out, j);
+                store_dots(ib, x, y, out, j, 4, prefix);
                 ib.branch(ib.cmp(Op::Eq, rem, ib.constant(Ty::I32, j + 4)), c.exit, group);
             }
 
@@ -543,10 +569,10 @@ struct Dots {
                 triple->stream_vectors = true;
                 triple->align_loop32 = true;
             }
-            store_dots(three, x, y, out, j, 3);
+            store_dots(three, x, y, out, j, 3, prefix);
             three.branch(nullptr, c.exit);
             doublet->stream_vectors = true;
-            store_dots(both, x, y, out, j, 2);
+            store_dots(both, x, y, out, j, 2, prefix);
             both.branch(nullptr, c.exit);
         }
         IRBuilder done(f, last);
@@ -581,25 +607,18 @@ struct Dots {
                 work->stream_vectors = true;
                 IRBuilder ib(f, work);
                 ib.store(Ty::V128, ib.offset(out, 4 * j), paired_dots(ib, a, b, j))->set_align(1);
-                // Fall straight through to the next range test after
-                // the first quartet. Only its partial path can end at four.
-                if (j == 16) ib.branch(nullptr, next);
-                else ib.branch(ib.cmp(Op::Eq, rem, ib.constant(Ty::I32, consumed + 4)), c.exit, next);
+                ib.branch(ib.cmp(Op::Eq, rem, ib.constant(Ty::I32, consumed + 4)), c.exit, next);
             }
 
             Block *one = f.new_block(), *pair = f.new_block(), *triple = f.new_block(), *more = f.new_block();
-            if (j == 20) {
-                IRBuilder finish(f, partial);
-                partial = f.new_block();
-                finish.branch(finish.cmp(Op::Eq, rem, finish.constant(Ty::I32, consumed)), c.exit, partial);
-            }
             IRBuilder check(f, partial), pick(f, more), single(f, one), two(f, pair), three(f, triple);
             if (j == 16) {
                 partial->align_loop32 = true;
                 one->stream_vectors = true;
             }
-            // Test the pair first after eight blocks. All singles can
-            // still use the same fixed offsets as their adjacent pairs.
+            if (j == 20) pair->align_loop32 = true;
+            // Keep each single at its fixed offset. Test the pair first
+            // after eight results to shorten the two-result path.
             bool pair_first = j == 24;
             Inst* first = check.constant(Ty::I32, consumed + (pair_first ? 2 : 1));
             check.branch(check.cmp(Op::Eq, rem, first), pair_first ? pair : one, more);

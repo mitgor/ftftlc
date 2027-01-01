@@ -156,14 +156,15 @@ int main(void) {
         }
     }
 
-    // Exercise every aligned four- and eight-bin range with preexisting counters near
+    // Exercise every aligned two-, four- and eight-bin range with preexisting counters near
     // wraparound. Flip one high bit at each byte of a complete prefix
     // and its scalar tail. A failed validation must leave no updates.
-    for (U width = 4; width <= 8; width *= 2) {
+    for (U width = 2; width <= 8; width *= 2) {
         for (U base = 0; base < 256; base += width) {
             U n = 64 + (base / width) % 32;
+            U pattern = width == 2 ? 0x01010000u : width == 4 ? 0x03020100u : 0x07020500u;
             for (U i = 0; i < n; ++i)
-                src[i] = 0x01010101u * (base + (i & (width - 1))) ^ (width == 4 ? 0x03020100u : 0x07020500u);
+                src[i] = 0x01010101u * (base + (i & (width - 1))) ^ pattern;
             for (U k = 0; k <= 4 * n; ++k) {
                 U flip = width << (8 * (k % 4));
                 if (k < 4 * n) src[k / 4] ^= flip;

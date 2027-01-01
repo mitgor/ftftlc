@@ -25,11 +25,17 @@ inline Inst* record_key(Block* pred, Inst* base, Inst* slot) {
     return nullptr;
 }
 
+// A longer retry sequence saves range checks on dense tables. Keep
+// the shorter group when the final wrap region would exceed a quarter
+// of the table, or when records cannot be read as a single doubleword.
+constexpr int long_span = 36;
+inline bool wide_probes(u32 mask) { return a64_cortex_a76 && mask + 1 >= 4 * long_span; }
+inline int query_group(u32 mask, bool packed) { return packed && wide_probes(mask) ? 32 : 16; }
+
 // A short group of consecutive queries can share one loop test. Each
 // copy still reads its key after the preceding payload store. This also
 // gives the predictor a separate collision branch for each position.
-constexpr int query_group = 16;
-inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, Block* end, Block* guard) {
+inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, Block* end, Block* guard, int count) {
     Vec<Block*> region = {head, entry, retry, end};
     if (guard) {
         region.push_back(guard);
@@ -41,8 +47,8 @@ inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, 
     for (Inst* p : head->phis()) next.push_back(p->ops[1]);
     Block* last = end;
     Block* exit = end->succs[1];
-    Block* joins[query_group - 1];
-    for (int j = 1; j < query_group; ++j) {
+    Vec<Block*> joins;
+    for (int j = 1; j < count; ++j) {
         Vec<Block*> map(f.blocks.size(), nullptr);
         ValueMap vm(usize(f.next_id));
         usize ix = 0;
@@ -51,7 +57,7 @@ inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, 
         for (Block* b : region) map[b->id]->hint_cold = b->hint_cold;
         Block* h = map[head->id];
         h->preds = {last};
-        joins[j - 1] = h;
+        joins.push_back(h);
         last = map[end->id];
         last->succs.set(0, head);
         ix = 0;
@@ -147,7 +153,8 @@ inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end, 
     IRBuilder setup(f, pre);
     Inst* out = IRBuilder(f).after_phis(head).make(Op::Phi, Ty::I64, {addr->ops[0]});
     Inst* first = setup.offset(input, 4 * i64(bias));
-    Inst* limit = grouped ? setup.make(Op::And, Ty::I32, {count, setup.constant(Ty::I32, -query_group)}) : count;
+    int group = query_group(mask, packed);
+    Inst* limit = grouped ? setup.make(Op::And, Ty::I32, {count, setup.constant(Ty::I32, -group)}) : count;
     Inst* stop = WordLoops::plus(setup, addr->ops[0], WordLoops::bytes(setup, limit));
     Inst* finish = IRBuilder(f).before(iv->ops[1]).offset(out, 4);
     set_operand(store, 0, out);
@@ -159,7 +166,7 @@ inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end, 
     // The last subscript is bias + count - 1. Equality here is safe.
     Inst* safe = setup.cmp(Op::Ule, count, setup.constant(Ty::I32, -bias));
     if (grouped) {
-        safe = setup.make(Op::And, Ty::I32, {safe, setup.cmp(Op::Uge, count, setup.constant(Ty::I32, query_group))});
+        safe = setup.make(Op::And, Ty::I32, {safe, setup.cmp(Op::Uge, count, setup.constant(Ty::I32, group))});
         if (packed) {
             // Keep each widened access within one aligned doubleword.
             Inst* bits = setup.make(Op::And, Ty::I64, {input, setup.constant(Ty::I64, 7)});
@@ -202,9 +209,10 @@ inline Inst* load_pair(Function& f, Inst* key, Inst* index) {
 // address. Prove the whole run is in range, but keep the original
 // termination test before every subsequent load. Near the end of the
 // table the masked loop takes one step and checks for room again.
-constexpr int probe_span = 18;
+constexpr int short_span = 18;
 inline Block* linear_probes(Function& f, Block* entry, Block* loop, Block* end, Inst* base, u32 mask,
                             Inst* origin, Inst* slot, Inst* next, Inst* pair, Inst* selected) {
+    const int probe_span = wide_probes(mask) ? long_span : short_span;
     Block *guard = f.new_block(), *step = f.new_block();
     guard->hint_cold = true;
     entry->succs.set(0, guard);
@@ -354,7 +362,7 @@ inline void lower(Function& f) {
             }
         }
         Block* guard = nullptr;
-        if (a64_cortex_a76 && pair && mask >= probe_span) {
+        if (a64_cortex_a76 && pair && mask >= short_span) {
             guard = linear_probes(f, entry, loop, end, base, mask, origin, byte, next, pair, selected);
         } else {
             // Keep 32 unrolled Apple retries, spread over twice as many
@@ -385,7 +393,7 @@ inline void lower(Function& f) {
             loop->preds.replace(loop, prev);
             set_operand(byte, 1, carry);
         }
-        if (grouped) group_queries(f, entry->preds[0], entry, loop, end, guard);
+        if (grouped) group_queries(f, entry->preds[0], entry, loop, end, guard, query_group(mask, packed));
         f.cfg_changed();
         compute_rpo(f);
         compute_dominators(f);
