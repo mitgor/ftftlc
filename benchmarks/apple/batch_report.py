@@ -822,17 +822,17 @@ def finish_report(data, output, extra):
     return output + "\n".join(extra) + "\n"
 
 
-def integrated_report(folder):
+def integrated_report(folder, focus, native_study):
     # The merge also picked up the lookup and compositing changes. Only
     # the native worker differs from the original Q8 comparison.
     study = json.loads((folder.parent / "run.json").read_text())
-    wide = json.loads((HERE.parents[1] / "study/apple_wide/run.json").read_text())
+    native = json.loads((HERE.parents[1] / "study" / native_study / "run.json").read_text())
     data = json.loads((folder / "run.json").read_text())
-    check_inputs(data, True, focus="q8-short-loads")
+    check_inputs(data, True, focus=focus)
     for key in ("cpu", "os", "flags", "workers", "sources"):
         assert data[key] == study[key]
     expected = study["binaries"]
-    expected["ftftlc"]["native"] = wide["binaries"]["ftftlc"]["native"]
+    expected["ftftlc"]["native"] = native["binaries"]["ftftlc"]["native"]
     assert data["binaries"] == expected
     for label in LABELS:
         if label != "ftftlc":
@@ -1034,8 +1034,11 @@ if __name__ == "__main__":
         else HERE / ("hash" if args.focus == "nginx_hash" else args.focus)
     )
     reports = {folder: render(folder, not args.local, args.focus)}
-    if not args.local and args.focus == "q8-short-loads":
-        reports[folder / "merged"] = integrated_report(folder / "merged")
+    integration = {"q8-short-loads": "apple_wide", "q8-fifteen": "apple_cursor"}
+    if not args.local and args.focus in integration:
+        reports[folder / "merged"] = integrated_report(
+            folder / "merged", args.focus, integration[args.focus]
+        )
     for directory, output in reports.items():
         path = directory / "results.md"
         if args.write or args.local:
