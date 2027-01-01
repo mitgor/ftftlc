@@ -41,6 +41,8 @@ with TemporaryDirectory() as work:
         Path("study/windows/signed_dot.c"),
         Path("study/windows/packed_edges.c"),
         Path("study/windows/wide_edges.c"),
+        Path("study/windows/panel_edges.c"),
+        Path("study/apple_compress/expand.c"),
         Path("study/apple_pair/remainders.c"),
     ):
         check_outputs(tmp, source)
@@ -141,4 +143,22 @@ with TemporaryDirectory() as work:
                 # directly, without a move through a temporary register.
                 assert "vpmaddwd" in lines[j - 1]
                 assert lines[j - 1].split()[-1] == lines[j].split()[-1]
+        # The setup instructions must precede the back-edge target.
+        wide = "vpcompressb" if lang == "c" else "vpdpbusd"
+        lines = asm.splitlines()
+        first = next(j for j, line in enumerate(lines) if wide in line and "%zmm" in line)
+        branch = next(j for j in range(first, len(lines)) if "jne" in lines[j])
+        target = lines[branch].split()[2].removeprefix("0x") + ":"
+        start = next(j for j, line in enumerate(lines) if line.lstrip().startswith(target))
+        assert start < first
+        body = "\n".join(lines[start:branch])
+        assert body.count(wide) == (3 if lang == "c" else 4)
+        assert "(%rip)" not in body and "vpbroadcastd" not in body and "vpternlogd" not in body
+        if lang == "c":
+            assert body.count("vpmovb2m") == 3 and body.count("vpermi2b") == 3
+        else:
+            # Load the interleave vectors with RIP-relative addressing.
+            for j, line in enumerate(lines):
+                if "vpermi2w" in line:
+                    assert "vmovdqu64" in lines[j - 1] and "(%rip)" in lines[j - 1]
         print("PASS", lang, "assembly")

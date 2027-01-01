@@ -2,9 +2,9 @@
 
 [Results](results/summary.md) · [CPU chart](results/cpu_us.svg) · [Instruction chart](results/instructions.svg) · [CSV](results/native.csv) · [Windows samples](results/windows.json) · [Instruction estimates](results/trace.json) · [Apple measurements](../apple_compress/README.md)
 
-The [current assembly study](packed.md) shows how the compiler orders eight signed dot products with one permutation, shares 32-lane pixel differences between two outputs and uses masked byte compression for escaping. [0.3.0](https://github.com/mitgor/ftftlc/blob/v0.3.0/study/windows/packed.md) documents the previous code. The [AVX2 study](simd.md) describes the fallback used on processors without AVX-VNNI. The [original study](bytes.md) covers header hashing and block SAD.
+The [current assembly study](packed.md) shows how the compiler keeps Q8 constants in registers, schedules widening loads before the Sobel differences and packs three escape controls into one selector byte. The [PR #15 baseline](https://github.com/mitgor/ftftlc/blob/3d0c618/study/windows/packed.md) documents the previous code. The [AVX2 study](simd.md) describes the fallback used on processors without AVX-VNNI. The [original study](bytes.md) covers header hashing and block SAD.
 
-All 15 Windows rows were measured again at plain `-O3` on a Ryzen 9 9950X3D. A [separate comparison with 0.3.0](results/summary.md#windows-byte-loops-before-and-after) covers all five tasks in the two changed executables. The release and current compilers emit the same [ten-task worker](../../benchmarks/native10/worker.c). The [final smoke test](results/rebuild.json) verified the hashes of all three FTFTLC workers. Its short samples are excluded from the timing tables.
+All 15 Windows rows were measured again at plain `-O3` on a Ryzen 9 9950X3D. A [separate comparison with PR #15](results/summary.md#windows-byte-loops-before-and-after) covers all five tasks in the two changed executables. PR #15 and the current compiler emit the same [ten-task worker](../../benchmarks/native10/worker.c). The [final smoke test](results/rebuild.json) verified the hashes of all three FTFTLC workers. Its short samples are excluded from the timing tables.
 
 FTFTLC and FTLC require AVX2 and BMI2. The [Zen 5 comparison](results/summary.md#windows-zen-5-comparison) enables `-march=znver5` for Clang and GCC and adds FTFTLC with the wide paths disabled. The [AVX2 comparison](results/summary.md#windows-avx2-comparison) also runs all five byte workloads with AVX2 and BMI2 enabled for Clang and GCC. The [Q8 comparison](results/summary.md#windows-q8-instruction-sets) enables AVX-VNNI and AVX-512 VNNI for both compilers and measures all three FTFTLC paths. The older lookup and decimal control and input sensitivity runs below are from [0.2](https://github.com/mitgor/ftftlc/tree/v0.2.0/study/windows/results).
 
@@ -183,7 +183,7 @@ Follow the [Apple build, timing and control steps](../apple_compress/README.md#m
 
 ### Windows
 
-Use the same generated `build/codec.c` and `build/native10/fixtures` as on macOS. Put the pinned upstream bootstrap at `ftlc.exe` in the scratch checkout and unpack the exact toolchains in the paths described above. The controller expects the new driver at the checkout root. To reproduce the two-worker control, first build [0.3.0](https://github.com/mitgor/ftftlc/tree/v0.3.0) in a separate checkout with the same bootstrap. Save its driver here as `build/before14.exe`.
+Use the same generated `build/codec.c` and `build/native10/fixtures` as on macOS. Put the pinned upstream bootstrap at `ftlc.exe` in the scratch checkout and unpack the exact toolchains in the paths described above. The controller expects the new driver at the checkout root. To reproduce the two-worker control, first build [PR #15](https://github.com/mitgor/ftftlc/tree/3d0c618) in a separate checkout with the same bootstrap. Save its driver here as `build/before15.exe`.
 
 ```powershell
 ./build-windows.ps1 -Bootstrap ./ftlc.exe -Compile @('-O3','study/windows/verify.c','-o','build/verify.exe')
@@ -196,7 +196,7 @@ python study/cycles/measure.py --labels ftftlc ftlc clang gcc --names lookup dec
 python study/cycles/trace_windows.py
 python benchmarks/standard.py --names q8 sobel sad nginx_hash nginx_escape
 Copy-Item build/standard/run.json build/plain.json -Force
-python benchmarks/standard.py --labels ftftlc --previous build/before14.exe --names q8 sobel sad nginx_hash nginx_escape
+python benchmarks/standard.py --labels ftftlc --previous build/before15.exe --names q8 sobel sad nginx_hash nginx_escape
 Copy-Item build/standard/run.json build/standard/byte-control.json -Force
 Copy-Item build/plain.json build/standard/run.json -Force
 python study/windows/trace_compute.py
