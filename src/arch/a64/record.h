@@ -32,7 +32,8 @@ constexpr int long_span = 44;
 inline bool wide_probes(u32 mask) { return a64_cortex_a76 && mask + 1 >= 4 * long_span; }
 // Group sizes must be powers of two for the tail mask.
 inline int query_group(u32 mask, bool packed) {
-    return target_os_macos || (packed && wide_probes(mask)) ? 32 : 16;
+    if (target_os_macos) return 64;
+    return packed && wide_probes(mask) ? 32 : 16;
 }
 
 // Copy a short group of queries under a single loop test. By default
@@ -244,7 +245,7 @@ inline Inst* load_pair(Function& f, Inst* key, Inst* index) {
 // address. Prove the whole run is in range, but keep the original
 // termination test before every subsequent load. Near the end of the
 // table the masked loop takes one step and checks for room again.
-constexpr int short_span = target_os_macos ? 6 : 18;
+constexpr int short_span = target_os_macos ? 11 : 18;
 inline Block* linear_probes(Function& f, Block* entry, Block* loop, Block* end, Inst* base, u32 mask,
                             Inst* origin, Inst* slot, Inst* next, Inst* pair, Inst* selected) {
     const int probe_span = wide_probes(mask) ? long_span : short_span;

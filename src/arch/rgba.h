@@ -47,7 +47,7 @@ inline Inst* splat(IRBuilder& ib, Inst* s) {
 // Blend four pixels per NEON vector. TBL broadcasts the
 // alpha byte within each pixel. Each halfword product sum is <= 65025.
 inline void blend_neon(IRBuilder& loop, Inst* src, Inst* plane, Inst* dst, Inst* delta,
-                       Inst* opaque, Inst* shuffle, Inst* ones, int groups) {
+                       Inst* opaque, Inst* shuffle, Inst* ones, int groups, Inst** next = nullptr) {
     auto vec = [&](i64 enc, InitList<Inst*> ops) {
         Inst* v = loop.make(Op::VOp, Ty::V128, ops);
         v->imm = enc;
@@ -63,18 +63,18 @@ inline void blend_neon(IRBuilder& loop, Inst* src, Inst* plane, Inst* dst, Inst*
         v->set_align(1);
         return v;
     };
-    // With no indexed displacement, the caller supplies three cursor
-    // phis. Keep the four loads adjacent to each input cursor update.
-    const bool stream = !delta;
+    // Return the advanced input cursors immediately after their four
+    // loads so each group can be folded into one post-indexed LD1.
+    const bool stream = next != nullptr;
     Inst* a = delta ? plus(loop, src, delta) : src;
     Inst* b = delta ? plus(loop, plane, delta) : plane;
     Inst* out = delta ? plus(loop, dst, delta) : dst;
     Inst *x[4], *y[4], *t[4][2], *round[4][2];
     if constexpr (target_os_macos) {
         for (int j = 0; j < groups; ++j) x[j] = load(a, j);
-        if (stream) add_operand(a, loop.offset(a, 64));
+        if (stream) next[0] = loop.offset(a, 64);
         for (int j = 0; j < groups; ++j) y[j] = load(b, j);
-        if (stream) add_operand(b, loop.offset(b, 64));
+        if (stream) next[1] = loop.offset(b, 64);
     } else {
         for (int j = 0; j < groups; ++j) {
             x[j] = load(a, j);
@@ -249,32 +249,40 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
         shuffle->imm = pool_constant(m, init.f, lanes, sizeof(lanes));
         ones = splat(init, init.constant(Ty::I32, -1));
     }
-    // On Apple, run groups of four vectors first. Enter the single
-    // vector loop only for a remaining group of four or more pixels.
     Inst* start = resume ? resume : init.constant(Ty::I32, 0);
     if constexpr (apple) {
-        Block* bulk = f.new_block();
-        IRBuilder batch(f, bulk);
-        Inst* stop = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -16)});
-        // Post-index each 64-byte stream after its last access. End
-        // on the output pointer so there is no separate pixel counter.
-        bulk->stream_vectors = true;
-        Inst* end = plus(init, p.dst, bytes(init, stop));
-        Inst* fg = batch.make(Op::Phi, Ty::I64, {p.src});
-        Inst* bg = batch.make(Op::Phi, Ty::I64, {plane});
-        Inst* dst = batch.make(Op::Phi, Ty::I64, {p.dst});
-        blend_neon(batch, fg, bg, dst, nullptr, opaque, shuffle, ones, 4);
-        Inst* advance = batch.offset(dst, 64);
-        add_operand(dst, advance);
-        start = stop;
-        init.branch(init.cmp(Op::Ne, stop, init.constant(Ty::I32, 0)), bulk, wide);
-        Block* check = f.new_block();
-        batch.branch(batch.cmp(Op::Ne, advance, end), bulk, check);
-        IRBuilder cleanup(f, check);
-        cleanup.branch(cleanup.cmp(Op::Ult, stop, limit), wide, tail);
+        // Four 16-pixel groups share one loop branch. Keep a
+        // single-group loop for short spans and the last 16..63 pixels.
+        Block* small = f.new_block();
+        for (int groups_per_loop : {4, 1}) {
+            Block *bulk = f.new_block(), *check = f.new_block();
+            IRBuilder enter(f, groups_per_loop == 4 ? setup : small), batch(f, bulk), cleanup(f, check);
+            Inst* stop = enter.make(Op::And, Ty::I32, {c.bound, enter.constant(Ty::I32, -16 * groups_per_loop)});
+            Inst* end = plus(enter, p.dst, bytes(enter, stop));
+            Inst* offset = groups_per_loop == 4 ? nullptr : bytes(enter, start);
+            auto cursor = [&](Inst* ptr) {
+                return batch.make(Op::Phi, Ty::I64, {offset ? plus(enter, ptr, offset) : ptr});
+            };
+            bulk->stream_vectors = true;
+            Inst *fg = cursor(p.src), *bg = cursor(plane), *dst = cursor(p.dst);
+            Inst *next[2] = {fg, bg};
+            Inst* advance = dst;
+            for (int k = 0; k < groups_per_loop; ++k) {
+                blend_neon(batch, next[0], next[1], advance, nullptr, opaque, shuffle, ones, 4, next);
+                advance = batch.offset(advance, 64);
+            }
+            add_operand(fg, next[0]);
+            add_operand(bg, next[1]);
+            add_operand(dst, advance);
+            Block* remainder = groups_per_loop == 4 ? small : wide;
+            enter.branch(enter.cmp(Op::Ne, stop, start), bulk, remainder);
+            batch.branch(batch.cmp(Op::Ne, advance, end), bulk, check);
+            cleanup.branch(cleanup.cmp(Op::Ult, stop, limit), remainder, tail);
+            start = stop;
+        }
     }
     Inst* i = loop.make(Op::Phi, Ty::I32, {start});
-    if constexpr (apple) add_operand(i, start); // Both setup and cleanup start at the rounded limit.
+    if constexpr (apple) add_operand(i, start); // Both edges start at the 16-pixel boundary.
     Inst* delta = bytes(loop, i);
     if constexpr (avx2)
         blend_avx2(m, init, loop, p.src, plane, p.dst, delta);
@@ -322,7 +330,7 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     Inst* next = loop.make(Op::Add, Ty::I32, {i, loop.constant(Ty::I32, step)});
     add_operand(i, next);
     loop.branch(loop.cmp(Op::Ult, next, limit), wide, tail);
-    if constexpr (apple) next = rest.make(Op::Phi, Ty::I32, {start, next});
+    if constexpr (apple) next = limit; // Every vector exit has processed exactly this many pixels.
     if (wide_end) next = rest.make(Op::Phi, Ty::I32, {wide_end, next});
     rest.branch(rest.cmp(Op::Ult, next, c.bound), c.body, c.exit);
     add_operand(c.iv, next);

@@ -33,16 +33,18 @@ def chart(run, revision):
 if __name__ == "__main__":
     if not __debug__:
         sys.exit("Enable assertions")
-    grouped = "--groups" in sys.argv
-    wide = "--wide" in sys.argv
-    cursor = "--cursor" in sys.argv
-    if cursor:
-        HERE = HERE.parent / "apple_cursor"
-    elif wide:
-        HERE = HERE.parent / "apple_wide"
-    elif grouped:
-        HERE = HERE.parent / "apple_groups"
-    output = chart(json.loads((HERE / "run.json").read_text()), "aaa0db6" if cursor else "ebb4856" if wide else "5c5f9e6" if grouped else "2dedd62")
+    revision = "2dedd62"
+    for flag, folder, commit in (
+        ("--runs", "apple_runs", "fe8397c"),
+        ("--cursor", "apple_cursor", "aaa0db6"),
+        ("--wide", "apple_wide", "ebb4856"),
+        ("--groups", "apple_groups", "5c5f9e6"),
+    ):
+        if flag in sys.argv:
+            HERE = HERE.parent / folder
+            revision = commit
+            break
+    output = chart(json.loads((HERE / "run.json").read_text()), revision)
     path = HERE / "cpu.svg"
     if "--write" in sys.argv:
         path.write_text(output)

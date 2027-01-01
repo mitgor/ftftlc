@@ -255,6 +255,24 @@ class FuncGen : public FuncAlloc<FuncGen> {
         auto hint = [&](Inst* o, i32 r) {
             if (!folded(o->id) && intervals_[o->id].fixed_hint < 0) intervals_[o->id].fixed_hint = i8(r);
         };
+        // A retry path may keep a shared load address live while
+        // merging several alternative loads. Leave the hot load's
+        // register available for those values and the join itself.
+        if (target_os_macos && opt_ && i->op == Op::Phi && i->ty == Ty::I64 && i->ops.size() > 2) {
+            Inst* hot = nullptr;
+            for (Inst* v : i->ops)
+                if (v->op == Op::Load && !v->block->hint_cold) {
+                    hot = v;
+                    break;
+                }
+            if (hot && !folded(hot->id))
+                for (Inst* v : i->ops) {
+                    if (v->op != Op::Load || !v->block->hint_cold) continue;
+                    auto [base, off] = split_address(v->ops[0]);
+                    if (off && base->op == Op::Add && base->block->hint_cold && !folded(base->id))
+                        intervals_[base->id].avoid = hot->id;
+                }
+        }
         // A consecutive result group can use ST1. The allocator may
         // ignore the hints, so check the physical registers at emission.
         if (i->block->stream_vectors && i->op == Op::Store && i->mem == Ty::V128) {
