@@ -25,11 +25,11 @@ grep -Eq 'madd[[:space:]]+x' "$d/c.s"
 awk '
     $2 == "sdot.4s" { dots++ }
     dots && $2 == "addp.4s" { pairs++ }
-    dots && $2 == "str" && $3 ~ /^q/ {
-        if (dots != 8 || pairs != 3) exit 1
+    dots && $2 == "st1.16b" && $NF == "#64" {
+        if (dots != 32 || pairs != 12) exit 1
         dots = pairs = 0
-        if (++groups == 4) exit
+        if (++groups == 2) exit
     }
-    END { if (groups != 4) exit 1 }
+    END { if (groups != 2) exit 1 }
 ' "$d/cpp.s"
 echo "PASS NEON and polynomial assembly"

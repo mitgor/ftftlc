@@ -165,6 +165,10 @@ inline u32 ldpsw(u32 rt, u32 rt2, u32 rn, i32 off) {
 inline u32 ldstp_q(bool load, u32 mode, u32 rt, u32 rt2, u32 rn, i32 off) {
     return 0xAC000000u | mode << 23 | u32{load} << 22 | (u32(off / 16) & 0x7F) << 15 | rt2 << 10 | rn << 5 | rt;
 }
+// LD1/ST1 {Vt.16B ... Vt+3.16B}, [Xn], #64
+inline u32 ldst1_four_post(bool load, u32 rt, u32 rn) {
+    return 0x4C9F2000u | u32(load) << 22 | rn << 5 | rt;
+}
 inline i32 fp_imm8(u64 bits, bool dbl) {
     u32 low = dbl ? 48 : 19, rep = dbl ? 8 : 5;
     if (bits & ((u64{1} << low) - 1)) return -1;

@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from measure import NAMES, qualified, run
-from report import summarize
+from report import source_digest, summarize
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -31,12 +31,13 @@ def check_inputs(data, archived, *, focus="nginx_escape"):
             "nginx_escape": "escape.asm",
             "q8": "q8/loops.asm",
             "q8-loads": "q8-loads/loops.asm",
+            "q8-wide": "q8-wide/loops.asm",
             "nginx_hash": "hash/loops.asm",
             "sad": "sad/loops.asm",
             "sobel": "sobel/loops.asm",
         }
         asm = (HERE / path[focus]).read_text()
-        if focus == "q8-loads":
+        if focus in ("q8-loads", "q8-wide"):
             focus = "q8"
     for label in LABELS:
         assert set(data["binaries"][label]) == {"native", "cpp", "c"}
@@ -64,7 +65,7 @@ def check_inputs(data, archived, *, focus="nginx_escape"):
     } <= sources.keys()
     for path, digest in sources.items():
         if path.startswith("benchmarks/"):
-            assert run.sha((ROOT / path).read_bytes()) == digest, path
+            assert source_digest(ROOT / path, digest) == digest, path
     # Match the archived fixture hashes independently of the local build.
     native = json.loads((ROOT / "study/windows/results/apple.json").read_text())
     compute = json.loads((HERE.parent / "compute/results/blocks.json").read_text())

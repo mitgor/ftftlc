@@ -81,21 +81,26 @@ awk '
     }
 ' "$dir/edges.ir"
 
-# Check eight wide groups, the four-block cleanup, a pair and a single.
-# Each group starts its loads before MOVI and stores before the next
-# dot product. The final ADDV must feed a word store directly.
+# Two runs of 16 results use post-indexed four-register transfers.
+# Check the quartet, pair and final word separately after that loop.
 build/ftftlc -O3 benchmarks/compute/kernels.cpp -o "$dir/q8-schedule"
 otool -tvV "$dir/q8-schedule" > "$dir/q8-schedule.s"
 awk '
-    $2 == "ldp" && $3 ~ /^q/ {
+    $2 == "ld1.16b" && $NF == "#64" { reads++ }
+    $2 == "st1.16b" && $NF == "#64" {
+        if (reads != 16 || dots != 32 || pairs != 12) exit 1
+        reads = dots = pairs = 0
+        groups += 4
+    }
+    groups >= 8 && $2 == "ldp" && $3 ~ /^q/ {
         loads = (last_load == NR - 1 ? loads + 1 : 1)
         last_load = NR
     }
-    $2 == "movi.2d" && loads == (groups == 9 ? 4 : 8) { zeros++ }
+    groups >= 8 && $2 == "movi.2d" && loads == (groups == 9 ? 4 : 8) { zeros++ }
     $2 == "sdot.4s" { dots++ }
     dots && $2 == "addp.4s" { pairs++ }
     dots && $2 == "str" && $3 ~ /^q/ {
-        if (loads != 8 || zeros != 4 || dots != 8 || pairs != 3) exit 1
+        if (groups != 8 || loads != 8 || zeros != 4 || dots != 8 || pairs != 3) exit 1
         loads = zeros = dots = pairs = 0
         groups++
     }
