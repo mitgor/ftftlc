@@ -121,7 +121,47 @@ struct Differences {
 
     // Window::match already bounds the sum of absolute weights by 128.
     // Reassociation and pairing can only decrease that bound.
-    void emit(Function& f, const Window& w) {
+    bool can_widen(const Module& m, Function& f) const {
+        for (auto& t : terms)
+            if (t.load)
+                for (int c : t.coeff)
+                    if (c < -2 || c > 2) return false;
+        return WordLoops::private_zmm_bank(m, f);
+    }
+
+    // Keep ZMM values private to a guarded memory operation. The rest of
+    // this function, including any spills, can still execute on AVX2.
+    void emit_wide(const Module& m, IRBuilder& loop, const Window& w, Inst* out) {
+        u16 lanes[64];
+        for (int k = 0; k < 32; ++k) {
+            lanes[2 * k] = u16(k);
+            lanes[2 * k + 1] = u16(k + 32);
+        }
+        Inst* indices = loop.make(Op::GlobalAddr, Ty::I64);
+        set_imm(indices, pool_constant(m, loop.f, reinterpret_cast<const u8*>(lanes), sizeof(lanes)));
+        for (i64 j = 0; j < w.count; j += 32) {
+            i64 at = min(j, w.count - 32);
+            Inst* op = loop.f.new_inst(Op::VMem, Ty::None);
+            add_operand(op, loop.offset(out, 8 * at));
+            add_operand(op, indices);
+            op->imm = x86_vmem_diffs;
+            int shift = 0;
+            for (auto& t : terms) {
+                if (!t.load) continue;
+                for (Inst* i : {t.load, t.minus}) {
+                    auto [addr, off] = base_offset(i->ops[0]);
+                    add_operand(op, loop.offset(addr->ops[0], w.c.start->imm + at + off));
+                }
+                for (int coeff : t.coeff) {
+                    op->imm |= i64(coeff + 2) << shift;
+                    shift += 4;
+                }
+            }
+            loop.put(op);
+        }
+    }
+
+    void emit(Function& f, const Window& w, const Module* module = nullptr) {
         constexpr bool avx = target_has_x86_vector_ops;
         // Combine two groups only when this does not add another
         // 16 positions of work to the overlapping final group.
@@ -180,8 +220,26 @@ struct Differences {
             }
         }
         Inst* after = init.make(Op::Add, Ty::I32, {start, init.constant(Ty::I32, 2 * w.count)});
-        init.end(safe, wide, c.body);
-        wide->preds = {c.pre};
+        Block* join = c.exit;
+        if (packed && module && can_widen(*module, f)) {
+            Block *check = f.new_block(), *zmm = f.new_block();
+            join = f.new_block();
+            auto setup = invariant_setup(init, c.pre);
+            Inst* addr = setup.make(Op::GlobalAddr, Ty::I64);
+            set_imm(addr, module->avx_vnni_flag);
+            Inst* flag = setup.load(Ty::I32, Ty::I32, addr);
+            init.end(safe, check, c.body);
+            check->preds = {c.pre};
+            IRBuilder test(f, check), fast(f, zmm);
+            Inst* enabled = test.make(Op::And, Ty::I32, {flag, test.constant(Ty::I32, 1)});
+            test.branch(test.cmp(Op::Ne, enabled, test.constant(Ty::I32, 0)), zmm, wide);
+            emit_wide(*module, fast, w, out);
+            fast.branch(nullptr, join);
+            IRBuilder(f, join).branch(nullptr, c.exit);
+        } else {
+            init.end(safe, wide, c.body);
+            wide->preds = {c.pre};
+        }
         // Cover long rows in adjacent pairs of 16-pixel windows. Move the
         // last pair back together so both halves can use paired loads.
         // Overlapping groups recompute the same pixels under the alias guard.
@@ -271,7 +329,7 @@ struct Differences {
                 }
             }
         }
-        loop.branch(nullptr, c.exit);
+        loop.branch(nullptr, join);
         Inst* inc = w.cursor->ops[c.back_idx];
         Inst* result = IRBuilder(f).after_phis(c.exit).make(Op::Phi, Ty::I32, {inc, after});
         for (Inst* i : insts_of(f))

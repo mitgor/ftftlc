@@ -40,6 +40,7 @@ with TemporaryDirectory() as work:
         Path("study/apple_neon/windows.c"),
         Path("study/windows/signed_dot.c"),
         Path("study/windows/packed_edges.c"),
+        Path("study/windows/wide_edges.c"),
         Path("study/apple_pair/remainders.c"),
     ):
         check_outputs(tmp, source)
@@ -85,11 +86,27 @@ with TemporaryDirectory() as work:
                 [fallback], timeout=30
             )
         print("PASS", name, "optimized path")
+    for source, token, disabled in [
+        ("study/windows/escape_bounds.c", "vpcompressb", ("avx512vbmi", "avx512vbmi2", "popcnt")),
+        ("study/apple_release/windows.c", "vpermi2w", ()),
+        ("study/windows/wide_edges.c", "vpermi2w", ()),
+    ]:
+        exe = tmp / "wide.exe"
+        for feature in (None, "avx512f", "avxvnni", *disabled):
+            opts = ["-mno-" + feature] if feature else []
+            sp.run([cc, "-O3", *opts, source, "-o", exe], check=True)
+            asm = sp.check_output([objdump, "-d", "--no-show-raw-insn", exe], text=True)
+            assert (token in asm) == (feature is None), (source, feature)
+            actual = sp.check_output([exe], timeout=30)
+            if feature is None:
+                expected = actual
+            assert actual == expected, (source, feature)
+        print("PASS", source, "wide and fallback paths")
     exe = tmp / "reductions.exe"
     compile_one(cc, "-O3", suite / "check.c", exe)
     sp.run([exe], check=True, timeout=30)
     for lang, required in [
-        ("c", ["vpsadbw", "vphaddd", "0xe1781", "0x55555555"]),
+        ("c", ["vpsadbw", "vphaddd", "0xe1781", "0x55555555", "vpcompressb", "vpermi2b"]),
         (
             "cpp",
             [
@@ -97,6 +114,8 @@ with TemporaryDirectory() as work:
                 "vpmaddubsw",
                 "vpsubd",
                 "vpdpbusd",
+                "vpermd",
+                "vpermi2w",
                 "vpunpcklbw",
                 "vpunpckhbw",
                 "vpmaddwd",

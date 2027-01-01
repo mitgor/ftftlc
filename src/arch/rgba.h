@@ -4,10 +4,20 @@
 #include "ir/builder.h"
 #include "arch/word_loops.h"
 #include "ir/neon_vops.h"
+#include "ir/x86_vops.h"
 #include "ir/util.h"
 
 namespace Ftl::Backend::WordLoops {
 using namespace IR;
+
+// Only the guarded operations may touch ZMM16..31. Reject functions
+// where allocation or another vector operation could already use them.
+inline bool private_zmm_bank(const Module& m, Function& f) {
+    if (m.avx_vnni_flag < 0 || !m.dispatch_zmm_dots || m.avx512 || f.avx512_target) return false;
+    for (Inst* i : insts_of(f))
+        if (i->ty == Ty::V512 || (i->op == Op::VOp && (i->imm & vop_evex))) return false;
+    return true;
+}
 
 inline Inst* bytes(IRBuilder& ib, Inst* words) {
     return ib.make(Op::Shl, Ty::I64, {ib.make(Op::ZExt, Ty::I64, {words}), ib.constant(Ty::I64, 2)});

@@ -1,65 +1,70 @@
-# Windows x64 after PR #11
+# Windows x64 after FTFTLC 0.3.0
 
-[All 15 results](results/summary.md) · [Disassembly](packed.asm) · [Apple Silicon study](../apple_release/README.md) · [Previous Windows study](https://github.com/mitgor/ftftlc/blob/b8d0262/study/windows/packed.md) · [Reproduction steps](README.md#reproduce)
+[All 15 results](results/summary.md) · [Assembly excerpts](packed.asm) · [Apple Silicon study](../apple_release/README.md) · [Previous Windows study](https://github.com/mitgor/ftftlc/blob/v0.3.0/study/windows/packed.md) · [Reproduction steps](README.md#reproduce)
 
-The largest gain on this Ryzen 9 9950X3D came from reducing more independent signed dot products together. The other changes move work out of the Sobel row loop and shorten the chain of output address calculations during URI escaping. The compiler matches data flow and loop bounds. The benchmark sources and fixtures are unchanged.
+The [compiler changes](https://github.com/mitgor/ftftlc/commit/dab5430) use three ideas from Apple Silicon. Keep independent dot products together until the final reduction, handle neighboring gradient windows in one pass, and get several byte classifications from a single load. All three passes match loop structure, bounds and data flow. The standard workloads, inputs and timing code are unchanged.
 
-## Measured changes
+## Measurements against 0.3.0
 
-These two workers ran together on the same fixtures, one built by [PR #11](https://github.com/mitgor/ftftlc/commit/b8d0262e6b1c39b9ca797888a0187cc353ae218c) and one by the new compiler. Negative changes indicate reductions. The main four-compiler timings are [reported separately](results/summary.md#process-cpu-time-in-µs).
+Each number below comes from the two compilers running together on a Ryzen 9 9950X3D. Negative changes mean less CPU time or fewer instructions. The [four-compiler timings](results/summary.md#process-cpu-time-in-µs) come from a separate run. The [Zen 5 comparison](results/summary.md#windows-zen-5-comparison) gives Clang and GCC explicit architecture flags and includes a forced AVX2 build of FTFTLC.
 
-| Workload | PR #11 µs | FTFTLC µs | CPU time change | Instruction change |
-|---|---:|---:|---:|---:|
-| Q8 dot | 0.1005 | 0.0669 | -33.42% | -29.14% |
-| Sobel | 0.2890 | 0.2688 | -6.98% | -4.98% |
-| Block SAD | 0.0464 | 0.0464 | +0.00% | -0.51% |
-| NGINX hash | 1.0811 | 1.0856 | +0.42% | -0.01% |
-| NGINX escape | 1.5112 | 1.4417 | -4.59% | -9.92% |
+| Workload | 0.3.0 µs | New µs | CPU time change | 0.3.0 instructions | New instructions | Instruction change |
+|---|---:|---:|---:|---:|---:|---:|
+| Q8 dot | 0.06748 | 0.05794 | -14.14% | 1,387 | 1,328 | -4.28% |
+| Sobel | 0.27294 | 0.20654 | -24.33% | 8,233 | 5,695 | -30.83% |
+| Block SAD | 0.04632 | 0.04633 | +0.03% | 843 | 842 | -0.09% |
+| NGINX hash | 1.08398 | 1.08923 | +0.48% | 44,415 | 44,407 | -0.02% |
+| NGINX escape | 1.47930 | 0.49339 | -66.65% | 42,158 | 7,787 | -81.53% |
 
-The [repeat comparison](results/summary.md#windows-byte-loops-before-and-after) includes median absolute deviations for NGINX. Interpret small changes in block SAD and header hashing cautiously. Windows instruction counts are [estimates from traces](results/byte-control-trace.json).
+The [NGINX repeat](results/summary.md#windows-byte-loops-before-and-after) measured 0.4929 µs for escaping versus 1.4766 µs for 0.3.0. Header hashing was 0.48% slower in the first comparison and within 0.04% of the release on repeat. Both builds use the same hash algorithm. The small differences in block SAD and header hashing are inconclusive.
 
 ## Q8 signed dot products
 
-The [Apple pass](../apple_pair/README.md) groups independent 32-byte dots before horizontal reduction. The x64 [batch pass](../../src/arch/x64/batch.h) now packs two dots into each of four ZMM registers. This machine supports unsigned-by-signed `VPDPBUSD`. Unlike ARM64 `SDOT`, its first byte operand is unsigned. The loop flips the sign bit of each signed x to represent x + 128 and seeds the accumulator with −128 × sum(y).
+The [wide dot loop](packed.asm#L160) still computes eight independent results with four `VPDPBUSD` instructions. XOR with 128 converts the first signed input to an unsigned byte. A correction of −128 × sum(y) restores the signed result, including when either input contains −128. See the [earlier derivation](https://github.com/mitgor/ftftlc/blob/v0.3.0/study/windows/packed.md#q8-signed-dot-products).
+
+After the three shuffle-and-add steps, four lanes contain the lower partial sums of even-numbered dots, then four contain their upper sums. The same layout repeats for the odd dots. The [new final reduction](packed.asm#L193) loads indices 0, 8, 1, 9 through 7, 15 and interleaves all eight dots at once.
 
 ```asm
-vmovdqu64  0x2000(%r9), %zmm26
-vpxord     (%r9), %zmm16, %zmm22
-vpmaddubsw %zmm26, %zmm16, %zmm18
-vpmaddwd   %zmm17, %zmm18, %zmm18
-vpdpbusd   %zmm26, %zmm22, %zmm18
+vpermd        %zmm18, %zmm19, %zmm18
+vextracti64x4 $1, %zmm18, %ymm19
+vpaddd        %ymm19, %ymm18, %ymm0
+vmovdqu       %ymm0, (%r10)
 ```
 
-ZMM16 holds byte copies of 128 and ZMM17 holds halfword copies of −1. Two signed bytes each multiplied by 128 sum to a value between −32768 and 32512, so the saturating multiply-add is exact. `VPMADDWD` widens before negation. The same accumulator feeds the dot instruction without a copy.
+Including the index load, that replaces six instructions with four. The complete loop drops from 42 to 40 instructions per eight dots, saving 64 loop instructions at 256 blocks. Dynamic estimates include the surrounding worker. The [256-bit AVX-VNNI](packed.asm#L116) and [AVX2](packed.asm#L45) paths remain available. Upstream [FTLC](packed.asm#L203), [Clang](packed.asm#L240) and [GCC](packed.asm#L293) widen the input and reduce one block at a time at plain `-O3`.
 
-In the [wide loop](packed.asm#L142), three pairs of even/odd shuffles and dword adds reduce the partial sums inside each 128-bit lane. Extracting the upper half gives odd-numbered dots. Unpacking them with the even dots restores output order. Two lane shuffles and an add combine low and high partial sums before one 32-byte store. This takes **42 instructions per eight dots**, compared with **60** for two trips through the [256-bit loop](packed.asm#L98). At 256 blocks that saves 576 loop instructions before dispatch and cleanup.
+On this CPU the [separate instruction set comparison](results/summary.md#windows-q8-instruction-sets) measured 59.30 ns with the default build, 104.13 ns with [AVX-VNNI](packed.asm#L866) and 137.14 ns with [AVX2](packed.asm#L899). With both widths of VNNI available, [Clang](packed.asm#L948) widened one block into a ZMM register and used `VPMADDWD`. [GCC](packed.asm#L978) used two `VPDPWSSD` instructions on widened halves.
 
-[PE startup](packed.asm#L1) checks AVX-VNNI first. The wider path also requires AVX-512F, BW, VL, VNNI, OSXSAVE and XCR0 bits 1, 2, 5, 6 and 7. The [emitter](../../src/arch/x64/codegen.cpp) uses volatile high registers only inside the guarded operation, so ordinary spills stay compatible with AVX2. An odd number of four-block groups sends the whole vector prefix through the 256-bit path. At most three scalar blocks remain. The original alias and capacity checks still guard all paths. The [AVX2 fallback](packed.asm#L37) splits the sign bit before multiplication.
+## Sobel
 
-At plain `-O3`, [FTLC](packed.asm#L189) expands signed bytes in YMM registers and reduces each block separately. [Clang](packed.asm#L226) and [GCC](packed.asm#L279) widen the input and use 128-bit multiply-adds. The [additional Q8 run](results/summary.md#windows-q8-instruction-sets) enables both widths of VNNI for Clang and GCC and times all three FTFTLC variants.
+The [difference pass](../../src/arch/differences.h) factors two linear combinations into at most six shared byte differences. Each coefficient must be between −2 and 2. A bound on the sum of absolute weights keeps the signed halfword intermediates in range. The existing [row check](packed.asm#L361) excludes overlapping output and verifies the output cursor.
 
-See the [Q8 results](results/summary.md#windows-q8-instruction-sets) for timing and instruction estimates with [AVX-VNNI](packed.asm#L662) and [AVX2](packed.asm#L695). [Clang](packed.asm#L744) widened each 32-byte input to a full ZMM register, multiplied adjacent word pairs with `VPMADDWD` and reduced one block per iteration. [GCC](packed.asm#L774) used two 256-bit `VPDPWSSD` instructions on widened halves followed by a horizontal reduction. These measurements apply to the Ryzen host. CPUs with different vector throughput or clock behavior may rank the paths differently.
+The [wide path](packed.asm#L513) widens each 32-byte input directly from memory with `VPMOVZXBW`. One `VPSUBW` gives 32 differences. The compiler shares them across both gradients and uses addition to double a term. `VPERMI2W` interleaves 16 pairs at a time, then `VPMOVSXWD` sign extends the results for contiguous 64-byte stores. The second group starts 30 pixels after the first. Two repeated results allow the last load to stay within the halo. This row uses 69 instructions for the two groups, down from 112 in the [AVX2 implementation](packed.asm#L395), excluding dispatch and loop control.
 
-## Sobel gradients
+## NGINX escaping
 
-The [paired difference pass](../../src/arch/differences.h) now computes the symmetric-row range limit and broadcasts the packed coefficients once per image when their operands dominate the loop entry. The [disassembly](packed.asm#L347) places the address calculation and both `VPBROADCASTD` instructions before the row loop. The per-row test still checks the moving addresses for overlap. A row failing the test takes the scalar path.
+The [expansion pass](../../src/arch/byte_tables.h) recognizes a constant bitmap selecting either a copied byte or a prefix followed by two digit lookups. The [64-byte loop](packed.asm#L806) uses a 1 KiB table. For each input byte, its low six bits select a byte with four membership bits. The high two bits select one of those bits. The repeated bit and digit tables ignore unrelated bits introduced by shifting a word containing two bytes.
 
-The [32-pixel path](packed.asm#L378) interleaves opposing pixels and multiplies by adjacent signed coefficients [1, −1] or [2, −2]. Starting each eligible sum with a positive unit term lets the subtraction finish before the doubled contribution arrives. The second group recomputes the last two columns of the first group to cover all 62 interior positions without reading past the row.
+The compiler forms three vectors of candidate output bytes, representing 64 triples. Each first byte is the original value or the prefix. `VPERMI2B` selects those bytes and high digits. A masked `VPERMB` inserts the low digits. The keep mask includes the first byte of every triple and the other two only for escaped input. This also handles a triple split across vectors.
 
-## NGINX URI escaping
+```asm
+vpmovb2m   %zmm25, %k1
+vpcompressb %zmm22, (%rcx) {%k1}
+kmovq      %k1, %rax
+popcntq    %rax, %rax
+addq       %rax, %rcx
+```
 
-The [expansion pass](../../src/arch/byte_tables.h) carries the output address through the loop and converts it back to a count once on exit. Eight independent byte loads and table lookups precede each group of stores. Copying the ARM64 eight-byte load required extra shifts and masks on this host. The selected x64 sequence keeps `MOVZBL` and uses a base-only store followed by a base-plus-length store.
+Each [masked store](packed.asm#L844) writes exactly the number of selected bytes. The pointer advances three times per 64 input bytes. The main loop takes 53 instructions, compared with two 163-instruction iterations of the [scalar table loop](packed.asm#L640). The original latches handle the final 1 to 64 bytes, including 64 on the standard 8 KiB input. Short buffers, overlapping ranges and possible cursor overflow retain the original safeguards.
 
-The 1 KiB table carries the length in the high byte of each word. With seven-bit digits the payloads cannot carry into that byte when added in pairs. A shift of their sum gives the next pointer increment. Other alphabets use separate shifts. The [main loop](packed.asm#L496) takes **163 instructions for 32 input bytes**, down from two trips of 91. The larger step leaves 32 scalar bytes on this 8 KiB input, up from 16. At least three scalar bytes always remain to overwrite the temporary suffix of the last wide store. Short inputs, possible overlap and possible cursor overflow retain the original loop.
+One trial used a 512 KiB table with a precomputed entry for every pair of bytes. The compact vector loop ran faster on this host. Relative to the release, retaining fallback paths and adding the new controls grew the complete C worker from 64,000 to 65,536 bytes and the C++ worker from 57,856 to 58,880 bytes.
 
-The [repeat with the same binaries](results/nginx-repeat.json) provides a second measurement of the effect of this change.
+## Feature selection and checks
 
-The two wider loops cost space. The complete C worker grew from 63,488 to 64,000 bytes and the C++ worker from 57,344 to 57,856 bytes.
+The [PE startup code](packed.asm#L1) checks AVX-VNNI, AVX-512F, BW, VL and VNNI, OSXSAVE, and XCR0 bits 1, 2, 5, 6 and 7 before enabling the wide paths. Compression additionally needs VBMI, VBMI2 and POPCNT. The [emitter](../../src/arch/x64/codegen.cpp) uses volatile high vector registers within the guarded operations. The compiler declines these paths when other operations could already use that register bank.
 
-## Timing and checks
+The [Windows tests](check_bytes.py) compare generated outputs with Clang at `-O0`, check all 65,536 signed byte pairs and force narrower paths. [Guard pages](escape_bounds.c) surround exact input and output extents. Additional cases exercise [13 row widths](../apple_release/windows.c), [aliasing, arbitrary byte alphabets and six shared differences](wide_edges.c), and [odd spacing and tails](../apple_pair/remainders.c).
 
-Each worker warmed up for three process CPU seconds and then completed ten intervals of at least two CPU seconds each. Workers ran concurrently without affinity. Frequency, core placement and competing work can affect close timings. The ten original tasks ran during compiler development. Rebuilding with the final compiler reproduced the timed executable byte for byte. All five tasks in the changed executables were timed with the final compiler. The [rebuild manifest](results/rebuild.json) records all three digests.
+The ten original workloads were measured during development. A final rebuild reproduced their executable byte for byte. The other five ran on the new binaries. The [rebuild manifest](results/rebuild.json) records all three digests. Each worker warmed up for three process CPU seconds and completed ten samples of at least two CPU seconds each. Workers ran concurrently without affinity. Frequency, core placement and competing work can affect close timings.
 
-Instruction counts are DynamoRIO estimates from three pairs of 32 and 288 calls on the timed files. Subtracting totals and dividing by 256 removes fixed startup work. The Windows cycle units in the [CSV](results/native.csv) can track a fixed-rate clock. We use process CPU time to compare speed.
-
-The [Windows checks](check_bytes.py) compare output streams with Clang at `-O0`, cover all 65,536 signed byte pairs and check each disabled-feature build. [Dot](dot_bounds.c) and [escape](escape_bounds.c) tests place buffers against inaccessible pages. Other tests cover [odd plane spacing and tails](../apple_pair/remainders.c), [overlapping rows and full-byte alphabets](packed_edges.c).
+Separate DynamoRIO runs counted instructions on the timed files. The estimate uses the median of three differences between 288 and 32 calls, divided by 256 to remove fixed costs. Windows process cycle units may follow a fixed-rate clock. Use the CPU timings for comparisons on this host.

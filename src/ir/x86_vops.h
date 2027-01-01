@@ -10,8 +10,15 @@
 
 namespace Ftl::IR {
 
-// Late VMem reduction. Low 32 bits hold the signed second-plane displacement.
+// Late guarded VMem operations. The low 32 bits of dot8 hold the
+// displacement of the second input plane.
 constexpr i64 x86_vmem_dot8 = 1LL << 60;
+// One byte per term, two coefficients in [-2, 2] biased by two.
+constexpr i64 x86_vmem_diffs = 2LL << 60;
+// One 64-byte input, an output cursor and a table of permute controls.
+constexpr i64 x86_vmem_expand = 3LL << 60;
+
+inline bool x86_difference_store(i64 enc) { return (enc >> 60) == (x86_vmem_diffs >> 60); }
 
 constexpr i64 vop_map_shift = 8, vop_prefix_shift = 10, vop_has_imm = 1 << 12, vop_ext_form = 1 << 13,
               vop_unary = 1 << 14, vop_l256 = 1 << 15, vop_imm_shift = 16, vop_ext_shift = 24, vop_w = 1 << 28,
