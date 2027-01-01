@@ -30,11 +30,14 @@ def check_inputs(data, archived, *, focus="nginx_escape"):
         path = {
             "nginx_escape": "escape.asm",
             "q8": "q8/loops.asm",
+            "q8-loads": "q8-loads/loops.asm",
             "nginx_hash": "hash/loops.asm",
             "sad": "sad/loops.asm",
             "sobel": "sobel/loops.asm",
         }
         asm = (HERE / path[focus]).read_text()
+        if focus == "q8-loads":
+            focus = "q8"
     for label in LABELS:
         assert set(data["binaries"][label]) == {"native", "cpp", "c"}
         if archived and label != "ftlc":
