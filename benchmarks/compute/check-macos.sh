@@ -84,10 +84,15 @@ awk '
 ' "$dir/edges.ir"
 
 # Two runs of 16 results use post-indexed four-register transfers.
-# Check the quartet, pair and final word separately after that loop.
+# Check the eight and four, both pairs and both single results separately.
 build/ftftlc -O3 benchmarks/compute/kernels.cpp -o "$dir/q8-schedule"
 otool -tvV "$dir/q8-schedule" > "$dir/q8-schedule.s"
 awk '
+    $2 == "cmp" && $3 == "w1," && $4 == "#0x3" { short_test = NR }
+    $2 == "b.ls" && short_test == NR - 1 { direct = substr($3, 3) }
+    groups == 11 && direct && $1 ~ (direct "$") { short_pair = 1 }
+    groups >= 8 && $2 == "tbz" { tests[$4]++ }
+    groups >= 8 && $2 == "tbnz" && $4 == "#0x0," { odd++ }
     $2 == "ld1.16b" && $NF == "#64" { reads++ }
     $2 == "st1.16b" && $NF == "#64" {
         # Each independently entered half loads exactly 16 groups.
@@ -102,25 +107,33 @@ awk '
     groups >= 8 && $2 == "movi.2d" { zeros++ }
     $2 == "sdot.4s" { dots++ }
     dots && $2 == "addp.4s" { pairs++ }
+    dots && $2 == "stp" && $3 ~ /^q/ {
+        if (groups != 8 || reads != 8 || loads || zeros != 8 || dots != 16 || pairs != 6) exit 1
+        reads = zeros = dots = pairs = 0
+        groups++
+    }
     dots && $2 == "str" && $3 ~ /^q/ {
-        if (groups != 8 || reads != 4 || loads || zeros != 4 || dots != 8 || pairs != 3) exit 1
-        reads = loads = zeros = dots = pairs = 0
+        if (groups != 9 || reads != 4 || loads || zeros != 4 || dots != 8 || pairs != 3) exit 1
+        reads = zeros = dots = pairs = 0
         groups++
     }
-    groups == 9 && $2 == "str" && $3 ~ /^d/ {
-        if (loads != 4 || zeros != 2 || dots != 4 || pairs != 2) exit 1
-        dots = 0
+    dots && $2 == "str" && $3 ~ /^d/ {
+        if (groups < 10 || loads != 4 || zeros != 2 || dots != 4 || pairs != 2) exit 1
+        loads = zeros = dots = pairs = 0
         groups++
     }
-    groups == 10 && $2 == "addv.4s" {
+    groups == 12 && $2 == "addv.4s" {
         if (dots != 2) exit 1
         result = $3
         getline
         if ($2 != "str" || $3 != result || $3 !~ /^s/) exit 1
-        tail = 1
-        exit
+        dots = 0
+        if (++tail == 2) exit
     }
-    END { if (!tail) exit 1 }
+    END {
+        if (!short_pair || !tests["#0x3,"] || !tests["#0x2,"] || !tests["#0x1,"] ||
+            !odd || tail != 2) exit 1
+    }
 ' "$dir/q8-schedule.s"
 
 # The Sobel multiplier precedes the row loop. The vertical MLA

@@ -106,6 +106,8 @@ The [length trials](lengths.csv) kept both input planes intact and varied the nu
 | Q8 dot | 255 | 555.1 | 544.0 | -2.0% |
 | Q8 dot | 256 | 549.3 | 547.8 | -0.3% |
 
+During final verification, main advanced to `f8c27a5` with changes to the shared ARM64 backend for Apple Silicon. A [fresh native smoke test](merged.json) of the merged sources verified all 15 workloads. All three FTFTLC executables matched the timed binaries byte for byte. The smoke timings are excluded from the comparisons.
+
 ## Short inputs against the pre-regression build
 
 The [additional trials](recovery.csv) cover every length that took more cycles in the [earlier comparison](../blocks/summary.md#effect-of-block-count). The C and C++ workers from `7744d4a` matched the SHA-256 hashes in the [earlier run](../blocks/control.json). Each cell gives median user cycles per call across eight alternating rounds on the same board. These trials ran separately from the length sweep above.

@@ -245,22 +245,10 @@ struct Dots {
         Inst* a = loop.make(Op::Phi, Ty::I64, {first});
         Inst* b = loop.make(Op::Phi, Ty::I64, {other});
         Inst* out = loop.make(Op::Phi, Ty::I64, {limit});
-        Inst *next_a = a, *next_b = b;
-        if (target_os_macos && !sad) {
-            // The same four-register loads work for one final quartet.
-            // Advance each input by 128 bytes and pass the updated cursors
-            // to the two-block cleanup, including on the loop back edge.
-            four->stream_vectors = true;
-            Inst* x[2][4];
-            load_four(loop, next_a, x[0]);
-            Inst* result = stream_dots(loop, next_a, next_b, x, false);
-            loop.store(Ty::V128, out, result)->set_align(1);
-        } else {
-            if (sad) loop.store(Ty::V128, out, sad_four(loop, a, b, 0, ones))->set_align(1);
-            else store_dots(loop, a, b, out, 0);
-            next_a = loop.offset(a, 4 * stride);
-            next_b = loop.offset(b, 4 * stride);
-        }
+        if (sad) loop.store(Ty::V128, out, sad_four(loop, a, b, 0, ones))->set_align(1);
+        else store_dots(loop, a, b, out, 0);
+        Inst* next_a = loop.offset(a, 4 * stride);
+        Inst* next_b = loop.offset(b, 4 * stride);
         add_operand(a, next_a);
         add_operand(b, next_b);
         Inst* next = loop.offset(out, 16);
@@ -293,16 +281,19 @@ struct Dots {
         pair->preds = {check};
         store_dots(two, pa, pb, stop, 0, 2);
 
-        // Both edges to the original body now carry exactly one
-        // block at index n & ~1. Drop its back edge and store ADDV's
-        // low word directly. LowF32 preserves the integer bits.
-        c.body->preds.set(c.pre_idx, check);
-        set_operand(c.iv, c.pre_idx, even);
+        finish_dot(f, check, even);
+        two.branch(two.cmp(Op::Ult, even, c.bound), c.body, c.exit);
+        add_operand(c.iv, even);
+    }
+
+    // Only the last odd block reaches the old loop. Drop its back edge
+    // and store ADDV's low word directly, preserving the integer bits.
+    void finish_dot(Function& f, Block* from, Inst* index) {
+        c.body->preds.set(c.pre_idx, from);
+        set_operand(c.iv, c.pre_idx, index);
         remove_pred(c.body, c.body);
         c.body->take_last();
         IRBuilder(f, c.body).end(nullptr, c.exit);
-        two.branch(two.cmp(Op::Ult, even, c.bound), c.body, c.exit);
-        add_operand(c.iv, even);
         Inst* sum = store->ops[1]->ops[0];
         Inst* low = IRBuilder(f).before(store).make(Op::VToInt, Ty::F32, {sum});
         low->imm = i64(VToIntKind::LowF32);
@@ -341,6 +332,55 @@ struct Dots {
         cleanup(f, fallback, end, limit, ones);
     }
 
+    // Each group has its own entry. Stop lookahead at the group boundary
+    // so even the last partial trip reads exactly the requested inputs.
+    void stream_group(IRBuilder& ib, Inst*& a, Inst*& b, Inst* out, int count) const {
+        Inst *x[2][4], *results[4];
+        load_four(ib, a, x[0]);
+        for (int i = 0; i < count; i += 4)
+            results[i / 4] = stream_dots(ib, a, b, x, i + 4 < count);
+        for (int i = 0; i < count; i += 4)
+            ib.store(Ty::V128, ib.offset(out, 4 * i), results[i / 4])->set_align(1);
+    }
+
+    // The two wide entries leave at most 15 blocks. Each set bit runs
+    // one group, forwarding its post-indexed cursors to the next test.
+    void stream_tail(Function& f, Block* entry, Inst* end, Inst* out) {
+        IRBuilder init(f, entry);
+        Inst* offset = init.make(Op::Shl, Ty::I64, {init.make(Op::ZExt, Ty::I64, {end}), init.constant(Ty::I64, 5)});
+        Inst* a = plus(init, src, offset);
+        Inst* b = init.offset(a, gap);
+        auto any = [&](IRBuilder& ib, int bits) {
+            Inst* mask = ib.make(Op::And, Ty::I32, {c.bound, ib.constant(Ty::I32, bits)});
+            return ib.cmp(Op::Ne, mask, ib.constant(Ty::I32, 0));
+        };
+        for (int n : {8, 4, 2}) {
+            Block *work = f.new_block(), *next = f.new_block();
+            IRBuilder test(f, entry), ib(f, work), merge(f, next);
+            test.branch(any(test, n), work, next);
+            if (n == 2) {
+                store_dots(ib, a, b, out, 0, 2);
+            } else {
+                work->stream_vectors = true;
+                Inst *pa = a, *pb = b;
+                stream_group(ib, pa, pb, out, n);
+                Inst* po = ib.offset(out, 4 * n);
+                a = merge.make(Op::Phi, Ty::I64, {a, pa});
+                b = merge.make(Op::Phi, Ty::I64, {b, pb});
+                out = merge.make(Op::Phi, Ty::I64, {out, po});
+            }
+            // Exact quartets can skip both smaller tests.
+            if (n == 4) ib.branch(any(ib, 3), next, c.exit);
+            else ib.branch(nullptr, next);
+            entry = next;
+        }
+        IRBuilder test(f, entry);
+        Inst* last = test.make(Op::Sub, Ty::I32, {c.bound, test.constant(Ty::I32, 1)});
+        test.end(any(test, 1), c.body, c.exit);
+        c.exit->preds.push_back(entry);
+        finish_dot(f, entry, last);
+    }
+
     void emit(Function& f) {
         Block *wide = f.new_block(), *tail = f.new_block();
         c.pre->take_last();
@@ -357,7 +397,7 @@ struct Dots {
                           stride > 32 || small ? 4 : capacity >= 16 ? 16 : 8;
         const bool stream = target_os_macos && large;
         const bool halves = a64_cortex_a76 && large;
-        Block* head = c.pre;
+        Block *head = c.pre, *direct = nullptr;
         if (long_sad && !c.bound->is_const()) {
             // Enter the original block loop before setting up wide cursors.
             head = f.new_block();
@@ -375,6 +415,16 @@ struct Dots {
             IRBuilder test(f, c.pre), one(f, single);
             test.branch(test.cmp(Op::Eq, c.bound, test.constant(Ty::I32, 1)), single, head);
             single_dot(one);
+
+            // The original entry guard excludes zero. For two or three
+            // blocks, store the first pair without setting up a stream.
+            IRBuilder short_run(f, head);
+            direct = f.new_block();
+            head = f.new_block();
+            short_run.branch(short_run.cmp(Op::Ule, c.bound, short_run.constant(Ty::I32, 3)), direct, head);
+            direct->stream_vectors = true;
+            IRBuilder pair(f, direct);
+            store_dots(pair, src, pair.offset(src, gap), dst, 0, 2);
         }
         IRBuilder init(f, head), loop(f, wide), rest(f, tail);
         const int step = stream || halves ? group / 2 : group;
@@ -425,26 +475,18 @@ struct Dots {
         Inst *pa = a, *pb = b, *next = out;
         if (stream) {
             // Enter the second half directly for odd multiples of 16.
-            // This saves four cleanup trips without duplicating any dots.
-            auto sixteen = [&](IRBuilder& ib) {
-                // Each half has its own entry. Start the lookahead here
-                // and stop at its boundary, including the final trip.
-                Inst* x[2][4];
-                load_four(ib, pa, x[0]);
-                for (int i = 0; i < 4; ++i) results[i] = stream_dots(ib, pa, pb, x, i < 3);
-                for (int i = 0; i < 4; ++i)
-                    ib.store(Ty::V128, ib.offset(next, 16 * i), results[i])->set_align(1);
-                next = ib.offset(next, 64);
-            };
+            // This leaves at most 15 blocks without duplicating any dots.
             wide->stream_vectors = last->stream_vectors = true;
-            sixteen(loop);
+            stream_group(loop, pa, pb, next, 16);
+            next = loop.offset(next, 64);
             loop.branch(nullptr, last);
             last->preds = {dispatch, wide};
             IRBuilder half(f, last);
             pa = half.make(Op::Phi, Ty::I64, {src, pa});
             pb = half.make(Op::Phi, Ty::I64, {second, pb});
             next = half.make(Op::Phi, Ty::I64, {dst, next});
-            sixteen(half);
+            stream_group(half, pa, pb, next, 16);
+            next = half.offset(next, 64);
         }
         if (halves) {
             // Stop after the first sixteen Q8 results when
@@ -534,7 +576,8 @@ struct Dots {
         if (large || long_sad) {
             fallback->preds = {head};
             rest.branch(rest.cmp(Op::Ult, end, c.bound), fallback, c.exit);
-            if (halves) {
+            if (stream) stream_tail(f, fallback, end, limit);
+            else if (halves) {
                 // A single residual block starts exactly at end. Skip
                 // all quartet and pair setup, including when n == 1.
                 Block* clean = f.new_block();
@@ -546,6 +589,13 @@ struct Dots {
                 c.body->preds.push_back(fallback);
                 add_operand(c.iv, end);
             } else cleanup(f, fallback, end, limit, ones);
+            if (direct) {
+                // Add this predecessor after finish_dot has removed the back edge.
+                IRBuilder pair(f, direct);
+                Inst* index = pair.constant(Ty::I32, 2);
+                pair.branch(pair.cmp(Op::Eq, c.bound, pair.constant(Ty::I32, 3)), c.body, c.exit);
+                add_operand(c.iv, index);
+            }
             return;
         }
         rest.branch(rest.cmp(Op::Ult, end, c.bound), c.body, c.exit);

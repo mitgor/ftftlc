@@ -361,6 +361,17 @@ The starting compiler was built from `{start}` on main. The optimized compiler w
         comparison += "\n\n" + histogram_trials(directory / "histogram.csv", latest=True)
         comparison += "\n\n" + length_trials(directory / "lengths.csv")
     if directory == RESULTS / "latest":
+        merged = json.loads((directory / "merged.json").read_text())
+        assert merged["smoke"]
+        for key in ("cpu", "os", "flags", "sources", "workers", "binaries"):
+            assert merged[key] == suite[key], key
+        for name in NAMES:
+            for label in COMPILERS:
+                result = merged["results"][name][label]
+                assert 0 <= result["max_error"] <= (1e-6 if name == "fluid" else 0)
+        comparison += """
+
+During final verification, main advanced to `f8c27a5` with changes to the shared ARM64 backend for Apple Silicon. A [fresh native smoke test](merged.json) of the merged sources verified all 15 workloads. All three FTFTLC executables matched the timed binaries byte for byte. The smoke timings are excluded from the comparisons."""
         comparison += "\n\n" + length_trials(directory / "recovery.csv", recovery=True)
         comparison += "\n\n" + other_workloads(directory, suite, paired)
     if directory == RESULTS / "recovery":
