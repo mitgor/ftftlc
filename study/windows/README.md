@@ -1,10 +1,10 @@
 # Native Windows x64 optimizations
 
-[Results](results/summary.md) · [CPU chart](results/cpu_us.svg) · [Instruction chart](results/instructions.svg) · [CSV](results/native.csv) · [Windows samples](results/windows.json) · [Instruction estimates](results/trace.json) · [Apple measurements](../apple_runs/README.md)
+[Results](results/summary.md) · [CPU chart](results/cpu_us.svg) · [Instruction chart](results/instructions.svg) · [CSV](results/native.csv) · [Windows samples](results/windows.json) · [Instruction estimates](results/trace.json) · [Apple measurements](../apple_spans/README.md)
 
 The [x64 assembly study](blend.md) explains in-place compositing, how to combine a load and XOR, and how a single range test covers up to 16 constant-offset probes. All 15 workloads ran at plain `-O3` on a Ryzen 9 9950X3D. A [separate comparison with PR #25](results/summary.md#windows-compositing-and-lookup) measures compositing and three table occupancies. The [clean rebuild](results/rebuild.json) verified the hashes of all three FTFTLC workers. Its short samples are excluded from the tables.
 
-The [NGINX server study](nginx/README.md) compares complete servers on Windows loopback. It is separate from the two NGINX kernels in the 15-workload suite.
+The [x64 NGINX study](nginx/x64/README.md) compares Windows and WSL 2, with a separate native Linux reference. The [earlier study](nginx/README.md) includes the official x86 Windows build. It is separate from the two NGINX kernels in the 15-workload suite.
 
 The [PR #16 study](packed.md) covers Q8, Sobel and NGINX escaping. Its C and C++ worker hashes still match this run. The [AVX2 study](simd.md) describes the fallback used on processors without AVX-VNNI. The [original study](bytes.md) covers header hashing and block SAD.
 
@@ -173,7 +173,7 @@ Each worker was single-threaded. All four versions of a task ran together, with 
 
 The [counter protocol](../../benchmarks/native10/README.md#counters-and-comparability) distinguishes user plus kernel CPU time from elapsed time. Windows build 26300 reports process cycle units via QueryProcessCycleTime. These can follow a fixed-rate clock. We leave Windows CPI blank. Separate DynamoRIO runs estimate instructions on the same SHA-256-checked binaries by subtracting totals for 32 calls from totals for 288, dividing by 256 and taking the median of three pairs. Apple uses process counters. There is no frequency or core-affinity lock. CPU time includes on-core stalls. Wall time also includes descheduling. The Mac had substantial concurrent load. Use the CSV for scheduling share, performance-core share and median absolute deviation.
 
-All results apply to these resident inputs, repeated in batches. The Windows compilers were FTFTLC, FTLC 0.5.9, LLVM-MinGW Clang 23.1.8 and w64devkit GCC 16.2.0. On the M4 Max they were FTFTLC, FTLC 0.5.9, Apple Clang 21.0.0 and GNU GCC 16.2.0. The current [Apple measurements](../apple_runs/README.md) accumulate two CPU seconds per sample on batches with at least 99% of instructions retired on performance cores. [Batch records and unfiltered medians](../apple_runs/results.md) show how migrations affected the same runs. The archived [PR #4 Apple results](results/apple.json) remain available for the earlier lookup and decimal study.
+All results apply to these resident inputs, repeated in batches. The Windows compilers were FTFTLC, FTLC 0.5.9, LLVM-MinGW Clang 23.1.8 and w64devkit GCC 16.2.0. On the M4 Max they were FTFTLC, FTLC 0.5.9, Apple Clang 21.0.0 and GNU GCC 16.2.0. The current [Apple measurements](../apple_spans/README.md) accumulate two CPU seconds per sample on batches with at least 99% of instructions retired on performance cores. [Batch records and unfiltered medians](../apple_spans/results.md) show how migrations affected the same runs. The archived [PR #4 Apple results](results/apple.json) remain available for the earlier lookup and decimal study.
 
 ## Reproduce
 
@@ -181,7 +181,7 @@ Use the [native toolchain setup](../../benchmarks/native10/reproduce.md) and Pyt
 
 ### macOS
 
-Follow the [Apple build, timing and control steps](../apple_runs/README.md#reproduce). The Apple baseline for all 15 tasks is the merge of PR #24.
+Follow the [Apple build, timing and control steps](../apple_spans/README.md#reproduce). The Apple baseline for all 15 tasks is the merge of PR #26.
 
 ### Windows
 

@@ -7,12 +7,15 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-RUNS = "--runs" in sys.argv
+SPANS = "--spans" in sys.argv
+RUNS = "--runs" in sys.argv or SPANS
 CURSOR = "--cursor" in sys.argv or RUNS
 WIDE = "--wide" in sys.argv or CURSOR
 GROUPS = "--groups" in sys.argv or WIDE
-BASE = 24 if RUNS else 22 if CURSOR else 20 if WIDE else 18 if GROUPS else 16
-if RUNS:
+BASE = 26 if SPANS else 24 if RUNS else 22 if CURSOR else 20 if WIDE else 18 if GROUPS else 16
+if SPANS:
+    HERE = ROOT / "study/apple_spans"
+elif RUNS:
     HERE = ROOT / "study/apple_runs"
 elif CURSOR:
     HERE = ROOT / "study/apple_cursor"
@@ -43,7 +46,17 @@ def verify(run):
             assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest, path
     assert run["cpu"] == "Apple M4 Max" and tuple(run["fields"]) == FIELDS
     # Pin each control to its own merge and all three worker binaries.
-    if RUNS:
+    if SPANS:
+        assert run["compilers"]["previous"]["sha256"] == (
+            "df9e820b95a05107fb726b91a86e470dc906f599cf3d8bf9f6dcfd6cc7e41967"
+        )
+        assert run["binaries"]["previous"] == {
+            "c": "952c8d8b39eb283b3603a1bc9cfd1053b899937b9ce9566497f3d02051c92672",
+            "cpp": "d03c1b17ea8fb4f6fa50799ecee665d69c651c6c4fbcfb9c280174ead60f990f",
+            "native": "5b4c82f246594bf47a51c8c7c54b2650832b3818e66f7d367a5a7da7bf26a40d",
+        }
+        assert run["binaries"]["ftftlc"]["native"] != run["binaries"]["previous"]["native"]
+    elif RUNS:
         assert run["compilers"]["previous"]["sha256"] == (
             "5b2af359d25dda050279e88c344b3cbf70c4caec70ecc4631ac689632d69b6cc"
         )
@@ -127,12 +140,18 @@ def verify(run):
         # Ensure the report's assembly contains both optimized paths.
         blend, lookup = asm.split("; ftftlc lookup lines ")
         lookup = lookup.split("; previous SHA-256")[0]
-        streams = 5 if RUNS else 1
+        streams = 9 if SPANS else 5 if RUNS else 1
         assert blend.count("ld1.16b") == 2 * streams and blend.count("st1.16b") == streams
         assert blend.count("], #64") == 3 * streams
         if CURSOR:
             assert "zip1.16b" in blend and "zip1.8h" in blend
-        if RUNS:
+        if SPANS:
+            assert lookup.count("#0x3ef\n") == 128
+            assert lookup.count("[x5, #0x80]") == 128
+            assert lookup.count("lsr\tx8, x6, #32\n") == 128
+            assert "mov\tx5, x6\n" not in lookup
+            assert "csel\tx13, x14, x13, hs" in blend
+        elif RUNS:
             assert lookup.count("#0x3f4\n") == 64
             assert lookup.count("[x5, #0x58]") == 64
             assert lookup.count("lsr\tx8, x6, #32\n") == 64
@@ -140,8 +159,8 @@ def verify(run):
         elif CURSOR:
             assert lookup.count("#0x3f9\n") == 32
             assert lookup.count("[x6, #0x30]") == 32
-        assert lookup.count("uxtw #3]") == (128 if RUNS else 64 if CURSOR else 48)
-        assert lookup.count(", #32\n") == (64 if RUNS else 32 if CURSOR else 16)
+        assert lookup.count("uxtw #3]") == (256 if SPANS else 128 if RUNS else 64 if CURSOR else 48)
+        assert lookup.count(", #32\n") == (128 if SPANS else 64 if RUNS else 32 if CURSOR else 16)
     for label in LABELS:
         assert run["binaries"][label]["native"] in asm
     return {n: verify_task(HERE, run, n) for n in NAMES}
@@ -179,15 +198,20 @@ def verify_repeat(run):
     return lines
 
 
-def alias_report(run):
-    folder = HERE / "alias"
+def alias_report(run, forward=False):
+    mode = "forward" if forward else "alias"
+    folder = HERE / mode
     data = json.loads((folder / "run.json").read_text())
-    for name in ("inplace.c", "inplace.py"):
-        path = ROOT / "study/apple_cursor" / name
+    for ext in ("c", "py"):
+        path = HERE / ("forward." + ext) if forward else ROOT / "study/apple_cursor" / ("inplace." + ext)
         assert data["sources"][str(path.relative_to(ROOT))] == hashlib.sha256(path.read_bytes()).hexdigest()
     for ext in ("bin", "ref"):
         path = "build/standard/fixtures/composite." + ext
-        assert data["sources"][path] == run["sources"][path]
+        if forward:
+            digest = data["sources"]["build/standard/forward/composite." + ext]
+            assert digest == (run["sources"][path] if ext == "bin" else "b9f5729a3b221401ba76f3785178c77e5e5d4aac5f648ddf67cc6fcc81572e10")
+        else:
+            assert data["sources"][path] == run["sources"][path]
     labels = ("previous", "ftftlc")
     all_times = verify_task(folder, data, "composite", labels)
     source = "../apple_cursor/inplace.c" if RUNS else "inplace.c"
@@ -199,6 +223,15 @@ def alias_report(run):
         "| Build | CPU µs | CPU µs including migrations | Cycles | Instructions |",
         "|---|---:|---:|---:|---:|",
     ]
+    if forward:
+        lines[0] = "## Output 16 pixels into the background"
+        lines[2] = (
+            "The [extra check](forward.c) uses the unchanged kernel and standard 2,048 pixels. "
+            "Each output becomes the background input 16 pixels later. The [driver](forward.py) "
+            "reconstructs that dependency in scalar order and checks the output. Each batch includes "
+            "one input restore. The [two-worker measurements](forward/run.json) and "
+            "[raw batches](forward/composite.json.gz) are separate from the main charts."
+        )
     for label, title in zip(labels, (f"PR #{BASE}", "FTFTLC")):
         r = summarize(data, "composite", label)
         lines.append(
@@ -286,6 +319,8 @@ def render():
         extra += ["", *verify_repeat(data)]
     if CURSOR:
         extra += ["", *alias_report(data)]
+    if SPANS:
+        extra += ["", *alias_report(data, forward=True)]
     return report + "\n".join(extra) + "\n"
 
 
