@@ -18,7 +18,7 @@ The [standard suite](benchmarks/README.md#standard-native-suite) runs **15 workl
 
 ### Apple M4 Max Q8 scheduling
 
-The [Apple ARM64 loop](benchmarks/apple/q8-full-stream/README.md#assembly) carries two input blocks across each 16-result store. A separate final group stops the preload at the input boundary. In the [standard 256-block test](benchmarks/apple/q8-full-stream/results.md#paired-q8-cpu-time-in-ns-per-call), median CPU time fell from 150.85 to 150.68 ns. The lead grew from 4.69% to **4.79% over Clang** and from 4.32% to **4.43% over GCC**.
+The [Apple ARM64 loop](benchmarks/apple/q8-full-stream/README.md#assembly) carries two input blocks across each 16-result store. A separate final group stops the preload at the input boundary. In the [integrated 256-block test](benchmarks/apple/q8-full-stream/merged/results.md#paired-q8-cpu-time-in-ns-per-call), median CPU time fell from 120.32 to **120.10 ns**. The lead grew from 4.19% to **4.37% over Clang** and from 3.94% to **4.12% over GCC**. The [first run](benchmarks/apple/q8-full-stream/README.md#standard-workload) also showed a small reduction in CPU time and cycles, with 13 extra instructions per call.
 
 | Q8 blocks | FTFTLC ns | Prior main ns | Clang ns | GCC ns |
 |---:|---:|---:|---:|---:|

@@ -1147,7 +1147,11 @@ if __name__ == "__main__":
         else HERE / ("hash" if args.focus == "nginx_hash" else args.focus)
     )
     reports = {folder: render(folder, not args.local, args.focus)}
-    integration = {"q8-short-loads": "apple_wide", "q8-fifteen": "apple_cursor"}
+    integration = {
+        "q8-short-loads": "apple_wide",
+        "q8-fifteen": "apple_cursor",
+        "q8-full-stream": "apple_spans",
+    }
     if not args.local and args.focus in integration:
         reports[folder / "merged"] = integrated_report(
             folder / "merged", args.focus, integration[args.focus]

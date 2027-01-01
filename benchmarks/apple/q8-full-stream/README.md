@@ -1,6 +1,6 @@
 # Apple M4 Max Q8 at 256 blocks
 
-[Standard results](results.md) · [Rotating worker order](results.md#rotating-worker-order) · [Three generations](results.md#three-ftftlc-generations) · [Disassembly](loops.asm)
+[Standard results](results.md) · [Integrated rerun](merged/results.md) · [Rotating worker order](results.md#rotating-worker-order) · [Three generations](results.md#three-ftftlc-generations) · [Disassembly](loops.asm)
 
 In the [last integrated run](../q8-fifteen/merged/results.md#paired-q8-cpu-time-in-ns-per-call), the 256-block dot product took 145.53 ns against 144.93 ns for the previous compiler. The 0.42% increase came with virtually identical cycle counts (345.771 and 345.774) and the same loop. That made it difficult to attribute the CPU-time difference to the compiler. This study compares a new schedule with both generations on the same input.
 
@@ -29,6 +29,14 @@ At 256 blocks the [rotating comparison](results.md#rotating-worker-order) also r
 All three short lengths retained their lead over both external compilers. Eight blocks were essentially tied with prior main. At 31 blocks FTFTLC beat prior main on cycles in 37 of 40 samples. At **15 blocks**, CPU time was 0.26% higher and cycles were 0.14% higher in the rotating test. In the [separate cleanup test](results.md#q8-cleanup-groups) CPU time was 0.24% lower. In the three-generation test it was 0.31% higher than prior main but still 1.50% lower than before the standalone 15-block optimization. The sign of this small difference varied across runs.
 
 Across [all 15 standard workloads](results.md), FTFTLC recorded lower median process CPU time, cycles and retired instructions than FTLC, Clang and GCC. Performance cores retired 99.936% of included instructions.
+
+## Integrated rerun
+
+The [integrated build](https://github.com/mitgor/ftftlc/commit/c9d4516eb8746ca24cccca86a9f89239f784f7bb) includes the [Pi 5 changes](../../../study/rpi5/results/latest/summary.md) and [Apple lookup and compositing changes](../../../study/apple_spans/README.md) that landed during testing. The [second standard run](merged/results.md) uses the same control and inputs as the first. Only the FTFTLC native worker changed. The C and C++ workers, including the Q8 code, are byte-identical across the two runs.
+
+At 256 blocks median CPU time fell **0.18%**, from 120.318 to 120.096 ns. Clang took 125.582 ns and GCC took 125.255 ns. The CPU-time lead grew from 4.19% to **4.37%** over Clang and from 3.94% to **4.12%** over GCC. Cycles fell from 345.932 to 345.557. The new build won nine of ten CPU-time comparisons and all ten cycle comparisons against the control. It retired 1,287 instructions per call against 1,274 for the control.
+
+The [750 integrated samples](merged/run.json) had 99.997% of instructions on performance cores. FTFTLC led FTLC, Clang and GCC in median CPU time, cycles and instructions on all 15 workloads again.
 
 ## Assembly
 
@@ -60,7 +68,7 @@ Only 256 blocks count toward the standard suite. The [length controller](../q8_l
 
 ## Reproduce
 
-Follow the [native prerequisites](../../README.md#standard-native-suite). Run these commands from the repository root at the published revision on Apple Silicon.
+Follow the [native prerequisites](../../README.md#standard-native-suite). Run these commands from the repository root on Apple Silicon. Use revision `b1f6dc7` for the first run and `c9d4516` for the integrated standard suite. Both produce the same Q8 worker.
 
 ```sh
 git worktree add --detach build/q8-control 79b7e52
