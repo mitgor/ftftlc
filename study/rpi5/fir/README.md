@@ -1,5 +1,16 @@
 # Cached FIR on Raspberry Pi 5
 
+## Independent archive validation
+
+Across **94 independent windows** the optimized portable C build
+took **51.375 ms** of median process CPU per 1.0005 seconds of RF. It
+used 2.47% less CPU than installed NEON and 6.10% less than
+the previous portable build. All **376,188,000 complex output samples**
+matched bit-for-bit.
+[Archive selection and validation details](independent.md) · [Results](independent.json)
+
+## Portable C optimization
+
 The [portable C follow-up](portable.md) reduced median CPU time to
 **51.36 ms** per window and beat the installed NEON library by
 1.29 ms with exact output parity. It supersedes the portable

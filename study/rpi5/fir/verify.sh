@@ -2,6 +2,16 @@
 # Run only in an isolated offline AArch64 scratch directory with a copy
 # of the reference shared library and the replay binaries. No SDR access.
 set -eu
+builds="installed vector.before portable.before portable.after vector.after"
+if test "${1:-}" = --portable; then
+    builds="installed portable.before portable.after"
+    shift
+fi
+rounds="1 2"
+if test "${1:-}" = --once; then
+    rounds=1
+    shift
+fi
 test "$#" -gt 0
 gcc -O3 -ffp-contract=off check.c -o gcc-check
 gcc -O3 -ffp-contract=off edges.c ./_fir_cached.so -o gcc-edges
@@ -19,8 +29,8 @@ done
 
 # Compare the warm-up too. Rotate the first process on each clip and
 # reverse the complete order on the second round.
-for round in 1 2; do
-    order="installed vector.before portable.before portable.after vector.after"
+for round in $rounds; do
+    order=$builds
     for clip in "$@"; do
         test "$(wc -c < "$clip")" -eq 4802400
         modes=$order
