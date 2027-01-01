@@ -35,6 +35,7 @@ if __name__ == "__main__":
         sys.exit("Enable assertions")
     revision = "2dedd62"
     for flag, folder, commit in (
+        ("--spans", "apple_spans", "cc500a7"),
         ("--runs", "apple_runs", "fe8397c"),
         ("--cursor", "apple_cursor", "aaa0db6"),
         ("--wide", "apple_wide", "ebb4856"),

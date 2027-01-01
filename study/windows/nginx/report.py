@@ -40,6 +40,11 @@ def summarize(data):
         for order in permutations(("stock", "ftftlc", "ftlc"))
         for label in order
     ]
+    return trial_stats(data, expected)
+
+
+def trial_stats(data, expected):
+    """Read the same histogram and server-time format on Windows and Linux."""
     values = defaultdict(list)
     for row, key in zip(data["results"], expected, strict=True):
         assert key == (row["clients"], row["size"], row["server"])
