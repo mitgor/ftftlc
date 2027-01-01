@@ -3501,6 +3501,26 @@ class FuncGen : public FuncAlloc<FuncGen> {
         u64 half[2];
         std::memcpy(half, vconst_bytes(mod_, f_, i), 16);
         if (u32 w = half[0] == half[1] ? vmovi_for(half[0], d) : 0) return a_.ins(w);
+        // Local byte shuffles often broadcast one index per word.
+        // Expand four bytes with two self-zips instead of materializing
+        // eight halfwords and inserting both halves separately.
+        if constexpr (target_os_macos) {
+            u32 lanes[4];
+            std::memcpy(lanes, half, sizeof lanes);
+            u32 bytes = 0;
+            bool repeated = true;
+            for (u32 j = 0; j < 4; ++j) {
+                u32 byte = lanes[j] & 255;
+                repeated &= lanes[j] == byte * 0x01010101u;
+                bytes |= byte << (8 * j);
+            }
+            if (repeated && half[0] != half[1] && i->imm < 0 && halfwords(half[0]) + halfwords(half[1]) > 3) {
+                a_.mov_imm(0, S0, bytes);
+                a_.ins(fmov_from_gpr(0, d, S0));
+                a_.ins(vpermute(0, 3, d, d, d));
+                return a_.ins(vpermute(1, 3, d, d, d));
+            }
+        }
         if (i->imm >= 0 && halfwords(half[0]) + (half[0] == half[1] ? 0 : halfwords(half[1])) > 2) {
             data_addr(S0, i32(i->imm), false);
             return a_.ins(ldst_uimm(4, 1, true, d, S0, 0));
