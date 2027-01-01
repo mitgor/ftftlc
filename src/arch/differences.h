@@ -174,7 +174,14 @@ struct Differences {
         IRBuilder init(f, c.pre), loop(f, wide);
         Inst* start = w.cursor->ops[c.pre_idx];
         Inst* out = plus(init, w.dst, bytes(init, start));
-        Inst* safe = init.cmp(Op::Ule, start, init.constant(Ty::I32, -2 * w.count));
+        // The row is safe iff advancing the output index cannot wrap.
+        // On Apple, let ADDS supply both the new cursor and the carry.
+        Inst* after = nullptr;
+        Inst* safe;
+        if constexpr (target_os_macos && !avx) {
+            after = init.make(Op::Add, Ty::I32, {start, init.constant(Ty::I32, 2 * w.count)});
+            safe = init.cmp(Op::Uge, after, start);
+        } else safe = init.cmp(Op::Ule, start, init.constant(Ty::I32, -2 * w.count));
         Inst* span = row_span(init, w, out);
         if (span) {
             safe = init.make(Op::And, Ty::I32, {safe, span});
@@ -219,7 +226,7 @@ struct Differences {
                 v->mem = Ty::I32;
             }
         }
-        Inst* after = init.make(Op::Add, Ty::I32, {start, init.constant(Ty::I32, 2 * w.count)});
+        if (!after) after = init.make(Op::Add, Ty::I32, {start, init.constant(Ty::I32, 2 * w.count)});
         Block* join = c.exit;
         if (packed && module && can_widen(*module, f)) {
             Block *check = f.new_block(), *zmm = f.new_block();

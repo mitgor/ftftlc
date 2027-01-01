@@ -3662,7 +3662,18 @@ class FuncGen : public FuncAlloc<FuncGen> {
             return a_.ins(vshift(false, 0, 16, (16u << f.to) - u32(i->ops[0]->ops[1]->imm), d, F(i->ops[0]->ops[0], FS0)));
         u32 x = F(i->ops[0], FS0), y = i->ops.size() > 1 ? i->ops[1] == i->ops[0] ? x : F(i->ops[1], FS1) : x;
         switch (f.kind) {
-            case NeonForm::Bin: return a_.ins(vreg3(f.word, d, x, y));
+            case NeonForm::Bin:
+                if (i->imm == neon_tbl2) {
+                    // TBL encodes only the first of two consecutive table registers.
+                    u32 z = F(i->ops[2], FS2);
+                    if (y != x + 1) {
+                        if (x != FS0) a_.ins(vmov(FS0, x));
+                        if (y != FS1) a_.ins(vmov(FS1, y));
+                        x = FS0;
+                    }
+                    return a_.ins(vreg3(f.word, d, x, z));
+                }
+                return a_.ins(vreg3(f.word, d, x, y));
             case NeonForm::Accumulate:
                 if (f.to) return vec_accumulate(d, x, y, y, [&](u32 r) { a_.ins(f.word | y << 5 | r); });
                 else {

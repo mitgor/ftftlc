@@ -25,6 +25,8 @@ constexpr u32 neon_gt = 6, neon_ge = 7, neon_eq = 17, neon_halving_add = 0, neon
 // In these forms the flag picks the upper half of the byte vector.
 constexpr i64 neon_umull(bool high) { return neon_vop_misc(high, 0, 26); }
 constexpr i64 neon_umlal(bool high) { return neon_vop_misc(high, 0, 27); }
+constexpr i64 neon_tbl1 = neon_vop_misc(false, 0, 30);
+constexpr i64 neon_tbl2 = neon_vop_misc(false, 0, 31);
 constexpr i64 neon_urshr8 = neon_vop_misc(true, 1, 28);
 constexpr i64 neon_raddhn(bool high) { return neon_vop_misc(high, 0, 29); }
 constexpr i64 neon_sum_words = neon_vop_misc(false, 2, 25);

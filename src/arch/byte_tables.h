@@ -108,6 +108,123 @@ struct Expansion {
         return digits != nullptr;
     }
 
+    // Factor the bitmap into at most eight distinct nonempty rows.
+    // Two nibble lookups and a bit test then classify 16 inputs at once.
+    static bool factor(const u8* member, u8* rows, u8* cols) {
+        u16 patterns[8]{};
+        int count = 0;
+        for (int h = 0; h < 16; ++h) {
+            u16 pattern = 0;
+            for (int l = 0; l < 16; ++l)
+                if (member[16 * h + l]) pattern |= u16(1 << l);
+            if (!pattern) continue;
+            int k = 0;
+            while (k < count && patterns[k] != pattern) ++k;
+            if (k == 8) return false;
+            if (k == count) patterns[count++] = pattern;
+            rows[h] = u8(1 << k);
+            for (int l = 0; l < 16; ++l)
+                if (pattern & (1 << l)) cols[l] |= rows[h];
+        }
+        return true;
+    }
+
+    void emit_neon(const Module& m, Function& f, Block* entry, Block* wide, Inst* n,
+                   Inst* j, Inst* pos, const u8* rows, const u8* cols) {
+        using namespace WordLoops;
+        // TBL indices for eight digit pairs followed by eight
+        // literals/prefixes in a second register. The last unused lane holds the size.
+        u8 data[256][32]{};
+        for (int mask = 0; mask < 256; ++mask) {
+            int len = 0;
+            for (int i = 0; i < 8; ++i) {
+                data[mask][len++] = u8(16 + i);
+                if (mask & (1 << i)) {
+                    data[mask][len++] = u8(2 * i);
+                    data[mask][len++] = u8(1 + 2 * i);
+                }
+            }
+            data[mask][31] = u8(len);
+        }
+        Block* fast = f.new_block();
+        IRBuilder test(f, entry), loop(f, fast);
+        Inst* control = test.make(Op::GlobalAddr, Ty::I64);
+        set_imm(control, pool_constant(m, f, &data[0][0], sizeof data));
+        // Two stores write 32 bytes per group of eight. Leave at least
+        // 24 inputs to overwrite the worst-case excess of the final group.
+        Inst* limit = test.make(Op::And, Ty::I64, {test.offset(n, -24), test.constant(Ty::I64, -16)});
+        Inst* stop = plus(test, src, limit);
+        auto constant = [&](const u8* bytes) {
+            Inst* v = test.make(Op::VConst, Ty::V128);
+            v->imm = pool_constant(m, f, bytes, 16);
+            return v;
+        };
+        u8 weights[16], prefixes[16], low[16];
+        for (int i = 0; i < 16; ++i) {
+            weights[i] = u8(1 << (i & 7));
+            prefixes[i] = prefix;
+            low[i] = 15;
+        }
+        Inst *r = constant(rows), *c = constant(cols), *hex = constant(digits);
+        Inst *bits = constant(weights), *lead = constant(prefixes), *nibble = constant(low);
+        test.end(test.cmp(Op::Uge, bound, test.constant(Ty::I32, 40)), fast, wide);
+        fast->preds = {entry, fast};
+        Inst* p = loop.make(Op::Phi, Ty::I64, {src});
+        Inst* dstp = loop.make(Op::Phi, Ty::I64, {dst});
+        auto vec = [&](i64 enc, InitList<Inst*> ops) {
+            Inst* v = loop.make(Op::VOp, Ty::V128, ops);
+            v->imm = enc;
+            return v;
+        };
+        auto logic = [&](Op op, Inst* a, Inst* b) {
+            Inst* v = loop.make(op, Ty::V128, {a, b});
+            v->mem = Ty::I8;
+            return v;
+        };
+        auto lane = [&](Inst* x, int k) {
+            Inst* v = loop.make(Op::VToInt, Ty::I32, {x});
+            v->imm = i64(VToIntKind::Extract) | k << 8 | 1 << 16;
+            return loop.make(Op::ZExt, Ty::I64, {v});
+        };
+        auto load = [&](Inst* addr) {
+            Inst* v = loop.load(Ty::V128, Ty::V128, addr);
+            v->set_align(1);
+            return v;
+        };
+        Inst* x = load(p);
+        Inst* lo = logic(Op::And, x, nibble);
+        Inst* hi = logic(Op::Shr, x, loop.constant(Ty::I32, 4));
+        Inst* mask = vec(neon_vop(false, 0, neon_eq), {vec(neon_tbl1, {r, hi}), vec(neon_tbl1, {c, lo})});
+        Inst* packed = logic(Op::And, mask, bits);
+        for (int i = 0; i < 3; ++i) packed = vec(neon_vop(false, 0, 23), {packed, packed});
+        Inst* indices[2][2];
+        for (int h = 0; h < 2; ++h) {
+            Inst* off = loop.make(Op::Shl, Ty::I64, {lane(packed, h), loop.constant(Ty::I64, 5)});
+            Inst* addr = plus(loop, control, off);
+            indices[h][0] = load(addr);
+            indices[h][1] = load(loop.offset(addr, 16));
+        }
+        Inst* first = vec(neon_vop(true, 1, 3) | 1 << vop_map_shift, {mask, lead, x});
+        Inst *a = vec(neon_tbl1, {hex, hi}), *b = vec(neon_tbl1, {hex, lo});
+        Inst* out = dstp;
+        for (int h = 0; h < 2; ++h) {
+            Inst* pairs = vec(neon_vop_permute(0, h ? 7 : 3), {a, b});
+            if (h) first = vec(neon_vop_dup_lane(3, 1), {first});
+            Inst* v0 = vec(neon_tbl2, {pairs, first, indices[h][0]});
+            Inst* v1 = vec(neon_tbl2, {pairs, first, indices[h][1]});
+            loop.store(Ty::V128, out, v0)->set_align(1);
+            loop.store(Ty::V128, loop.offset(out, 16), v1)->set_align(1);
+            out = plus(loop, out, lane(indices[h][1], 15));
+        }
+        Inst* next = loop.offset(p, 16);
+        add_operand(p, next);
+        add_operand(dstp, out);
+        loop.end(loop.cmp(Op::Ne, next, stop), fast, wide);
+        wide->preds.push_back(fast);
+        add_operand(j, next);
+        add_operand(pos, out);
+    }
+
     void emit_compress(const Module& m, Function& f, Block* entry, Block* wide, Inst* n, const u8* member) {
         // A 64-entry lookup indexed by the low six bits stores one
         // membership bit per quarter of the byte alphabet. Repeated
@@ -199,10 +316,21 @@ struct Expansion {
                 emit_compress(m, f, entry, wide, n, member);
             }
         }
+        u8 rows[16]{}, cols[16]{};
+        if constexpr (target_os_macos && !target_is_x64) {
+            if (factor(member, rows, cols)) {
+                entry = f.new_block();
+                init.end(safe, entry, head);
+                entry->preds = {pre};
+            }
+        }
         if (entry == pre) init.end(safe, wide, head);
-        wide->preds = {entry, wide};
+        wide->preds = {entry};
         Inst* j = loop.make(Op::Phi, Ty::I64, {src});
         Inst* pos = loop.make(Op::Phi, Ty::I64, {dst});
+        if constexpr (target_os_macos && !target_is_x64)
+            if (entry != pre) emit_neon(m, f, entry, wide, n, j, pos, rows, cols);
+        wide->preds.push_back(wide);
         Inst* out = pos;
         Inst* shift = loop.constant(Ty::I64, 24);
         auto store = [&](Inst* index, Inst* word) {
