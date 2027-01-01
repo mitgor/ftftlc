@@ -7,11 +7,14 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-CURSOR = "--cursor" in sys.argv
+RUNS = "--runs" in sys.argv
+CURSOR = "--cursor" in sys.argv or RUNS
 WIDE = "--wide" in sys.argv or CURSOR
 GROUPS = "--groups" in sys.argv or WIDE
-BASE = 22 if CURSOR else 20 if WIDE else 18 if GROUPS else 16
-if CURSOR:
+BASE = 24 if RUNS else 22 if CURSOR else 20 if WIDE else 18 if GROUPS else 16
+if RUNS:
+    HERE = ROOT / "study/apple_runs"
+elif CURSOR:
     HERE = ROOT / "study/apple_cursor"
 elif GROUPS:
     HERE = ROOT / ("study/apple_wide" if WIDE else "study/apple_groups")
@@ -40,7 +43,17 @@ def verify(run):
             assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest, path
     assert run["cpu"] == "Apple M4 Max" and tuple(run["fields"]) == FIELDS
     # Pin each control to its own merge and all three worker binaries.
-    if CURSOR:
+    if RUNS:
+        assert run["compilers"]["previous"]["sha256"] == (
+            "5b2af359d25dda050279e88c344b3cbf70c4caec70ecc4631ac689632d69b6cc"
+        )
+        assert run["binaries"]["previous"] == {
+            "c": "952c8d8b39eb283b3603a1bc9cfd1053b899937b9ce9566497f3d02051c92672",
+            "cpp": "de44789821ce1a3aebce634bee3ba9d80d8c8343a78bbd942777ef42df52c16e",
+            "native": "7151d52a998e0a6efbc1660c39c1aafdfe0f037bc57ab366ce966f54e968c9d4",
+        }
+        assert run["binaries"]["ftftlc"]["native"] != run["binaries"]["previous"]["native"]
+    elif CURSOR:
         assert run["compilers"]["previous"]["sha256"] == (
             "d06b5bf97a660704a4d74a41e5625c2272d866b54b9e1a52c61042225061f382"
         )
@@ -99,19 +112,36 @@ def verify(run):
     for key in ("binaries", "compilers"):
         assert rebuild[key]["ftftlc"] == run[key]["ftftlc"]
     assert all(run["sources"][k] == v for k, v in rebuild["sources"].items())
+    if RUNS:
+        # The Pi 5 changes on main altered the driver, but the integrated
+        # compiler must emit the same three Apple benchmark executables.
+        integrated = load("integrated")
+        assert integrated["smoke"] and integrated["flags"] == run["flags"]
+        assert integrated["workers"] == run["workers"]
+        assert integrated["sources"] == rebuild["sources"]
+        assert integrated["binaries"]["ftftlc"] == run["binaries"]["ftftlc"]
+        assert set(integrated["results"]) == set(NAMES)
+        assert all(r["ftftlc"]["max_error"] <= 1e-6 for r in integrated["results"].values())
     asm = (HERE / "loops.asm").read_text()
     if WIDE:
         # Ensure the report's assembly contains both optimized paths.
         blend, lookup = asm.split("; ftftlc lookup lines ")
         lookup = lookup.split("; previous SHA-256")[0]
-        assert blend.count("ld1.16b") == 2 and blend.count("st1.16b") == 1
-        assert blend.count("], #64") == 3
+        streams = 5 if RUNS else 1
+        assert blend.count("ld1.16b") == 2 * streams and blend.count("st1.16b") == streams
+        assert blend.count("], #64") == 3 * streams
         if CURSOR:
             assert "zip1.16b" in blend and "zip1.8h" in blend
+        if RUNS:
+            assert lookup.count("#0x3f4\n") == 64
+            assert lookup.count("[x5, #0x58]") == 64
+            assert lookup.count("lsr\tx8, x6, #32\n") == 64
+            assert "mov\tx5, x6\n" not in lookup
+        elif CURSOR:
             assert lookup.count("#0x3f9\n") == 32
             assert lookup.count("[x6, #0x30]") == 32
-        assert lookup.count("uxtw #3]") == (64 if CURSOR else 48)
-        assert lookup.count(", #32\n") == (32 if CURSOR else 16)
+        assert lookup.count("uxtw #3]") == (128 if RUNS else 64 if CURSOR else 48)
+        assert lookup.count(", #32\n") == (64 if RUNS else 32 if CURSOR else 16)
     for label in LABELS:
         assert run["binaries"][label]["native"] in asm
     return {n: verify_task(HERE, run, n) for n in NAMES}
@@ -153,22 +183,23 @@ def alias_report(run):
     folder = HERE / "alias"
     data = json.loads((folder / "run.json").read_text())
     for name in ("inplace.c", "inplace.py"):
-        path = HERE / name
+        path = ROOT / "study/apple_cursor" / name
         assert data["sources"][str(path.relative_to(ROOT))] == hashlib.sha256(path.read_bytes()).hexdigest()
     for ext in ("bin", "ref"):
         path = "build/standard/fixtures/composite." + ext
         assert data["sources"][path] == run["sources"][path]
     labels = ("previous", "ftftlc")
     all_times = verify_task(folder, data, "composite", labels)
+    source = "../apple_cursor/inplace.c" if RUNS else "inplace.c"
     lines = [
         "## Foreground as output",
         "",
-        "This [separate check](inplace.c) uses the unchanged compositing function with its original input and writes the result over the foreground. Each batch includes one input restore. The first call produces opaque pixels, so later calls preserve them. Only the two FTFTLC builds ran together. These [batches](alias/composite.json.gz) are excluded from the standard charts.",
+        f"This [separate check]({source}) uses the unchanged compositing function with its original input and writes the result over the foreground. Each batch includes one input restore. The first call produces opaque pixels, so later calls preserve them. Only the two FTFTLC builds ran together. These [batches](alias/composite.json.gz) are excluded from the standard charts.",
         "",
         "| Build | CPU µs | CPU µs including migrations | Cycles | Instructions |",
         "|---|---:|---:|---:|---:|",
     ]
-    for label, title in zip(labels, ("PR #22", "FTFTLC")):
+    for label, title in zip(labels, (f"PR #{BASE}", "FTFTLC")):
         r = summarize(data, "composite", label)
         lines.append(
             f"| {title} | {r['cpu_us']:.4f} | {all_times[label]/1000:.4f} | "
