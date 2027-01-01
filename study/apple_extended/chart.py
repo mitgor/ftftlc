@@ -10,7 +10,7 @@ sys.path.insert(0, str(HERE.parents[1] / "benchmarks/extended"))
 from summary import DETAILS, LABELS, core
 
 
-def chart(run):
+def chart(run, revision):
     rows = {}
     for name in DETAILS:
         rows[name] = []
@@ -20,7 +20,7 @@ def chart(run):
             q1, med, q3 = quantiles(times, n=4, method="inclusive")
             rows[name].append(dict(cpu_us=med, cpu_us_q1=q1, cpu_us_q3=q3))
     core.WORK = DETAILS
-    svg = core.svg(run["cpu"] + " · ARM64 · FTFTLC 2dedd62", rows)
+    svg = core.svg(run["cpu"] + " · ARM64 · FTFTLC " + revision, rows)
     # Match the four-row layout used in benchmarks/extended/summary.py.
     return (
         svg.replace('height="636"', 'height="552"')
@@ -33,7 +33,10 @@ def chart(run):
 if __name__ == "__main__":
     if not __debug__:
         sys.exit("Enable assertions")
-    output = chart(json.loads((HERE / "run.json").read_text()))
+    grouped = "--groups" in sys.argv
+    if grouped:
+        HERE = HERE.parent / "apple_groups"
+    output = chart(json.loads((HERE / "run.json").read_text()), "d066dd8" if grouped else "2dedd62")
     path = HERE / "cpu.svg"
     if "--write" in sys.argv:
         path.write_text(output)
