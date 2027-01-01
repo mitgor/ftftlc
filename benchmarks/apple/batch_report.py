@@ -234,11 +234,12 @@ def check_ahead(body):
     assert a != b and loads == [a] + [a, b] * 15 + [b]
 
 
-def check_middle(body):
+def check_middle(body, *, early_exit=False):
     code = [line.split() for line in body]
     ops = [row[1] for row in code]
-    assert code[3][1:] == ["cmp", "w1,", "#0x1"] and ops[4] == "b.eq"
-    assert code[5][1:] == ["cmp", "w1,", "#0x3"]
+    count = code[0][2]
+    assert code[3][1:] == ["cmp", count, "#0x1"] and ops[4] == "b.eq"
+    assert code[5][1:] == ["cmp", count, "#0x3"]
     assert ops[6:8] == ["b.ls", "and"]
     addresses = {int(row[0], 16): i for i, row in enumerate(code)}
     pair = addresses[int(code[6][2], 16)]
@@ -257,14 +258,50 @@ def check_middle(body):
     assert addresses[int(odd[-1], 16)] == pair + 16
     tail = code[ops.index("b.ne") + 1 : pair]
     assert [row[3] for row in tail if row[1] == "tbz"] == ["#0x3,", "#0x2,", "#0x1,"]
-    assert sum(row[1] == "ld1.16b" for row in tail) == 12
     assert sum(row[1] == "sdot.4s" for row in tail) == 28
+    assert sum(row[1] == "ld1.16b" for row in tail) == (8 if early_exit else 12)
+    if early_exit:
+        start = next(i for i, row in enumerate(tail) if row[1] == "tbz")
+        end = next(i for i, row in enumerate(tail) if row[1] == "tst")
+        eight = [row[1] for row in tail[start + 1 : end]]
+        assert eight.count("ld1.16b") == 4 and eight.count("ldp") == 8
+        assert eight.count("sdot.4s") == 16 and eight.count("stp") == 1
+        assert eight.index("movi.2d") < eight.index("ldp")
+        assert tail[end][2:] == [count, "#0x7"]
+        assert tail[end + 1][1:] == ["b.eq", code[2][-1]]
+
+
+def check_dispatch(body, stack_reads):
+    # The repeat loop still reads the volatile function pointer. Only
+    # the two stack loads may move out of the loop.
+    code = [line.split() for line in body]
+    back = next(row for row in code if row[1] == "b.lo")
+    first = next(i for i, row in enumerate(code) if int(row[0], 16) == int(back[-1], 16))
+    entry = next(i for i, row in enumerate(code) if row[1] == "cmp" and row[-1] == "#0x100")
+    jump = next(i for i, row in enumerate(code) if row[1] == "b.eq")
+    assert int(code[jump][-1], 16) == int(code[entry][0], 16)
+    loads = [row for row in code[first:jump] if row[1] == "ldr"]
+    assert sum(row[3] == "[sp," for row in loads) == stack_reads
+    assert sum(row[-1] == "#3]" and row[3] != "[sp," for row in loads) == 1
+    return body[entry:]
 
 
 def check_wide(folder, data, focus):
     middle = focus == "q8-middle"
     ahead = focus == "q8-ahead"
-    if ahead or middle:
+    tail = focus == "q8-tail"
+    if tail:
+        source = HERE / "q8-middle"
+        prior = json.loads((source / "run.json").read_text())
+        assert data["sources"] == prior["sources"]
+        assert data["compilers"]["previous"]["sha256"] == (
+            "6b6a12fec8f24012a9c2fa614dbd80e21febe7ba1de85fda455b5895dc6b4ce1"
+        )
+        assert data["binaries"]["previous"]["cpp"] == (
+            "d57fccf03825b40ff893ebe7bf895fa6d587a02d42b6780d72da9f785de17c49"
+        )
+        assert data["binaries"]["ftftlc"]["native"] == prior["binaries"]["ftftlc"]["native"]
+    elif ahead or middle:
         source = HERE.parents[1] / "study" / ("apple_compress" if middle else "apple_release")
         prior = json.loads((source / "run.json").read_text())
         assert data["sources"] == prior["sources"]
@@ -297,12 +334,18 @@ def check_wide(folder, data, focus):
         )
     else:
         old = (source / "loops.asm").read_text().split("\n\n")[0]
-        assert sections[1].splitlines()[2:] == old.splitlines()[2:]
+        previous = sections[1].splitlines()[2:]
+        if tail:
+            previous = check_dispatch(previous, 2)[:-4]  # Omit the repeat latch.
+        assert previous == old.splitlines()[2:]
     counts = {}
     for label, section in zip(COMPILERS, sections, strict=True):
         header, digest, *body = section.splitlines()
         assert header.startswith(f"; {label} |")
         assert digest == "; SHA-256 " + data["binaries"][label]["cpp"]
+        if tail and label == "ftftlc":
+            body = check_dispatch(body, 0)
+            check_middle(body, early_exit=True)
         ops = [line.split()[1] for line in body if line.startswith("0")]
         if ahead and label == "ftftlc":
             check_ahead(body)
@@ -310,7 +353,7 @@ def check_wide(folder, data, focus):
             check_middle(body)
         start = "ld1.16b" if "ld1.16b" in ops else "ldp"
         loop = ops[ops.index(start) : ops.index("b.ne") + 1]
-        if middle and label in ("ftftlc", "previous"):
+        if (middle or tail) and label in ("ftftlc", "previous"):
             # Compare register assignments and operands up to the relocated back edge.
             timed = [
                 row.split()[1:] for row in body[ops.index(start) : ops.index("b.ne")]
@@ -327,7 +370,7 @@ def check_wide(folder, data, focus):
             assert loop.count("ld1.16b") == 32 and loop.count("st1.16b") == 2
     assert counts == {
         "ftftlc": 1248,
-        "previous": 1248 if ahead or middle else 1576,
+        "previous": 1248 if ahead or middle or tail else 1576,
         "clang": 2816,
         "gcc": 2816,
     }
@@ -338,6 +381,7 @@ def render(folder, archived, focus):
         "q8": ("Q8", "Q8 store scheduling"),
         "q8-loads": ("Q8", "Q8 loads and cleanup"),
         "q8-wide": ("Q8", "Q8 four-register transfers"),
+        "q8-tail": ("Q8", "Q8 eight- and 31-block paths"),
         "q8-middle": ("Q8", "Q8 short inputs and cleanup"),
         "q8-ahead": ("Q8", "Q8 single block and load order"),
         "nginx_hash": ("NGINX hash", "NGINX header hashing"),
@@ -347,8 +391,8 @@ def render(folder, archived, focus):
     data = json.loads((folder / "run.json").read_text())
     check_inputs(data, archived, focus=focus)
     wide = focus == "q8-wide"
-    middle = focus == "q8-middle"
-    lengths = wide or middle or focus in ("q8-ahead", "q8-loads")
+    cleanup = focus in ("q8-middle", "q8-tail")
+    lengths = focus.startswith("q8-")
     if lengths:
         if archived and focus != "q8-loads":
             check_wide(folder, data, focus)
@@ -430,7 +474,7 @@ def render(folder, archived, focus):
         extra.extend(control_rows(folder, data, focus, title, archived))
     if lengths:
         extra.extend(length_rows(folder, data))
-    if middle:
+    if cleanup:
         extra.extend(length_rows(folder, data, cleanup=True))
     if archived and wide:
         extra.extend(gzip_repeat(folder, rebuild))
@@ -467,6 +511,13 @@ if __name__ == "__main__":
         "--local", action="store_true", help="summarize the local batch run"
     )
     studies = add_studies(parser)
+    studies.add_argument(
+        "--q8-tail",
+        action="store_const",
+        const="q8-tail",
+        dest="focus",
+        help="check the Q8 eight- and 31-block study",
+    )
     studies.add_argument(
         "--q8-middle",
         action="store_const",

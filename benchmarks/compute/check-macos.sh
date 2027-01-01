@@ -88,9 +88,11 @@ awk '
 build/ftftlc -O3 benchmarks/compute/kernels.cpp -o "$dir/q8-schedule"
 otool -tvV "$dir/q8-schedule" > "$dir/q8-schedule.s"
 awk '
-    $2 == "cmp" && $3 == "w1," && $4 == "#0x3" { short_test = NR }
+    $2 == "cmp" && $3 ~ /^w[0-9]+,$/ && $4 == "#0x3" { short_test = NR; count = $3 }
     $2 == "b.ls" && short_test == NR - 1 { direct = substr($3, 3) }
     groups == 11 && direct && $1 ~ (direct "$") { short_pair = 1 }
+    groups == 9 && $2 == "tst" && $3 == count && $4 == "#0x7" { eight = NR }
+    groups == 9 && $2 == "b.eq" && eight == NR - 1 { exact = 1 }
     groups >= 8 && $2 == "tbz" { tests[$4]++ }
     groups >= 8 && $2 == "tbnz" && $4 == "#0x0," { odd++ }
     $2 == "ld1.16b" && $NF == "#64" { reads++ }
@@ -101,6 +103,7 @@ awk '
         groups += 4
     }
     groups >= 8 && $2 == "ldp" && $3 ~ /^q/ {
+        if (groups == 8) paired++
         loads = (last_load == NR - 1 ? loads + 1 : 1)
         last_load = NR
     }
@@ -108,8 +111,8 @@ awk '
     $2 == "sdot.4s" { dots++ }
     dots && $2 == "addp.4s" { pairs++ }
     dots && $2 == "stp" && $3 ~ /^q/ {
-        if (groups != 8 || reads != 8 || loads || zeros != 8 || dots != 16 || pairs != 6) exit 1
-        reads = zeros = dots = pairs = 0
+        if (groups != 8 || reads != 4 || paired != 8 || zeros != 8 || dots != 16 || pairs != 6) exit 1
+        reads = loads = zeros = dots = pairs = 0
         groups++
     }
     dots && $2 == "str" && $3 ~ /^q/ {
@@ -131,7 +134,7 @@ awk '
         if (++tail == 2) exit
     }
     END {
-        if (!short_pair || !tests["#0x3,"] || !tests["#0x2,"] || !tests["#0x1,"] ||
+        if (!exact || !short_pair || !tests["#0x3,"] || !tests["#0x2,"] || !tests["#0x1,"] ||
             !odd || tail != 2) exit 1
     }
 ' "$dir/q8-schedule.s"
