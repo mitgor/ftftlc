@@ -247,7 +247,7 @@ The [recovery trials](recovery.csv) cover the seven lengths that cost extra cycl
 | Q8 dot | 17 | `7744d4a` | 44.6 | 41.7 | -6.5% |
 | Q8 dot | 33 | `7744d4a` | 77.3 | 75.4 | -2.4% |
 
-After the sustained run, the [native smoke test](merged.json) checked the merge with `18e9b4e` on main. The rebuilt compiler at `f80d686` produced all three timed executables byte for byte. The tables exclude smoke timings.
+After the sustained run, the [native smoke test](merged.json) checked the Windows and Apple updates through `6aa5f7f` on main. The rebuilt compiler at `08e52f4` produced all three timed executables byte for byte. The tables exclude smoke timings.
 
 ## Measurement conditions
 

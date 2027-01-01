@@ -590,7 +590,7 @@ The 71 lengths above compare against the pushed build. The [previous four-way ru
     if directory == RESULTS / "latest":
         comparison += """
 
-After the sustained run, the [native smoke test](merged.json) checked the merge with `18e9b4e` on main. The rebuilt compiler at `f80d686` produced all three timed executables byte for byte. The tables exclude smoke timings."""
+After the sustained run, the [native smoke test](merged.json) checked the Windows and Apple updates through `6aa5f7f` on main. The rebuilt compiler at `08e52f4` produced all three timed executables byte for byte. The tables exclude smoke timings."""
     if directory == RESULTS / "alignment":
         comparison += "\n\n" + boundary_trials(directory / "boundaries.csv")
         comparison += """
