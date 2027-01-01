@@ -31,6 +31,10 @@ In the rerun FTFTLC again recorded the lowest median CPU time, cycles and retire
 
 The [256-block comparison](merged/results.md#paired-q8-cpu-time-in-ns-per-call) measured 145.53 ns against 144.93 ns for prior main, 151.75 ns for Clang and 152.00 ns for GCC. CPU time rose 0.42% against prior main, with six wins in ten paired samples. Both FTFTLC builds used 345.77 cycles per call. CPU time remained 4.10% below Clang and 4.26% below GCC.
 
+### Final merge check
+
+The [final compiler build](https://github.com/mitgor/ftftlc/commit/a210be1d6f918543a6073e0defbe733006ee70db) picked up [PR #25](https://github.com/mitgor/ftftlc/pull/25) after timing. All 15 workloads passed the [correctness run](rebuild.json). The C++ worker for Q8 and Sobel and the C worker for SAD and both NGINX workloads match the integrated rerun byte for byte. The native worker for the other ten workloads now matches the [PR #25 study](../../../study/apple_runs/results.md). Its timings remain in that separate report. The final check verifies outputs and binary hashes only.
+
 ## What changed in the assembly
 
 The [kernel](../../compute/kernels.cpp) measures the integer dot products of llama.cpp Q8_0. Each result sums 32 signed byte products. Scaling, model evaluation and inference are outside the measurement. The [pass](../../../src/arch/a64/byte_windows.h) handles both signed and unsigned 32-byte dots with bounded counts and separate arrays.

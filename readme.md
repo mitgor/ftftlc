@@ -31,6 +31,8 @@ The short rows pool four rounds with rotating worker order. At 15 blocks the CPU
 
 In a [second 15-workload run](benchmarks/apple/q8-fifteen/merged/results.md) that included the [lookup and RGBA changes](study/apple_cursor/README.md), FTFTLC again led FTLC, Clang and GCC in median CPU time, cycles and retired instructions on **all 15 workloads**. Performance cores retired 99.946% of the included instructions. Both FTFTLC builds used 345.77 cycles at 256 blocks. In that run FTFTLC took 0.42% more CPU time than prior main and 4.10% less than Clang.
 
+The [final merge check](benchmarks/apple/q8-fifteen/README.md#final-merge-check) confirmed that the five compute workloads use the same binaries after PR #25. The other ten use the worker measured in the [PR #25 run](study/apple_runs/results.md).
+
 The [0.4.0 control](study/windows/results/release-macos.json) and [Apple build compared with 0.4.0](https://github.com/mitgor/ftftlc/commit/ebb4856fc572233397c0f1375a5fed0f84f1cc8e) include the same Q8 schedule. The [earlier comparison with PR #18](study/apple_groups/results.md) remains available.
 
 ## All 15 workloads on Windows and Apple Silicon

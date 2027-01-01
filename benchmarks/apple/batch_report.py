@@ -822,6 +822,19 @@ def finish_report(data, output, extra):
     return output + "\n".join(extra) + "\n"
 
 
+def check_rebuild(path, data):
+    rebuild = json.loads((path / "rebuild.json").read_text())
+    assert rebuild["smoke"] and set(rebuild["results"]) == set(NAMES)
+    for key in ("cpu", "os", "flags", "workers"):
+        assert rebuild[key] == data[key]
+    for name, result in rebuild["results"].items():
+        assert set(result) == set(LABELS)
+        for item in result.values():
+            assert item["max_error"] <= (1e-6 if name == "fluid" else 0)
+    assert all(data["sources"][k] == v for k, v in rebuild["sources"].items())
+    return rebuild
+
+
 def integrated_report(folder, focus, native_study):
     # The merge also picked up the lookup and compositing changes. Only
     # the native worker differs from the original Q8 comparison.
@@ -837,6 +850,12 @@ def integrated_report(folder, focus, native_study):
     for label in LABELS:
         if label != "ftftlc":
             assert data["compilers"][label] == study["compilers"][label]
+    if focus == "q8-fifteen":
+        # PR #25 landed after timing. Check the final build separately.
+        rebuild = check_rebuild(folder.parent, data)
+        latest = json.loads((HERE.parents[1] / "study/apple_runs/run.json").read_text())
+        expected["ftftlc"]["native"] = latest["binaries"]["ftftlc"]["native"]
+        assert rebuild["binaries"] == expected
     output, extra = standard_rows(
         folder, data, "Q8 after integration", "q8", "Q8", "../README.md"
     )
@@ -899,10 +918,7 @@ def render(folder, archived, focus):
             )
     if archived and (wide or focus == "sobel"):
         path = folder / "recheck" if wide else folder
-        rebuild = json.loads((path / "rebuild.json").read_text())
-        assert rebuild["smoke"] and set(rebuild["results"]) == set(NAMES)
-        for key in ("cpu", "os", "flags", "workers"):
-            assert rebuild[key] == data[key]
+        rebuild = check_rebuild(path, data)
         changed = {
             (label, worker)
             for label, files in data["binaries"].items()
@@ -910,11 +926,6 @@ def render(folder, archived, focus):
             if rebuild["binaries"][label][worker] != digest
         }
         assert changed == ({("ftftlc", "native")} if wide else set())
-        for name, result in rebuild["results"].items():
-            assert set(result) == set(LABELS)
-            for item in result.values():
-                assert item["max_error"] <= (1e-6 if name == "fluid" else 0)
-        assert all(data["sources"][k] == v for k, v in rebuild["sources"].items())
     output, extra = standard_rows(
         folder, data, study, focus, title, "README.md" if archived else None
     )
