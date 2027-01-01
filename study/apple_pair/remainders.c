@@ -48,6 +48,13 @@ int main(void) {
         output[2] != 32 || output[3] != 0x7e889922) return 3;
     if (kernels[1](3) != 3 || output[0] != 255 || output[1] != 128 * 127 * 32 ||
         output[2] != 255 * 255 * 32 || output[3] != 0x7e889922) return 4;
+    // A direct pair must stop before the third word. Check distinct
+    // high and low halves with both signed and unsigned products.
+    output[2] = 0x7e889922;
+    if (kernels[0](2) != 2 || output[0] != (U)-1 || output[1] != (U)(-128 * 127 * 32) ||
+        output[2] != 0x7e889922) return 7;
+    if (kernels[1](2) != 2 || output[0] != 255 || output[1] != 128 * 127 * 32 ||
+        output[2] != 0x7e889922) return 8;
     // A one-block call must write exactly one word, even at the
     // signed minimum or unsigned maximum product for every byte.
     output[1] = 0x7e889922;
