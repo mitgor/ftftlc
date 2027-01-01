@@ -99,6 +99,32 @@ struct Dots {
         return vec(loop, neon_vop(false, 2, 23), {x, y}, Ty::I32); // ADDP.4S
     }
 
+    // Four 32-byte blocks from each plane. Read A first, then consume
+    // B in two halves so the fourth load can reuse A's first registers.
+    Inst* stream_dots(IRBuilder& loop, Inst*& a, Inst*& b) const {
+        auto load_four = [&](Inst*& cursor, Inst** values) {
+            for (int i = 0; i < 4; ++i) values[i] = read_vector(loop, cursor, 16 * i);
+            cursor = loop.offset(cursor, 64);
+        };
+        Inst *x[8], *y[4], *acc[4];
+        load_four(a, x);
+        load_four(a, x + 4);
+        Inst* lo = nullptr;
+        for (int k : {0, 2}) {
+            load_four(b, y);
+            for (int i : {0, 1}) acc[k + i] = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
+            for (int h : {0, 1}) {
+                for (int i : {0, 1}) {
+                    Inst*& sum = acc[k + i];
+                    sum = vec(loop, enc, {sum, x[2 * (k + i) + h], y[2 * i + h]}, Ty::I32);
+                }
+                // Fill the gap between the last two dependent dot pairs.
+                if (k == 2 && !h) lo = reduce_pair(loop, acc[0], acc[1]);
+            }
+        }
+        return reduce_pair(loop, lo, reduce_pair(loop, acc[2], acc[3]));
+    }
+
     void store_dots(IRBuilder& loop, Inst* a, Inst* b, Inst* out, int j, int count = 4) const {
         // Start both planes' paired loads before clearing accumulators.
         // Four results need 16 input registers and four accumulators.
@@ -190,7 +216,6 @@ struct Dots {
         IRBuilder init(f, c.pre), loop(f, wide), rest(f, tail);
         // Use one result vector per trip for runs known to be short.
         const bool small = !sad && stride == 32 && bounded_by(15);
-        // 32 blocks use all nonnegative paired Q-load offsets through 992.
         // Only grow the loop with a proven capacity and no dynamic
         // alias check. A rejected alias check must always stay scalar.
         const bool large = target_os_macos && !sad && stride == 32 && capacity >= 64 && !bounded_by(31) &&
@@ -228,15 +253,22 @@ struct Dots {
         // halves of long SADs between two independent UDOT chains.
         const bool split = sad && stride >= 64 && !interleave_sad;
         const bool reverse_pairs = target_os_macos && sad && stride == 256;
-        // A 32-byte dot consumes two load pairs per result. Issue each
-        // completed vector before starting the next eight load pairs,
-        // so the allocator can reuse all four accumulators immediately.
-        // The range guard excludes writes into either input plane.
+        // The bounded macOS path can delay four result vectors until
+        // one 64-byte store. Keep the guarded path's immediate stores.
         const bool streaming = !sad && stride == 32;
         const bool paired_dots = a64_cortex_a76 && streaming;
         const int batch = reverse_pairs || paired_dots || (a64_cortex_a76 && split) ? 4 : min(stride / 16, 2);
         Inst* results[4];
-        for (int j = 0; j < group; j += 4) {
+        wide->stream_vectors = large;
+        Inst *pa = a, *pb = b, *next = out;
+        for (int j = 0; j < group; j += large ? 16 : 4) {
+            if (large) {
+                for (Inst*& result : results) result = stream_dots(loop, pa, pb);
+                for (int i = 0; i < 4; ++i)
+                    loop.store(Ty::V128, loop.offset(next, 16 * i), results[i])->set_align(1);
+                next = loop.offset(next, 64);
+                continue;
+            }
             if (streaming && !paired_dots) {
                 store_dots(loop, a, b, out, j);
                 continue;
@@ -312,9 +344,13 @@ struct Dots {
         if (!streaming)
             for (int i = 0; i < group / 4; ++i)
                 loop.store(Ty::V128, loop.offset(out, 16 * i), results[i])->set_align(1);
-        add_operand(a, loop.offset(a, group * stride));
-        add_operand(b, loop.offset(b, group * stride));
-        Inst* next = loop.offset(out, 4 * group);
+        if (!large) {
+            pa = loop.offset(a, group * stride);
+            pb = loop.offset(b, group * stride);
+            next = loop.offset(out, 4 * group);
+        }
+        add_operand(a, pa);
+        add_operand(b, pb);
         add_operand(out, next);
         loop.end(loop.cmp(Op::Ne, next, limit), wide, tail);
         tail->preds = {wide};
