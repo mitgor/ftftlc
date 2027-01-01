@@ -146,22 +146,22 @@ struct Batch {
             if (paired) {
                 // end is a nonzero multiple of four. Leave an odd number of
                 // quartets to the VEX loop so no new scalar cleanup is needed.
-                Block* eight = f.new_block();
-                IRBuilder test(f, check), loop(f, eight);
+                Block *setup = f.new_block(), *eight = f.new_block();
+                IRBuilder test(f, check), start(f, setup), loop(f, eight);
                 Inst* enabled = test.make(Op::And, Ty::I32, {flag, test.constant(Ty::I32, 1)});
                 Inst* odd = test.make(Op::And, Ty::I32, {end, test.constant(Ty::I32, 4)});
-                test.branch(test.cmp(Op::Ugt, enabled, odd), eight, fast);
+                test.branch(test.cmp(Op::Ugt, enabled, odd), setup, fast);
                 Inst* a = loop.make(Op::Phi, Ty::I64, {src});
                 Inst* out = loop.make(Op::Phi, Ty::I64, {dst});
                 // Place partial sums for dots 0..7 in the same order in
                 // both halves, so one extract and add finish all eight.
                 constexpr u32 order[] = {0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15};
-                Inst* index = test.before_terminator(check).make(Op::GlobalAddr, Ty::I64);
+                Inst* index = start.make(Op::GlobalAddr, Ty::I64);
                 set_imm(index, pool_constant(m, f, reinterpret_cast<const u8*>(order), sizeof(order)));
-                Inst* dots = loop.make(Op::VMem, Ty::V256, {a, high, index});
+                start.make(Op::VMem, Ty::None, {index, high})->imm = x86_vmem_dot_setup;
+                start.branch(nullptr, eight);
+                Inst* dots = loop.make(Op::VMem, Ty::None, {a, out});
                 dots->imm = x86_vmem_dot8 | u32(gap);
-                dots->mem = Ty::I32;
-                loop.store(Ty::V256, out, dots)->set_align(1);
                 add_operand(a, loop.offset(a, 8 * stride));
                 Inst* next = loop.offset(out, 32);
                 add_operand(out, next);

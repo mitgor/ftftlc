@@ -225,47 +225,70 @@ struct Expansion {
         add_operand(pos, out);
     }
 
+    // A whole vector can finish the loop when the only live result is
+    // the cursor after the last store, from either original latch.
+    Inst* final_cursor(Function& f) const {
+        Block* exit = triple->succs[1];
+        if (single->succs[1] != exit || exit == head || exit == triple || exit == single ||
+            exit->count_leading(Op::Phi) != 1) return nullptr;
+        Inst* phi = exit->insts[0];
+        for (Block* b : {single, triple})
+            if (phi->ops[pred_index(exit, b)] != cursor->ops[pred_index(head, b)]) return nullptr;
+        for (Inst* i : insts_of(f)) {
+            if (i->block == head || i->block == single || i->block == triple) continue;
+            for (usize k = 0; k < i->ops.size(); ++k) {
+                if (invariant(i->ops[k])) continue;
+                if (i != phi || (exit->preds[k] != triple && exit->preds[k] != single)) return nullptr;
+            }
+        }
+        return phi;
+    }
+
     void emit_compress(const Module& m, Function& f, Block* entry, Block* wide, Inst* n, const u8* member) {
         // A 64-entry lookup indexed by the low six bits stores one
         // membership bit per quarter of the byte alphabet. Repeated
         // bit and digit tables ignore adjacent bits from word shifts.
-        u8 data[16][64]{};
+        u8 data[4][64]{}, selectors[3][64]{};
         for (int i = 0; i < 256; ++i)
             if (member[i]) data[0][i & 63] |= u8(1 << (i >> 6));
         for (int i = 0; i < 64; ++i) {
             data[1][i] = u8(1 << (i & 3));
             data[2][i] = digits[i & 15];
             data[3][i] = prefix;
-            // Lay out 192 candidate bytes as three consecutive vectors.
-            // Each position indexes its source byte, selects the copy or
-            // high digit, inserts low digits, and keeps every first byte.
+            // The six low bits name the original byte. Bit 6 selects
+            // the high digit in VPERMI2B. Bit 7 forces a literal/prefix
+            // into the keep mask and is ignored by both byte permutes.
             for (int h = 0; h < 3; ++h) {
-                int j = 64 * h + i, at = 4 + 4 * h;
-                data[at][i] = u8(j / 3);
-                data[at + 1][i] = u8(j / 3 + (j % 3 == 1 ? 64 : 0));
-                data[at + 2][i] = j % 3 == 2 ? 255 : 0;
-                data[at + 3][i] = j % 3 == 0 ? 255 : 0;
+                int j = 64 * h + i;
+                selectors[h][i] = u8(j / 3 + (j % 3 == 0 ? 128 : j % 3 == 1 ? 64 : 0));
             }
         }
-        Block *fast = f.new_block(), *finish = f.new_block();
+        Block *setup = f.new_block(), *fast = f.new_block(), *finish = f.new_block();
         IRBuilder test(f, entry), loop(f, fast), rest(f, finish);
         Inst* addr = test.make(Op::GlobalAddr, Ty::I64);
         set_imm(addr, m.avx_vnni_flag);
         Inst* features = test.load(Ty::I32, Ty::I32, addr);
         Inst* enabled = test.make(Op::And, Ty::I32, {features, test.constant(Ty::I32, 2)});
-        // Leave at least one iteration for the original scalar latches
-        // to compute all live exit values, including the final cursor.
-        Inst* limit = test.make(Op::And, Ty::I64, {test.offset(n, -1), test.constant(Ty::I64, -64)});
+        // Otherwise retain a scalar iteration to compute all live values.
+        Inst* result = final_cursor(f);
+        Inst* count = result ? n : test.offset(n, -1);
+        Inst* limit = test.make(Op::And, Ty::I64, {count, test.constant(Ty::I64, -64)});
         Inst* stop = WordLoops::plus(test, src, limit);
-        Inst* table = test.make(Op::GlobalAddr, Ty::I64);
-        set_imm(table, pool_constant(m, f, &data[0][0], sizeof(data)));
         Inst* use = test.cmp(Op::Ne, enabled, test.constant(Ty::I32, 0));
         Inst* enough = test.cmp(Op::Ne, limit, test.constant(Ty::I64, 0));
-        test.end(test.make(Op::And, Ty::I32, {use, enough}), fast, wide);
-        fast->preds = {entry, fast};
+        test.end(test.make(Op::And, Ty::I32, {use, enough}), setup, wide);
+        setup->preds = {entry};
+        IRBuilder start(f, setup);
+        Inst* table = start.make(Op::GlobalAddr, Ty::I64);
+        set_imm(table, pool_constant(m, f, &data[0][0], sizeof data));
+        Inst* index = start.make(Op::GlobalAddr, Ty::I64);
+        set_imm(index, pool_constant(m, f, &selectors[0][0], sizeof selectors));
+        start.make(Op::VMem, Ty::None, {table, index})->imm = x86_vmem_expand_setup;
+        start.end(nullptr, fast);
+        fast->preds = {setup, fast};
         Inst* p = loop.make(Op::Phi, Ty::I64, {src});
         Inst* out = loop.make(Op::Phi, Ty::I64, {dst});
-        Inst* next = loop.make(Op::VMem, Ty::I64, {p, out, table});
+        Inst* next = loop.make(Op::VMem, Ty::I64, {p, out});
         next->imm = x86_vmem_expand;
         Inst* end = loop.offset(p, 64);
         add_operand(p, end);
@@ -274,8 +297,12 @@ struct Expansion {
         finish->preds = {fast};
         Inst* len = rest.make(Op::Sub, Ty::I64, {next, dst});
         add_operand(iv, rest.make(Op::Trunc, Ty::I32, {limit}));
-        add_operand(cursor, rest.make(Op::Trunc, Ty::I32, {len}));
-        rest.branch(nullptr, head);
+        Inst* size = rest.make(Op::Trunc, Ty::I32, {len});
+        add_operand(cursor, size);
+        if (result) {
+            add_operand(result, size);
+            rest.branch(rest.cmp(Op::Ne, limit, n), head, result->block);
+        } else rest.branch(nullptr, head);
     }
 
     void emit(const Module& m, Function& f, const u8* member) {
