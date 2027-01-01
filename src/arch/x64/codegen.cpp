@@ -7165,6 +7165,46 @@ class FuncGen : public FuncAlloc<FuncGen> {
         a_.rr({0xFF}, call_or_jmp, R11, false);
     }
 
+    // Keep ZMM temporaries local to this operation. Ordinary YMM spills
+    // and reloads in the enclosing function must stay valid on AVX2.
+    void emit_dot8(Reg base, i32 gap, Reg high, Reg d) {
+        constexpr Reg bias = ZMM16, minus = ZMM17;
+        a_.evex_rr(2, 1, 0x58, bias, 0, high, 2); // vpbroadcastd
+        a_.evex_rr(3, 1, 0x25, minus, minus, minus, 2);
+        a_.byte(0xff); // vpternlogd all ones
+        for (int k = 0; k < 4; ++k) {
+            Reg acc = Reg(ZMM16 + 2 + k), x = Reg(ZMM16 + 6 + k), y = Reg(ZMM16 + 10 + k);
+            a_.vmovdqu64_rm(y, Mem{base, NoReg, 1, gap + 64 * k});
+            a_.evex_rm(1, 1, 0xef, x, bias, Mem{base, NoReg, 1, 64 * k}, 2, false, 64);
+            // Same exact signed correction as the VEX loop, two dots per register.
+            a_.evex_rr(2, 1, 0x04, acc, bias, y, 2); // vpmaddubsw
+            a_.evex_rr(1, 1, 0xf5, acc, acc, minus, 2); // vpmaddwd
+            a_.evex_rr(2, 1, 0x50, acc, x, y, 2); // vpdpbusd
+        }
+        auto pairs = [&](int x, int y) {
+            for (int k = 0; k < 2; ++k) {
+                a_.evex_rr(1, 0, 0xc6, ZMM16 + 6 + k, x, y, 2); // vshufps
+                a_.byte(k ? 0xdd : 0x88);
+            }
+            a_.evex_rr(1, 1, 0xfe, x, ZMM16 + 6, ZMM16 + 7, 2);
+        };
+        constexpr int a = ZMM16 + 2, b = a + 1, c = b + 1;
+        pairs(a, b);
+        pairs(c, c + 1);
+        pairs(a, c);
+        // Lanes now contain the low and high halves of the even dots,
+        // followed by the same halves of the odd dots. Interleave and add.
+        a_.evex_rr(3, 1, 0x3b, a, 0, b, 2, true); // vextracti64x4
+        a_.byte(1);
+        a_.evex_rr(1, 1, 0x62, c, a, b, 1); // vpunpckldq
+        a_.evex_rr(1, 1, 0x6a, c + 1, a, b, 1); // vpunpckhdq
+        for (int k = 0; k < 2; ++k) {
+            a_.evex_rr(3, 1, 0x43, a + k, c, c + 1, 1); // vshufi32x4
+            a_.byte(k ? 3 : 0);
+        }
+        a_.evex_rr(1, 1, 0xfe, d, a, b, 1);
+    }
+
     void inst_body(Inst* i, Block* next) {
         bool w = i->ty == Ty::I64;
         if (calls(i)) k1_val_ = nullptr;
@@ -7498,6 +7538,14 @@ class FuncGen : public FuncAlloc<FuncGen> {
             }
             case Op::VToInt: vec_to_int(i); return;
             case Op::VMem: {
+                if ((i->imm & ~i64(0xffffffffu)) == x86_vmem_dot8) {
+                    Reg base = get_gpr(i->ops[0], GTmp);
+                    Reg high = get_xmm(i->ops[1], XTmp);
+                    Reg d = dest(i, XS);
+                    emit_dot8(base, i32(i->imm), high, d);
+                    finish(i, d);
+                    return;
+                }
                 if (i->ops.size() == 1) {
                     MemRef mr = mem_of(i->ops[0], GTmp);
                     static const int hint[4] = {0, 3, 2, 1};
@@ -8541,6 +8589,7 @@ void Executable::begin(IR::Module& m) {
             IR::Global flag;
             flag.name = ".avx_vnni";
             flag.size = flag.align = 4;
+            m.dispatch_zmm_dots = opts_.dispatch_zmm_dots;
             m.avx_vnni_flag = i32(m.globals.size());
             m.globals.push_back(std::move(flag));
         }
@@ -8759,6 +8808,32 @@ static void init_avx_vnni(Image& img, const Module& m) {
     usize skip = a.jcc(CB);
     cpuid(1);
     a.alu_ri(Alu::And, RAX, 1 << 4, false);
+    if (m.dispatch_zmm_dots) {
+        // Bit 4 permits VEX dots. Bit 0 additionally permits paired ZMM
+        // dots only when the OS saves opmask and the complete ZMM state.
+        a.mov_rr(R8, RAX, false);
+        usize no_vex = a.jcc(CE);
+        cpuid(0);
+        constexpr i32 required = i32(0xc0010000u); // AVX512F, BW, VL
+        a.alu_ri(Alu::And, RBX, required, false);
+        a.alu_ri(Alu::Cmp, RBX, required, false);
+        usize no_zmm = a.jcc(CNE);
+        a.test_ri(RCX, 1 << 11); // AVX512_VNNI
+        usize no_dot = a.jcc(CE);
+        a.mov_r_i32(RAX, 1);
+        a.byte(0x0F), a.byte(0xA2);
+        a.test_ri(RCX, 1 << 27); // OSXSAVE
+        usize no_os = a.jcc(CE);
+        a.mov_r_i32(RCX, 0);
+        a.byte(0x0F), a.byte(0x01), a.byte(0xD0); // XGETBV
+        a.alu_ri(Alu::And, RAX, 0xe6, false);
+        a.alu_ri(Alu::Cmp, RAX, 0xe6, false);
+        usize no_state = a.jcc(CNE);
+        a.alu_ri(Alu::Or, R8, 1, false);
+        for (usize p : {no_vex, no_zmm, no_dot, no_os, no_state})
+            a.patch32(p, u32(a.pos() - (p + 4)));
+        a.mov_rr(RAX, R8, false);
+    }
     a.mov_mr(Mem{NoReg, NoReg, 1, 0}, RAX, 4);
     img.add_abs({u32(a.last_abs_disp), m.avx_vnni_flag, 0, false});
     a.patch32(skip, u32(a.pos() - (skip + 4)));

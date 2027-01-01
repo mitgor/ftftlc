@@ -95,7 +95,7 @@ struct Differences {
             // This also covers either range crossing the tag boundary.
             // Their combined length is below 2^34 bytes.
             i64 bias = 8 * w.count - 1;
-            auto setup = target_has_x86_vector_ops ? ib : invariant_setup(ib, w.c.pre, stride);
+            auto setup = invariant_setup(ib, w.c.pre, stride);
             Inst* limit = setup.offset(plus(setup, stride, stride), w.count + first.hi - first.lo + bias);
             Inst* delta = ib.make(Op::Sub, Ty::I64, {out, p});
             Inst* offset = ib.offset(delta, bias);
@@ -148,26 +148,25 @@ struct Differences {
         }
         Inst* twice = nullptr;
         usize seed[2] = {terms.size(), terms.size()};
-        if constexpr (!avx) {
-            bool doubled[2]{};
-            for (usize t = 0; t < terms.size(); ++t) {
-                if (!terms[t].load) continue;
-                for (int k = 0; k < 2; ++k) {
-                    if (terms[t].coeff[k] == 1) seed[k] = t;
-                    doubled[k] |= terms[t].coeff[k] == 2;
-                }
+        bool doubled[2]{};
+        for (usize t = 0; t < terms.size(); ++t) {
+            if (!terms[t].load) continue;
+            for (int k = 0; k < 2; ++k) {
+                if (terms[t].coeff[k] == 1) seed[k] = t;
+                doubled[k] |= terms[t].coeff[k] == 2;
             }
-            for (int k = 0; k < 2; ++k)
-                if (!doubled[k]) seed[k] = terms.size();
-            if (doubled[0] || doubled[1]) {
-                auto setup = invariant_setup(init, c.pre);
-                twice = setup.make(Op::Splat, Ty::V128, {setup.constant(Ty::I32, 2)});
-                twice->mem = Ty::I16;
-            }
+        }
+        for (int k = 0; k < 2; ++k)
+            if (!doubled[k]) seed[k] = terms.size();
+        if (!avx && (doubled[0] || doubled[1])) {
+            auto setup = invariant_setup(init, c.pre);
+            twice = setup.make(Op::Splat, Ty::V128, {setup.constant(Ty::I32, 2)});
+            twice->mem = Ty::I16;
         }
         Inst* coeffs[2]{};
         bool scaled[12]{};
         if (packed) {
+            auto setup = invariant_setup(init, c.pre);
             // VPMADDUBSW with [1,-1] or [2,-2] forms one signed
             // difference per pair. Its magnitude is at most 510.
             for (usize t = 0; t < terms.size(); ++t) {
@@ -176,7 +175,7 @@ struct Differences {
                 Inst*& v = coeffs[scaled[t]];
                 if (v) continue;
                 i32 bits = scaled[t] ? i32(0xfe02fe02) : i32(0xff01ff01);
-                v = init.make(Op::Splat, Ty::V256, {init.constant(Ty::I32, bits)});
+                v = setup.make(Op::Splat, Ty::V256, {setup.constant(Ty::I32, bits)});
                 v->mem = Ty::I32;
             }
         }
@@ -227,8 +226,8 @@ struct Differences {
                 Inst* sums[2]{};
                 for (int k = 0; k < 2; ++k) {
                     // With a positive unit term to seed the sum, finish
-                    // subtractions before the doubled terms. Both output
-                    // MLAs can then feed ZIP directly.
+                    // subtractions before the doubled terms. This keeps
+                    // the last packed products off the subtraction chain.
                     bool seeded = seed[k] < terms.size();
                     if (seeded) sums[k] = delta[h][seed[k]];
                     int first = seeded ? -1 : 1;

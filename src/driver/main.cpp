@@ -239,6 +239,7 @@ struct Options {
     String predefs;
     Vec<Pair<String, String>> macro_prefix_map;
     bool dispatch_avx_vnni = false;
+    bool dispatch_zmm_dots = false;
     u64 isa = 0;
     u64 max_memory = 0;
     i64 c_stdc_version = 202311;
@@ -1482,6 +1483,7 @@ Options parse_args(int argc, char** argv) {
     if constexpr (Ftl::target_is_x64) {
         o.isa = isa.bits();
         o.dispatch_avx_vnni = !(isa.off & AvxVnni);
+        o.dispatch_zmm_dots = !(isa.off & (Avx512 | Avx512Vnni));
         o.predefs += isa.extra_predefs();
     }
     if (!level_given && !o.link.debug) {
@@ -3621,6 +3623,7 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     Backend::CodegenOptions co;
     co.optimize = opt.opt_level > 0;
     co.isa = opt.isa;
+    co.dispatch_zmm_dots = opt.dispatch_zmm_dots;
     co.dispatch_avx_vnni = opt.dispatch_avx_vnni && opt.opt_level >= 3;
     co.debug = opt.link.debug, co.input = opt.input, co.cxx = cxx;
     co.symbols = opt.assembly;

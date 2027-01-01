@@ -119,8 +119,8 @@ struct Expansion {
         }
         // Every remaining input produces at least one byte. Leave three
         // or more scalar iterations to overwrite all extra store bytes.
-        constexpr int width = target_is_x64 ? 4 : 8;
-        constexpr int step = target_is_x64 ? 16 : width;
+        constexpr int width = 8;
+        constexpr int step = target_is_x64 ? 32 : width;
         Block* wide = f.new_block();
         pre->take_last();
         IRBuilder init(f, pre), loop(f, wide);
@@ -133,29 +133,25 @@ struct Expansion {
         auto fits = init.cmp(Op::Ule, bound, init.constant(Ty::I32, 0x55555555));
         safe = init.make(Op::And, Ty::I32, {safe, init.make(Op::And, Ty::I32, {fits, enough})});
         Inst* limit = init.make(Op::And, Ty::I64, {init.offset(n, -3), init.constant(Ty::I64, -step)});
-        // A running pointer on both architectures lets the final input
-        // load absorb the advance on ARM64. Keep the output pointer in
-        // the loop on ARM64 to allow base-only stores.
+        // Use running pointers for base-only stores. The bounds above
+        // guarantee that the final output distance still fits in 32 bits.
         Inst* stop = plus(init, src, limit);
         Inst* done = init.make(Op::Trunc, Ty::I32, {limit});
-        constexpr Ty cursor_ty = target_is_x64 ? Ty::I32 : Ty::I64;
-        Inst* start = target_is_x64 ? init.constant(Ty::I32, 0) : dst;
         init.end(safe, wide, head);
         wide->preds = {pre, wide};
         Inst* j = loop.make(Op::Phi, Ty::I64, {src});
-        Inst* pos = loop.make(Op::Phi, cursor_ty, {start});
+        Inst* pos = loop.make(Op::Phi, Ty::I64, {dst});
         Inst* out = pos;
-        Inst* shift = loop.constant(cursor_ty, 24);
+        Inst* shift = loop.constant(Ty::I64, 24);
         auto store = [&](Inst* index, Inst* word) {
-            Inst* addr = target_is_x64 ? plus(loop, dst, loop.make(Op::ZExt, Ty::I64, {index})) : index;
-            loop.store(Ty::I32, addr, word)->set_align(1);
+            loop.store(Ty::I32, index, word)->set_align(1);
         };
         // With a seven-bit last digit, each low 24-bit payload is
         // below 2^23. Adding two cannot carry into their length byte.
         bool no_carry = true;
         for (int k = 0; k < 16; ++k) no_carry &= digits[k] < 128;
-        // Keep only four pending table entries on Windows. The last
-        // scalar iterations overwrite any excess bytes in the last store.
+        // Issue eight independent table lookups before consuming their
+        // lengths. Keep separate zero-extending byte loads on x64.
         for (int block = 0; block < step; block += width) {
             Inst* words[width];
             Inst* chunk = nullptr;
@@ -183,8 +179,8 @@ struct Expansion {
             }
             for (int k = 0; k < width; k += 2) {
                 auto length = [&](Inst* v) {
-                    if constexpr (!target_is_x64) v = loop.make(Op::ZExt, Ty::I64, {v});
-                    return loop.make(Op::Shr, cursor_ty, {v, shift});
+                    v = loop.make(Op::ZExt, Ty::I64, {v});
+                    return loop.make(Op::Shr, Ty::I64, {v, shift});
                 };
                 // Shift the first word after its store on x64 so the
                 // destructive shift can reuse the same register.
@@ -195,31 +191,31 @@ struct Expansion {
                     both = length(sum);
                 } else {
                     Inst* b = length(words[k + 1]);
-                    both = loop.make(Op::Add, cursor_ty, {a, b});
+                    both = loop.make(Op::Add, Ty::I64, {a, b});
                 }
                 if constexpr (target_is_x64) {
                     store(out, words[k]);
                     if (!a) a = length(words[k]);
                 }
-                Inst* second = loop.make(Op::Add, cursor_ty, {out, a});
+                Inst* second = loop.make(Op::Add, Ty::I64, {out, a});
                 if constexpr (!target_is_x64) store(out, words[k]);
                 store(second, words[k + 1]);
-                out = loop.make(Op::Add, cursor_ty, {out, both});
+                out = loop.make(Op::Add, Ty::I64, {out, both});
             }
         }
         Inst* next = loop.offset(j, step);
         add_operand(j, next);
         add_operand(pos, out);
-        Block* finish = target_is_x64 ? head : f.new_block();
+        Block* finish = f.new_block();
         loop.end(loop.cmp(Op::Ne, next, stop), wide, finish);
-        if constexpr (!target_is_x64) {
+        {
             finish->preds = {wide};
             IRBuilder rest(f, finish);
             Inst* distance = rest.make(Op::Sub, Ty::I64, {out, dst});
             out = rest.make(Op::Trunc, Ty::I32, {distance});
             rest.end(nullptr, head);
         }
-        head->preds.push_back(target_is_x64 ? wide : finish);
+        head->preds.push_back(finish);
         add_operand(iv, done);
         add_operand(cursor, out);
     }

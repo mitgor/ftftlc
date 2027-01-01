@@ -87,6 +87,15 @@ struct Batch {
         return true;
     }
 
+    bool can_pair(const Module& m, Function& f) const {
+        // Keep the high vector register bank private to the guarded operation.
+        if (!m.dispatch_zmm_dots || m.avx512 || f.avx512_target || gap > INT32_MAX - 192)
+            return false;
+        for (Inst* i : insts_of(f))
+            if (i->ty == Ty::V512 || (i->op == Op::VOp && (i->imm & vop_evex))) return false;
+        return true;
+    }
+
     void emit(const Module& m, Function& f) {
         Block *wide = f.new_block(), *tail = f.new_block();
         c.pre->take_last();
@@ -136,7 +145,28 @@ struct Batch {
             Inst* addr = choose.make(Op::GlobalAddr, Ty::I64);
             set_imm(addr, m.avx_vnni_flag);
             Inst* flag = choose.load(Ty::I32, Ty::I32, addr);
-            choose.branch(choose.cmp(Op::Ne, flag, choose.constant(Ty::I32, 0)), fast, wide);
+            bool paired = can_pair(m, f);
+            Block* check = paired ? f.new_block() : fast;
+            choose.branch(choose.cmp(Op::Ne, flag, choose.constant(Ty::I32, 0)), check, wide);
+            if (paired) {
+                // end is a nonzero multiple of four. Leave an odd number of
+                // quartets to the VEX loop so no new scalar cleanup is needed.
+                Block* eight = f.new_block();
+                IRBuilder test(f, check), loop(f, eight);
+                Inst* enabled = test.make(Op::And, Ty::I32, {flag, test.constant(Ty::I32, 1)});
+                Inst* odd = test.make(Op::And, Ty::I32, {end, test.constant(Ty::I32, 4)});
+                test.branch(test.cmp(Op::Ugt, enabled, odd), eight, fast);
+                Inst* a = loop.make(Op::Phi, Ty::I64, {src});
+                Inst* out = loop.make(Op::Phi, Ty::I64, {dst});
+                Inst* dots = loop.make(Op::VMem, Ty::V256, {a, high});
+                dots->imm = x86_vmem_dot8 | u32(gap);
+                dots->mem = Ty::I32;
+                loop.store(Ty::V256, out, dots)->set_align(1);
+                add_operand(a, loop.offset(a, 8 * stride));
+                Inst* next = loop.offset(out, 32);
+                add_operand(out, next);
+                loop.branch(loop.cmp(Op::Ne, next, limit), eight, tail);
+            }
         } else {
             init.end(safe, wide, c.body);
             wide->preds = {c.pre};
