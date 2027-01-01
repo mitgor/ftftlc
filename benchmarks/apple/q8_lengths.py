@@ -1,5 +1,6 @@
 """Check every legal Q8 prefix and measure the cleanup paths on Apple Silicon."""
 
+import argparse
 import ctypes
 import gzip
 import json
@@ -17,6 +18,7 @@ from standard import fixtures
 
 COMPILERS = ("ftftlc", "previous", "clang", "gcc")
 LENGTHS = (1, 2, 3, 31, 255, 256)
+CLEANUP = (4, 8, 12, 15)
 
 
 def prefixes(data):
@@ -29,6 +31,13 @@ def prefixes(data):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--cleanup", action="store_true", help="measure 4, 8, 12 and 15 blocks separately"
+    )
+    cleanup = parser.parse_args().cleanup
+    lengths = CLEANUP if cleanup else LENGTHS
+    output_name = "cleanup.json" if cleanup else "lengths.json"
     if not __debug__ or sys.platform != "darwin":
         sys.exit("Run on Apple Silicon with assertions enabled")
     data = json.loads((DEST / "run.json").read_text())
@@ -48,7 +57,7 @@ def main():
                 [(workers / "ftftlc").resolve()], cwd=tmp, input=b"1\n0\n"
             )
             assert int(count) == n and output.read_bytes() == expected, n
-            if n in LENGTHS:
+            if n in lengths:
                 name = f"q8_{n}"
                 (run.F / (name + ".bin")).write_bytes(raw)
                 (run.F / (name + ".ref")).write_bytes(expected)
@@ -70,7 +79,7 @@ def main():
                 )
                 (DEST / (name + ".json.gz")).write_bytes(compressed)
                 extra["batches"][name] = run.sha(compressed)
-    (DEST / "lengths.json").write_text(json.dumps(extra, indent=2) + "\n")
+    (DEST / output_name).write_text(json.dumps(extra, indent=2) + "\n")
 
 
 if __name__ == "__main__":

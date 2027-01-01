@@ -16,12 +16,13 @@ The [standard suite](benchmarks/README.md#standard-native-suite) runs **15 workl
 
 ### Apple M4 Max Q8 after 0.3.0
 
-The [load scheduling run](benchmarks/apple/q8-ahead/results.md) measured lower median CPU time, cycles and retired instructions for FTFTLC than for FTLC, Apple Clang and GCC on **all 15 workloads**. The [Q8 assembly study](benchmarks/apple/q8-ahead/README.md) compares the new build with [9d5240b](https://github.com/mitgor/ftftlc/commit/9d5240b000f25fa56f429a6f2f67fd72b4cab8e6).
+In the [latest standard run](benchmarks/apple/q8-middle/results.md), FTFTLC recorded lower median process CPU time, cycles and retired instructions than FTLC, Apple Clang and GCC on **all 15 workloads**. The [Q8 assembly study](benchmarks/apple/q8-middle/README.md) compares this build with [main after PR #15](https://github.com/mitgor/ftftlc/commit/3d0c618d47437f431a88fa7300d4323a087e67d2).
 
-* At **256 blocks**, starting the next input load early reduced CPU time from 109.28 to **107.73 ns**, against 112.84 ns for Clang and 112.29 ns for GCC. The new build used fewer cycles in all ten paired samples.
-* At **one block**, a direct path cut the median from 6.03 to **3.01 cycles** in the [separate length tests](benchmarks/apple/q8-ahead/results.md#q8-by-block-count). It took 1.02 ns against 1.36 ns for both Clang and GCC.
+* At **256 blocks**, FTFTLC measured **99.93 ns**, against 105.44 ns for Clang and 104.34 ns for GCC. Prior FTFTLC took 99.98 ns. The full loop retained the [staggered loads](benchmarks/apple/q8-ahead/README.md) and [16-block entry point](study/apple_compress/README.md#q8).
+* At **two blocks**, a direct pair reduced the median from 6.03 to **4.02 cycles**, against 5.03 cycles for both Clang and GCC. One block held at 3.02 cycles. At three blocks, CPU time fell by 10.09% from prior FTFTLC.
+* At **31 blocks**, FTFTLC still took 2.15% longer than Clang and 1.40% longer than GCC. The [cleanup measurements](benchmarks/apple/q8-middle/results.md#q8-cleanup-groups) show a 4.67% slowdown at eight blocks versus prior FTFTLC and gains at 12 and 15. All 256 nonempty prefixes passed verification.
 
-The Windows and Apple comparison below uses the separate PR #15 Apple measurements. The merged compiler combines the one-block shortcut and staggered loads with PR #15’s 16-block entry point. The combined Apple build passed all 256 length checks. The two timing studies cover their respective builds.
+The Windows and Apple comparison below uses the separate PR #15 Apple measurements.
 
 ## All 15 workloads on Windows and Apple Silicon
 
