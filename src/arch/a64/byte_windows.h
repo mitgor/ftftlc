@@ -504,10 +504,9 @@ struct Dots {
         add_operand(c.iv, index);
     }
 
-    // Each half has its own entry. Stop lookahead at the boundary
-    // so the last trip reads exactly the requested inputs.
-    void stream_group(IRBuilder& ib, Inst*& a, Inst*& b, Inst* out) const {
-        constexpr int count = 16;
+    // Stop lookahead at the last quartet of a full half or the
+    // three quartets preceding the final triple.
+    void stream_group(IRBuilder& ib, Inst*& a, Inst*& b, Inst* out, int count) const {
         Inst *x[2][4], *results[4];
         load_four(ib, a, x[0]);
         for (int i = 0; i < count; i += 4)
@@ -657,7 +656,7 @@ struct Dots {
             // Enter the second half directly for odd multiples of 16.
             // This leaves at most 15 blocks without duplicating any dots.
             wide->stream_vectors = last->stream_vectors = true;
-            stream_group(loop, pa, pb, next);
+            stream_group(loop, pa, pb, next, 16);
             next = loop.offset(next, 64);
             loop.branch(nullptr, last);
             last->preds = {dispatch, wide};
@@ -665,7 +664,7 @@ struct Dots {
             pa = half.make(Op::Phi, Ty::I64, {src, pa});
             pb = half.make(Op::Phi, Ty::I64, {second, pb});
             next = half.make(Op::Phi, Ty::I64, {dst, next});
-            stream_group(half, pa, pb, next);
+            stream_group(half, pa, pb, next, 16);
             next = half.offset(next, 64);
         }
         Block* partial = halves ? f.new_block() : nullptr;
@@ -756,12 +755,28 @@ struct Dots {
         if (halves) partial->preds = {wide};
         if (large || long_sad) {
             fallback->preds = {head};
-            rest.branch(rest.cmp(Op::Ult, end, c.bound), fallback, c.exit);
-            if (stream) stream_tail(f, fallback, end, limit);
-            else if (halves) {
-                dot_tail(f, fallback, end, limit);
-                partial_half(f, partial, end, a, b, out);
-            } else sad_quartets(f, fallback, end, limit, ones);
+            if (stream) {
+                // Check only after a full half with more input. The longest
+                // remainder can keep the live stream cursors through twelve
+                // results, then finish three without another count test.
+                Block *check = f.new_block(), *longest = f.new_block();
+                rest.branch(rest.cmp(Op::Ult, end, c.bound), check, c.exit);
+                IRBuilder test(f, check), finish(f, longest);
+                Inst* mask = test.constant(Ty::I32, step - 1);
+                Inst* rem = test.make(Op::And, Ty::I32, {c.bound, mask});
+                test.branch(test.cmp(Op::Eq, rem, mask), longest, fallback);
+                longest->stream_vectors = true;
+                stream_group(finish, pa, pb, next, 12);
+                store_dots(finish, pa, pb, finish.offset(next, 48), 0, 3);
+                finish.branch(nullptr, c.exit);
+                stream_tail(f, fallback, end, limit);
+            } else {
+                rest.branch(rest.cmp(Op::Ult, end, c.bound), fallback, c.exit);
+                if (halves) {
+                    dot_tail(f, fallback, end, limit);
+                    partial_half(f, partial, end, a, b, out);
+                } else sad_quartets(f, fallback, end, limit, ones);
+            }
             if (direct) {
                 // Add this predecessor after finish_dot has removed the back edge.
                 IRBuilder pair(f, direct);

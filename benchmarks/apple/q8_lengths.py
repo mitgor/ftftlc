@@ -19,6 +19,7 @@ from standard import fixtures
 COMPILERS = ("ftftlc", "previous", "clang", "gcc")
 LENGTHS = (1, 2, 3, 31, 255, 256)
 CLEANUP = (4, 8, 12, 15)
+GENERATIONS = (8, 31, 256)
 
 
 def prefixes(data):
@@ -32,23 +33,45 @@ def prefixes(data):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--cleanup", action="store_true", help="measure 4, 8, 12 and 15 blocks separately"
     )
-    cleanup = parser.parse_args().cleanup
-    lengths = CLEANUP if cleanup else LENGTHS
-    output_name = "cleanup.json" if cleanup else "lengths.json"
+    mode.add_argument(
+        "--before",
+        type=Path,
+        help="include an older C++ worker for a separate 8, 31 and 256 comparison",
+    )
+    args = parser.parse_args()
     if not __debug__ or sys.platform != "darwin":
         sys.exit("Run on Apple Silicon with assertions enabled")
+    lengths = CLEANUP if args.cleanup else LENGTHS
+    output_name = "cleanup.json" if args.cleanup else "lengths.json"
+    dest = DEST
+    if args.before:
+        lengths = GENERATIONS
+        dest = DEST / "generations"
+        dest.mkdir(exist_ok=True)
+        output_name = "run.json"
     data = json.loads((DEST / "run.json").read_text())
     check_inputs(data, archived=False, focus="q8")
     workers = OUT / "cpp"
     binaries = {k: run.sha((workers / k).read_bytes()) for k in COMPILERS}
     assert binaries == {k: data["binaries"][k]["cpp"] for k in COMPILERS}
-    extra = {"binaries": binaries, "inputs": {}, "results": {}, "batches": {}}
     run.snapshot = ctypes.CDLL(str(OUT / "counters.dylib")).snapshot
     with TemporaryDirectory(dir=DEST) as tmp:
         run.F = Path(tmp)
+        if args.before:
+            # Keep the regular workers and their job directories untouched.
+            paths = {k: workers / k for k in COMPILERS}
+            paths["before"] = args.before
+            binaries["before"] = run.sha(args.before.read_bytes())
+            workers = run.F / "workers"
+            workers.mkdir()
+            for k, path in paths.items():
+                (workers / k).symlink_to(path.resolve())
+                (workers / ("job-" + k)).mkdir()
+        extra = {"binaries": binaries, "inputs": {}, "results": {}, "batches": {}}
         for n, raw, expected in prefixes(data):
             (run.F / "input.bin").write_bytes(raw)
             output = run.F / "output.bin"
@@ -63,12 +86,12 @@ def main():
                 (run.F / (name + ".ref")).write_bytes(expected)
                 extra["inputs"][name] = [run.sha(raw), run.sha(expected)]
         print("Verified 256 Q8 lengths", flush=True)
-        with ThreadPoolExecutor(len(COMPILERS)) as pool:
+        with ThreadPoolExecutor(len(binaries)) as pool:
             for name in extra["inputs"]:
-                barrier = Barrier(len(COMPILERS))
+                barrier = Barrier(len(binaries))
                 jobs = {
                     k: pool.submit(measure, name, k, workers, barrier)
-                    for k in COMPILERS
+                    for k in binaries
                 }
                 extra["results"][name] = {k: job.result()[0] for k, job in jobs.items()}
                 rows = {k: job.result()[1] for k, job in jobs.items()}
@@ -77,9 +100,9 @@ def main():
                     compresslevel=5,
                     mtime=0,
                 )
-                (DEST / (name + ".json.gz")).write_bytes(compressed)
+                (dest / (name + ".json.gz")).write_bytes(compressed)
                 extra["batches"][name] = run.sha(compressed)
-    (DEST / output_name).write_text(json.dumps(extra, indent=2) + "\n")
+    (dest / output_name).write_text(json.dumps(extra, indent=2) + "\n")
 
 
 if __name__ == "__main__":
