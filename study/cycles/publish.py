@@ -107,7 +107,7 @@ def main():
     ]:
         file = ROOT / "benchmarks" / path
         assert (
-            hashlib.sha256(file.read_bytes()).hexdigest() == manifests[file.name]
+            native.source_digest(file, manifests[file.name]) == manifests[file.name]
         ), path
     first_inputs = {}
     for host, title in native.HOSTS.items():

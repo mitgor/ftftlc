@@ -359,7 +359,7 @@ def compute_results():
     for path, digest in run["sources"].items():
         if path.startswith("benchmarks/"):
             assert (
-                hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest
+                native.source_digest(ROOT / path, digest) == digest
             ), path
     sys.path.insert(0, str(ROOT / "benchmarks/compute"))
     from fixtures import fixtures
@@ -402,7 +402,7 @@ def apple_rerun():
         assert baseline["sources"][path] == digest, path
         if path.startswith("benchmarks/"):
             assert (
-                hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest
+                native.source_digest(ROOT / path, digest) == digest
             ), path
     assert check["compilers"]["ftftlc"] == five["compilers"]["ftftlc"]
     assert ten["compilers"]["ftftlc"] == five["compilers"]["previous"]
@@ -512,7 +512,7 @@ def main():
         "suite/kernels.c",
     ]:
         f = ROOT / "benchmarks" / path
-        assert hashlib.sha256(f.read_bytes()).hexdigest() == sources[f.name], path
+        assert native.source_digest(f, sources[f.name]) == sources[f.name], path
     data = {}
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
