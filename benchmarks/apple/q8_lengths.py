@@ -21,6 +21,7 @@ LENGTHS = (1, 2, 3, 31, 255, 256)
 CLEANUP = (4, 8, 12, 15)
 GENERATIONS = (8, 31, 256)
 PAIRS = (8, 31)
+SHORT_STREAMS = (8, 15, 31)
 
 
 def prefixes(data):
@@ -46,19 +47,25 @@ def main():
     mode.add_argument(
         "--pairs", action="store_true", help="repeat 8 and 31 blocks with four worker orders"
     )
+    parser.add_argument(
+        "--include-fifteen", action="store_true",
+        help="also measure 15 blocks with --pairs or --before",
+    )
     args = parser.parse_args()
+    if args.include_fifteen and not (args.pairs or args.before):
+        parser.error("--include-fifteen requires --pairs or --before")
     if not __debug__ or sys.platform != "darwin":
         sys.exit("Run on Apple Silicon with assertions enabled")
     lengths = CLEANUP if args.cleanup else LENGTHS
     output_name = "cleanup.json" if args.cleanup else "lengths.json"
     dest = DEST
     if args.pairs:
-        lengths = PAIRS
+        lengths = SHORT_STREAMS if args.include_fifteen else PAIRS
         dest = DEST / "pairs"
         dest.mkdir(exist_ok=True)
         output_name = "run.json"
     if args.before:
-        lengths = GENERATIONS
+        lengths = (*SHORT_STREAMS, 256) if args.include_fifteen else GENERATIONS
         dest = DEST / "generations"
         dest.mkdir(exist_ok=True)
         output_name = "run.json"
