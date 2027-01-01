@@ -465,7 +465,7 @@ struct Dots {
 
         // Start the full eight-block path on a fetch boundary after
         // the first quartet's short-run branch.
-        wide->align_loop32 = true;
+        wide->align_loop32 = tail->align_loop32 = true;
         Block* current = wide;
         for (int j = 0; j < maximum; j += 8) {
             IRBuilder ib(f, current);
@@ -481,7 +481,15 @@ struct Dots {
                 break;
             }
             Block* next = f.new_block();
-            ib.branch(ib.cmp(Op::Eq, end, ib.constant(Ty::I32, j + 8)), tail, next);
+            if (j + 16 == maximum) {
+                // With one full group left, only the maximum can
+                // reach it. Exit directly on an exact group.
+                Block* more = f.new_block();
+                ib.branch(ib.cmp(Op::Eq, c.bound, ib.constant(Ty::I32, j + 8)), c.exit, more);
+                IRBuilder test(f, more);
+                next->align_loop32 = true;
+                test.branch(test.cmp(Op::Ult, c.bound, test.constant(Ty::I32, maximum)), tail, next);
+            } else ib.branch(ib.cmp(Op::Eq, end, ib.constant(Ty::I32, j + 8)), tail, next);
             current = next;
         }
         rest.branch(rest.cmp(Op::Ult, end, c.bound), fallback, c.exit);
