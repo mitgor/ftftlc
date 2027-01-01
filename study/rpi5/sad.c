@@ -4,7 +4,7 @@
 #undef main
 
 // Keep the planes and destination distinct and statically sized. Cover
-// both halves of each eight-block group and every possible tail.
+// the 16-block loop, four-block cleanup and every possible tail.
 int main(void) {
     for (U i = 0; i < 8192; ++i) {
         input[i] = (Byte)(i * 13 + i / 256);

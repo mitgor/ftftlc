@@ -99,6 +99,55 @@ struct Dots {
         return vec(loop, neon_vop(false, 2, 23), {x, y}, Ty::I32); // ADDP.4S
     }
 
+    // On A76 load both planes for two consecutive blocks, then clear
+    // each accumulator just before its first dot. Alternate the two
+    // chains so both low halves start before the high halves.
+    Inst* paired_dots(IRBuilder& loop, Inst* a, Inst* b, int j) const {
+        Inst* acc[4];
+        for (int k : {0, 2}) {
+            Inst *x[2][2], *y[2][2];
+            for (int i : {0, 1}) {
+                int at = (j + k + i) * stride;
+                for (int h : {0, 1}) x[i][h] = read_vector(loop, a, at + 16 * h);
+                for (int h : {0, 1}) y[i][h] = read_vector(loop, b, at + 16 * h);
+            }
+            for (int h : {0, 1})
+                for (int i : {0, 1}) {
+                    Inst*& sum = acc[k + i];
+                    if (!h) sum = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
+                    sum = vec(loop, enc, {sum, x[i][h], y[i][h]}, Ty::I32);
+                }
+        }
+        return reduce_pair(loop, reduce_pair(loop, acc[0], acc[1]), reduce_pair(loop, acc[2], acc[3]));
+    }
+
+    // Four independent 256-byte reductions. Start the differences two
+    // blocks behind the loads and rotate through all four UDOT chains.
+    Inst* sad_four(IRBuilder& loop, Inst* a, Inst* b, int j, Inst* ones) const {
+        Inst* acc[4];
+        for (int t = 0; t < stride; t += 32) {
+            Inst *x[8], *y[8];
+            auto difference = [&](int u) {
+                x[u] = vec(loop, neon_vop(true, 0, neon_abs_diff), {x[u], y[u]}, Ty::I8);
+            };
+            for (int k = 0; k < 4; ++k) {
+                int at = (j + k) * stride + t;
+                for (int u : {0, 1}) x[2 * k + u] = read_vector(loop, a, at + 16 * u);
+                for (int u : {0, 1}) y[2 * k + u] = read_vector(loop, b, at + 16 * u);
+                if (k >= 2)
+                    for (int u : {0, 1}) difference(2 * (k - 2) + u);
+            }
+            // Start the first loads and differences before clearing the sums.
+            if (!t)
+                for (Inst*& v : acc) v = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
+            for (int u = 4; u < 8; ++u) difference(u);
+            for (int u : {0, 1})
+                for (int k = 0; k < 4; ++k)
+                    acc[k] = vec(loop, enc, {acc[k], x[2 * k + u], ones}, Ty::I32);
+        }
+        return reduce_pair(loop, reduce_pair(loop, acc[0], acc[1]), reduce_pair(loop, acc[2], acc[3]));
+    }
+
     void store_dots(IRBuilder& loop, Inst* a, Inst* b, Inst* out, int j, int count = 4) const {
         // Start both planes' paired loads before clearing accumulators.
         // Four results need 16 input registers and four accumulators.
@@ -132,23 +181,25 @@ struct Dots {
 
     // Large, statically disjoint planes can bypass the scalar loop
     // even when the run falls short of a full unrolled iteration.
-    void cleanup(Function& f, Block* entry, Inst* end, Inst* limit) {
+    void cleanup(Function& f, Block* entry, Inst* end, Inst* limit, Inst* ones) {
         Block *four = f.new_block(), *tail = f.new_block();
         IRBuilder init(f, entry), loop(f, four), rest(f, tail);
         Inst* aligned = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -4)});
         Inst* stop = plus(init, dst, bytes(init, aligned));
-        Inst* offset = init.make(Op::Shl, Ty::I64, {init.make(Op::ZExt, Ty::I64, {end}), init.constant(Ty::I64, 5)});
+        Inst* shift = init.constant(Ty::I64, std::countr_zero(u32(stride)));
+        Inst* offset = init.make(Op::Shl, Ty::I64, {init.make(Op::ZExt, Ty::I64, {end}), shift});
         Inst* first = plus(init, src, offset);
         Inst* other = init.offset(first, gap);
-        Block *check = f.new_block(), *pair = f.new_block();
+        Block* check = f.new_block();
         init.end(init.cmp(Op::Ne, aligned, end), four, check);
         check->preds = {entry};
         four->preds = {entry, four};
         Inst* a = loop.make(Op::Phi, Ty::I64, {first});
         Inst* b = loop.make(Op::Phi, Ty::I64, {other});
         Inst* out = loop.make(Op::Phi, Ty::I64, {limit});
-        store_dots(loop, a, b, out, 0);
-        Inst *next_a = loop.offset(a, 128), *next_b = loop.offset(b, 128);
+        if (sad) loop.store(Ty::V128, out, sad_four(loop, a, b, 0, ones))->set_align(1);
+        else store_dots(loop, a, b, out, 0);
+        Inst *next_a = loop.offset(a, 4 * stride), *next_b = loop.offset(b, 4 * stride);
         add_operand(a, next_a);
         add_operand(b, next_b);
         Inst* next = loop.offset(out, 16);
@@ -157,8 +208,16 @@ struct Dots {
         tail->preds = {four};
         rest.branch(rest.cmp(Op::Ult, aligned, c.bound), check, c.exit);
 
-        // One to three blocks remain. Reuse the two advancing input
-        // pointers, or their initial values when no quartet ran.
+        // One to three blocks remain.
+        if (sad) {
+            // The original loop already reduces one full block at a time.
+            c.body->preds.set(c.pre_idx, check);
+            set_operand(c.iv, c.pre_idx, aligned);
+            IRBuilder(f, check).end(nullptr, c.body);
+            return;
+        }
+        // Reuse the advancing input pointers, or their initial values when no quartet ran.
+        Block* pair = f.new_block();
         IRBuilder test(f, check), two(f, pair);
         Inst* pa = test.make(Op::Phi, Ty::I64, {first, next_a});
         Inst* pb = test.make(Op::Phi, Ty::I64, {other, next_b});
@@ -193,10 +252,12 @@ struct Dots {
         // 32 blocks use all nonnegative paired Q-load offsets through 992.
         // Only grow the loop with a proven capacity and no dynamic
         // alias check. A rejected alias check must always stay scalar.
-        const bool large = target_os_macos && !sad && stride == 32 && capacity >= 64 && !bounded_by(31) &&
+        const bool large = a64_tuned() && !sad && stride == 32 && capacity >= 64 && !bounded_by(31) &&
                            bounded_by(min(capacity, i64{1} << 27));
         const bool interleave_sad = a64_cortex_a76 && sad && stride == 256;
-        const int group = large ? 32 : interleave_sad && capacity >= 8 ? 8 :
+        const bool long_sad = interleave_sad && capacity >= 16 && !bounded_by(15) &&
+                              bounded_by(min(capacity, i64{1} << 24));
+        const int group = large ? 32 : long_sad ? 16 : interleave_sad && capacity >= 8 ? 8 :
                           stride > 32 || small ? 4 : capacity >= 16 ? 16 : 8;
         Inst* end = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -group)});
         // The aligned count is zero exactly when no full group fits.
@@ -218,7 +279,7 @@ struct Dots {
             ones->mem = Ty::I64;
         }
         Inst* limit = plus(init, dst, bytes(init, end));
-        Block* fallback = large ? f.new_block() : c.body;
+        Block* fallback = large || long_sad ? f.new_block() : c.body;
         init.end(safe, wide, fallback);
         wide->preds = {c.pre, wide};
         Inst* a = loop.make(Op::Phi, Ty::I64, {src});
@@ -228,45 +289,25 @@ struct Dots {
         // halves of long SADs between two independent UDOT chains.
         const bool split = sad && stride >= 64 && !interleave_sad;
         const bool reverse_pairs = target_os_macos && sad && stride == 256;
-        // A 32-byte dot consumes two load pairs per result. Issue each
-        // completed vector before starting the next eight load pairs,
-        // so the allocator can reuse all four accumulators immediately.
-        // The range guard excludes writes into either input plane.
+        const int batch = reverse_pairs || (a64_cortex_a76 && split) ? 4 : min(stride / 16, 2);
+        // Keep A76 results live for paired stores. The disjointness
+        // guard makes it safe to defer writes until all loads complete.
         const bool streaming = !sad && stride == 32;
-        const bool paired_dots = a64_cortex_a76 && streaming;
-        const int batch = reverse_pairs || paired_dots || (a64_cortex_a76 && split) ? 4 : min(stride / 16, 2);
-        Inst* results[4];
+        const bool immediate = streaming && !a64_cortex_a76;
+        Inst* results[8];
         for (int j = 0; j < group; j += 4) {
-            if (streaming && !paired_dots) {
-                store_dots(loop, a, b, out, j);
+            if (streaming) {
+                if (immediate) store_dots(loop, a, b, out, j);
+                else results[j / 4] = paired_dots(loop, a, b, j);
+                continue;
+            }
+            if (interleave_sad) {
+                results[j / 4] = sad_four(loop, a, b, j, ones);
                 continue;
             }
             Inst* acc[4];
             for (Inst*& v : acc) v = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
-            // On Cortex-A76 interleave four long reductions. Each pair
-            // covers 32 bytes from one plane. Start the differences two
-            // blocks behind the loads, then visit each UDOT destination
-            // twice with three independent updates in between.
-            if (interleave_sad) {
-                for (int t = 0; t < stride; t += 32) {
-                    Inst *x[8], *y[8];
-                    auto difference = [&](int u) {
-                        x[u] = vec(loop, neon_vop(true, 0, neon_abs_diff), {x[u], y[u]}, Ty::I8);
-                    };
-                    for (int k = 0; k < 4; ++k) {
-                        int at = (j + k) * stride + t;
-                        for (int u : {0, 1}) x[2 * k + u] = read_vector(loop, a, at + 16 * u);
-                        for (int u : {0, 1}) y[2 * k + u] = read_vector(loop, b, at + 16 * u);
-                        if (k >= 2)
-                            for (int u : {0, 1}) difference(2 * (k - 2) + u);
-                    }
-                    for (int u = 4; u < 8; ++u) difference(u);
-                    for (int u : {0, 1})
-                        for (int k = 0; k < 4; ++k)
-                            acc[k] = vec(loop, enc, {acc[k], x[2 * k + u], ones}, Ty::I32);
-                }
-            }
-            for (int k = 0; !interleave_sad && k < 4; k += paired_dots ? 2 : 1) {
+            for (int k = 0; k < 4; ++k) {
                 Inst* other = split ? WordLoops::splat(loop, loop.constant(Ty::I32, 0)) : nullptr;
                 for (int t = 0; t < stride; t += 16 * batch) {
                     int at = (j + k) * stride + t;
@@ -278,15 +319,6 @@ struct Dots {
                     for (int u = 0; u < batch; ++u) {
                         int slot = reverse_pairs ? (u ^ 2) : u;
                         y[slot] = read_vector(loop, b, at + 16 * slot);
-                    }
-                    // Alternate independent 32-byte blocks on the A76's
-                    // two vector pipes. Each half still feeds its own sum.
-                    if (paired_dots) {
-                        for (int u : {0, 2, 1, 3}) {
-                            Inst*& chain = acc[k + u / 2];
-                            chain = vec(loop, enc, {chain, x[u], y[u]}, Ty::I32);
-                        }
-                        continue;
                     }
                     auto difference = [&](int u) {
                         x[u] = vec(loop, neon_vop(true, 0, neon_abs_diff), {x[u], y[u]}, Ty::I8);
@@ -307,9 +339,8 @@ struct Dots {
                 }
             }
             results[j / 4] = reduce_pair(loop, reduce_pair(loop, acc[0], acc[1]), reduce_pair(loop, acc[2], acc[3]));
-            if (streaming) loop.store(Ty::V128, loop.offset(out, 4 * j), results[j / 4])->set_align(1);
         }
-        if (!streaming)
+        if (!immediate)
             for (int i = 0; i < group / 4; ++i)
                 loop.store(Ty::V128, loop.offset(out, 16 * i), results[i])->set_align(1);
         add_operand(a, loop.offset(a, group * stride));
@@ -318,10 +349,10 @@ struct Dots {
         add_operand(out, next);
         loop.end(loop.cmp(Op::Ne, next, limit), wide, tail);
         tail->preds = {wide};
-        if (large) {
+        if (large || long_sad) {
             fallback->preds = {c.pre};
             rest.branch(rest.cmp(Op::Ult, end, c.bound), fallback, c.exit);
-            cleanup(f, fallback, end, limit);
+            cleanup(f, fallback, end, limit, ones);
             return;
         }
         rest.branch(rest.cmp(Op::Ult, end, c.bound), c.body, c.exit);

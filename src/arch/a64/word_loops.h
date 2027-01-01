@@ -69,16 +69,18 @@ inline void vectors(const Plan& p, IRBuilder& setup, IRBuilder& loop, Inst* base
 // Interleave byte positions across independent 32-bit counters. The guard
 // makes the input invariant, and the sum modulo 2^32 is independent of order.
 template<int banks, int batch>
-inline void increments(IRBuilder& loop, Inst* input, Inst** bins) {
+inline void increments(IRBuilder& loop, Inst* input, Inst* const* bins) {
     Inst* raw[batch / 2];
     for (int j = 0; j < batch / 2; ++j) {
         raw[j] = loop.load(Ty::I64, Ty::I64, loop.offset(input, 8 * j));
         raw[j]->set_align(1);
     }
     for (int k = 0; k < 4 * batch; ++k) {
-        // With one or two banks, take a pair of bytes from each register in
-        // turn. Separate successive extracts from the same input word.
-        int i = banks <= 2 ? 8 * (k / 2 % (batch / 2)) + 2 * (k / batch) + k % 2 : k;
+        // Visit all input registers before advancing to the next byte
+        // position. With two banks, take a pair to alternate destinations.
+        int i = k;
+        if constexpr (banks == 1) i = 8 * (k % (batch / 2)) + k / (batch / 2);
+        if constexpr (banks == 2) i = 8 * (k / 2 % (batch / 2)) + 2 * (k / batch) + k % 2;
         Inst* byte = raw[i / 8];
         if (i % 8) byte = loop.make(Op::Shr, Ty::I64, {byte, loop.constant(Ty::I64, 8 * (i % 8))});
         if (i % 8 != 7) byte = loop.make(Op::And, Ty::I64, {byte, loop.constant(Ty::I64, 255)});
@@ -93,6 +95,18 @@ template<int banks, int batch>
 inline void histogram(Function& f, const Plan& p, IRBuilder& init, Block* tail, Inst* limit, Inst* slot) {
     Block* wide = f.new_block();
     IRBuilder loop(f, wide);
+    if constexpr (banks == 1) {
+        // A direct histogram needs no merge index. Keep one advancing
+        // pointer and compare it with the end of the last full batch.
+        Inst* stop = plus(init, p.src, bytes(init, limit));
+        Inst* ptr = loop.make(Op::Phi, Ty::I64, {p.src});
+        increments<banks, batch>(loop, ptr, &p.dst);
+        Inst* next = loop.offset(ptr, 4 * batch);
+        add_operand(ptr, next);
+        init.branch(nullptr, wide);
+        loop.branch(loop.cmp(Op::Ne, next, stop), wide, tail);
+        return;
+    }
     Inst* i = loop.make(Op::Phi, Ty::I32, {init.constant(Ty::I32, 0)});
     Inst* delta = bytes(loop, i);
     Inst* base = plus(loop, p.src, delta);
@@ -102,11 +116,6 @@ inline void histogram(Function& f, const Plan& p, IRBuilder& init, Block* tail, 
     increments<banks, batch>(loop, base, bins);
     Inst* next = loop.make(Op::Add, Ty::I32, {i, loop.constant(Ty::I32, batch)});
     add_operand(i, next);
-    if (banks == 1) {
-        init.branch(nullptr, wide);
-        loop.branch(loop.cmp(Op::Ult, next, limit), wide, tail);
-        return;
-    }
     Block* done = f.new_block();
     loop.end(loop.cmp(Op::Ult, next, limit), wide, done);
     done->preds.push_back(wide);

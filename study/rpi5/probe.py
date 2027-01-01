@@ -99,7 +99,7 @@ def trial(name, bins=None):
         body = bytes(x % bins for x in data[8:-64])
         data = data[:8] + body + data[-64:]
         expected = struct.pack("<256I", *(body.count(i) for i in range(256)))
-    folder = ROOT / ("c" if name == "sad" else "native")
+    folder = ROOT / {"q8": "cpp", "sad": "c"}.get(name, "native")
     rows = {label: [] for label in LABELS}
     with ExitStack() as stack:
         measure = {
@@ -122,7 +122,7 @@ def main():
     with (dest / "probes.csv").open("w") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(["workload", "compiler", "sample", "cpu_ns", *EVENTS])
-        for name in ("lookup", "histogram", "heapsort", "sad"):
+        for name in ("lookup", "histogram", "sad", "q8"):
             writer.writerows(trial(name))
     with (dest / "histogram.csv").open("w") as stream:
         writer = csv.writer(stream, lineterminator="\n")
