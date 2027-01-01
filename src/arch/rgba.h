@@ -106,18 +106,26 @@ inline void blend_neon(IRBuilder& loop, Inst* src, Inst* plane, Inst* dst, Inst*
         for (int j = 0; j < groups; ++j) loop.store(Ty::V128, loop.offset(out, 16 * j), packed[j])->set_align(1);
 }
 
-// Interleave foreground and background bytes. Each 128-bit half of
-// an unpack has two pixels, with foreground alpha at bytes 6 and 14.
+// Within each unpacked 128-bit lane, bytes 6 and 14 hold foreground
+// alpha. Give the fourth pair of each pixel zero weights instead of
+// computing a discarded color. The rounding XOR then produces 32768.
+// Its high product with 512 is 256, which VPACKUSWB clamps to opaque.
+constexpr u64 blend_masks[] = {0x0000ff00ff00ff00ULL, 0x8080808080808080ULL,
+                               0x8000800080008000ULL, 0x0200010101010101ULL};
+inline i64 blend_shuffle(const Module& m, Function& f, int bytes) {
+    u8 indices[64];
+    for (int k = 0; k < bytes; ++k) indices[k] = (k & 6) == 6 ? 0x80 : 6 + (k & 8);
+    return pool_constant(m, f, indices, bytes);
+}
+
 inline void blend_avx2(const Module& m, IRBuilder& init, IRBuilder& loop, Inst* src, Inst* plane, Inst* dst,
                        Inst* delta) {
-    constexpr u8 lanes[32] = {6, 6, 6, 6, 6, 6, 6, 6, 14, 14, 14, 14, 14, 14, 14, 14,
-                              6, 6, 6, 6, 6, 6, 6, 6, 14, 14, 14, 14, 14, 14, 14, 14};
     Inst* shuffle = init.make(Op::VConst, Ty::V256);
-    shuffle->imm = pool_constant(m, init.f, lanes, sizeof lanes);
+    shuffle->imm = blend_shuffle(m, init.f, 32);
     shuffle->mem = Ty::I8;
-    auto splat32 = [&](u32 word) {
-        Inst* v = init.make(Op::Splat, Ty::V256, {init.constant(Ty::I32, i32(word))});
-        v->mem = Ty::I32;
+    auto mask = [&](int n) {
+        Inst* v = init.make(Op::Splat, Ty::V256, {init.constant(Ty::I64, i64(blend_masks[n]))});
+        v->mem = Ty::I64;
         return v;
     };
     auto bin = [&](i64 enc, Inst* a, Inst* b) {
@@ -131,8 +139,7 @@ inline void blend_avx2(const Module& m, IRBuilder& init, IRBuilder& loop, Inst* 
         return v;
     };
     Inst *fg = load(src), *bg = load(plane);
-    Inst *flip = splat32(0xff00ff00), *center = splat32(0x80808080);
-    Inst *round = splat32(0x80008000), *scale = splat32(0x01010101);
+    Inst *flip = mask(0), *center = mask(1), *round = mask(2), *scale = mask(3);
     auto half = [&](int unpack) {
         Inst* pair = bin(unpack, fg, bg);
         Inst* alpha = bin(1 << vop_map_shift, pair, shuffle); // VPSHUFB
@@ -146,8 +153,7 @@ inline void blend_avx2(const Module& m, IRBuilder& init, IRBuilder& loop, Inst* 
     };
     Inst* lo = half(0x60); // VPUNPCKLBW
     Inst* hi = half(0x68); // VPUNPCKHBW
-    Inst* color = bin(0x67, lo, hi); // VPACKUSWB
-    Inst* result = bin(0xeb, color, splat32(0xff000000));
+    Inst* result = bin(0x67, lo, hi); // VPACKUSWB also sets alpha.
     loop.store(Ty::V256, plus(loop, dst, delta), result)->set_align(1);
 }
 
@@ -188,25 +194,24 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
         wide_end = test.make(Op::And, Ty::I32, {c.bound, test.constant(Ty::I32, -bulk)});
         Inst* use = test.make(Op::And, Ty::I32, {enabled, test.cmp(Op::Ne, wide_end, zero)});
         test.branch(test.cmp(Op::Ne, use, zero), constants, setup);
-        u8 indices[64];
-        for (int k = 0; k < 64; ++k) indices[k] = 6 + (k & 8);
-        constexpr u32 masks[] = {0xff00ff00, 0x80808080, 0x80008000, 0x01010101, 0xff000000};
         Inst* index = prepare.make(Op::GlobalAddr, Ty::I64);
-        set_imm(index, pool_constant(m, f, indices, sizeof indices));
+        set_imm(index, blend_shuffle(m, f, 64));
         Inst* words = prepare.make(Op::GlobalAddr, Ty::I64);
-        set_imm(words, pool_constant(m, f, reinterpret_cast<const u8*>(masks), sizeof masks));
+        set_imm(words, pool_constant(m, f, reinterpret_cast<const u8*>(blend_masks), sizeof blend_masks));
         prepare.make(Op::VMem, Ty::None, {index, words})->imm = x86_vmem_blend_setup;
         Inst* bg = plus(prepare, p.src, size);
+        // Use the byte offset directly in each addressing mode. This
+        // avoids zero-extending a 32-bit pixel counter every iteration.
+        Inst* end = bytes(prepare, wide_end);
+        Inst* delta = fast.make(Op::Phi, Ty::I64, {prepare.constant(Ty::I64, 0)});
         prepare.branch(nullptr, body);
-        Inst* pos = fast.make(Op::Phi, Ty::I32, {zero});
-        Inst* delta = bytes(fast, pos);
         for (int j = 0; j < bulk; j += 16) {
             auto ptr = [&](Inst* base) { return fast.offset(plus(fast, base, delta), 4 * j); };
             fast.make(Op::VMem, Ty::None, {ptr(p.src), ptr(bg), ptr(p.dst)})->imm = x86_vmem_blend;
         }
-        Inst* next = fast.make(Op::Add, Ty::I32, {pos, fast.constant(Ty::I32, bulk)});
-        add_operand(pos, next);
-        fast.branch(fast.cmp(Op::Ult, next, wide_end), body, check);
+        Inst* next = fast.offset(delta, 4 * bulk);
+        add_operand(delta, next);
+        fast.branch(fast.cmp(Op::Ne, next, end), body, check);
         cleanup.branch(cleanup.cmp(Op::Ult, wide_end, limit), setup, tail);
         resume = init.make(Op::Phi, Ty::I32, {zero, wide_end});
     } else {

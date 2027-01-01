@@ -45,4 +45,4 @@ with ThreadPoolExecutor(4) as pool:
                 assert hashes[cc] == (original[worker] if worker else original)
             jobs = {cc: pool.submit(run.measure, name, cc) for cc in results}
             out[name] = dict(binaries=hashes, results={cc: job.result() for cc, job in jobs.items()})
-            (cycles / "repeat.json").write_text(json.dumps(out, indent=2) + "\n")
+(cycles / "repeat.json").write_text(json.dumps(out, indent=2) + "\n")

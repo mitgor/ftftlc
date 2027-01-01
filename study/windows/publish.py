@@ -226,6 +226,13 @@ def repeat_report(rows):
         name for name, row in rows.items()
         if any(c["cpu_mad_pct"] > 5 for c in row.values())
     }
+    if not repeat:
+        return [
+            "## Windows timing variability",
+            "",
+            "No workload exceeded the [repeat threshold](../repeat.py) of 5% relative median absolute deviation for any compiler. See the [per-compiler measurements](native.csv).",
+            "",
+        ]
     lines = [
         "## Windows timing variability",
         "",
@@ -265,9 +272,13 @@ def blend_control(windows):
     }
     assert control["binaries"] == {
         "ftftlc": windows["binaries"]["ftftlc"],
-        "baseline": "45665899282fbf80e7da28e41df6297a24d66ddbd3aa79574754c3cc23082427",
+        "baseline": "58cee29a4334db63b11e1bfe028ec44247c0cb68a985c6516d1880bc66434b08",
     }
     asm = (D.parent / "blend.asm").read_text()
+    blend, lookup = asm.split("# FTFTLC PR #21", 1)[0].split("# lookup")
+    assert blend.count("vpackuswb") == 2 and "vpord" not in blend
+    assert blend.count("vpmaddubsw") == 4 and blend.count("vpmulhuw") == 4
+    assert lookup.count("movq (%rdi,") == 48 and lookup.count("shrq $0x20,") == 16
     for digest in (*windows["binaries"].values(), control["binaries"]["baseline"]):
         assert digest in asm
     assert set(control["results"]) == set(cases)
@@ -280,11 +291,11 @@ def blend_control(windows):
     lines = [
         "## Windows compositing and lookup",
         "",
-        "The [merged PR #19](https://github.com/mitgor/ftftlc/commit/4c81ec8) and current FTFTLC workers ran together in a [separate two-process comparison](blend-control.json). Each worker warmed up for three CPU seconds and ran ten intervals of at least two CPU seconds each. Changes use unrounded medians within this run. Negative values mean less work or time.",
+        "The [merged PR #21](https://github.com/mitgor/ftftlc/commit/f11a8a1) and current FTFTLC workers ran together in a [separate two-process comparison](blend-control.json). Each worker warmed up for three CPU seconds and ran ten intervals of at least two CPU seconds each. Changes use unrounded medians within this run. Negative values mean less work or time.",
         "",
         "The standard lookup has 75% hits. Both [additional fixtures](../probes.py) have 50% hits. All three use 2,048 queries and 1,024 slots. Compare the two builds within a row. See the [x64 assembly and checks](../blend.md).",
         "",
-        "| Workload | PR #19 µs | Current µs | Time change | PR #19 instructions | Current instructions | Count change |",
+        "| Workload | PR #21 µs | Current µs | Time change | PR #21 instructions | Current instructions | Count change |",
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
     extra = read("probes")["inputs"]
@@ -751,8 +762,15 @@ def main():
     assert all(by_name[name] == digest for name, digest in sources.items())
     assert set(check["results"]) == set(ORDER) | set(COMPUTE)
     assert all(r["ftftlc"]["max_error"] <= 1e-6 for r in check["results"].values())
-    # The release also incorporates ARM64-only changes. Its Windows
-    # compiler digest may differ, but every measured worker must match.
+    # Confirm that concurrent Pi changes leave all timed worker bytes intact.
+    sync = read("arm-sync")
+    assert sync["smoke"] and sync["flags"] == check["flags"]
+    for field in ("sources", "workers", "binaries"):
+        assert sync[field] == check[field]
+    assert set(sync["results"]) == set(check["results"])
+    assert all(r["ftftlc"]["max_error"] <= 1e-6 for r in sync["results"].values())
+    # The Windows native worker changed after 0.4.0. The PR #21
+    # control must reproduce the release, as must both byte workers.
     release = read("release")
     mac = read("release-macos")
     for manifest in (release, mac):
@@ -761,7 +779,9 @@ def main():
         assert manifest["compilers"]["ftftlc"]["version"].startswith("ftftlc 0.5.9-ftftlc.4 ")
         assert set(manifest["results"]) == set(ORDER) | set(COMPUTE)
         assert all(r["ftftlc"]["max_error"] <= 1e-6 for r in manifest["results"].values())
-    assert release["binaries"] == check["binaries"]
+    old = read("blend-control")["binaries"]["baseline"]
+    assert old != windows["binaries"]["ftftlc"]
+    assert release["binaries"]["ftftlc"] == dict(check["binaries"]["ftftlc"], native=old)
     assert release["sources"] == check["sources"]
     groups = json.loads((ROOT / "study/apple_groups/rebuild.json").read_text())
     # The C++ worker also includes the Q8 scheduling change from 5fef5f6.
@@ -799,13 +819,13 @@ def main():
         "",
         "[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_wide/run.json) · [Windows instruction traces](trace.json)",
         "",
-        "All four compilers ran the same 15 workloads at plain `-O3` on a Ryzen 9 9950X3D with [this Windows x64 build](https://github.com/mitgor/ftftlc/commit/e5eddba03a0725f9ae9169731d296b70f5badff6). One executable covers the original ten tasks. Two more cover the five C and C++ kernels. The [assembly study](../blend.md) explains the [separate comparison with PR #19](#windows-compositing-and-lookup). FTFTLC and FTLC require AVX2 and BMI2. Clang and GCC use their default targets. See the earlier [Zen 5](#windows-zen-5-comparison) and [Q8](#windows-q8-instruction-sets) runs for other flags.",
+        "All four compilers ran the same 15 workloads at plain `-O3` on a Ryzen 9 9950X3D with [this Windows x64 build](https://github.com/mitgor/ftftlc/commit/7baa5e22a988e63d74d10622f03ffa2091d632ec). One executable covers the original ten tasks. Two more cover the five C and C++ kernels. The [assembly study](../blend.md) explains the [separate comparison with PR #21](#windows-compositing-and-lookup). FTFTLC and FTLC require AVX2 and BMI2. Clang and GCC use their default targets. See the earlier [Zen 5](#windows-zen-5-comparison) and [Q8](#windows-q8-instruction-sets) runs for other flags.",
         "",
         "The Mac results use the [Apple ARM64 update](https://github.com/mitgor/ftftlc/commit/ebb4856fc572233397c0f1375a5fed0f84f1cc8e). All 15 Apple tasks ran alongside the PR #20 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_wide/README.md) includes the raw batches, timing including migrations, and the control build.",
         "",
         "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple comparisons and raw batches](../../apple_wide/results.md) · [Final Apple rebuild](../../apple_wide/rebuild.json)",
         "",
-        "The [0.4.0 Windows smoke build](release.json) reproduces all three timed FTFTLC executables after integrating the ARM64 changes. The [macOS release build](release-macos.json) supplies the PR #20 control for all 15 Apple workloads. Smoke timings are excluded.",
+        "The [0.4.0 Windows smoke build](release.json) matches the PR #21 native control and both current application workers. The [macOS release build](release-macos.json) supplies the PR #20 control for all 15 Apple workloads. Smoke timings are excluded.",
         "",
         "Each result is a median per task at `-O3`. Bold marks the lowest unrounded median. Displayed values can tie after rounding. Small differences may reflect clock changes or scheduling. The charts use independent scales per workload and host.",
     ]

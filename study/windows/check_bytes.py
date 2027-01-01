@@ -107,6 +107,18 @@ with TemporaryDirectory() as work:
                 expected = actual
             assert actual == expected, (source, feature)
         print("PASS", source, "wide and fallback paths")
+    # Use the same source revision as the checked-out tests. This also
+    # covers all 256^3 combinations of alpha and two channel values.
+    exe = tmp / "all-channels.exe"
+    src = "study/rpi5/kernels.c"
+    sp.run([clang, "-O0", "-ffp-contract=off", src, "-o", exe], check=True)
+    reference = sp.check_output([exe], timeout=30)
+    for opts in ([], ["-mno-avx512f"]):
+        sp.run([cc, "-O3", *opts, src, "-o", exe], check=True)
+        actual = sp.check_output([exe], timeout=30)
+        if actual.replace(b"\n", b"\r\n") != reference:
+            raise RuntimeError(f"Kernel differential failed with {opts}")
+    print("PASS exhaustive channel triples with default dispatch and AVX2 only")
     exe = tmp / "reductions.exe"
     compile_one(cc, "-O3", suite / "check.c", exe)
     sp.run([exe], check=True, timeout=30)

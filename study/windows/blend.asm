@@ -1,7 +1,532 @@
 # Windows x64, -O3, llvm-objdump -d --no-show-raw-insn, AT&T syntax.
 # Addresses preserved. Instruction annotations omitted. Each block is contiguous.
 
-# FTFTLC, 80384 bytes, SHA-256 58cee29a4334db63b11e1bfe028ec44247c0cb68a985c6516d1880bc66434b08
+# FTFTLC, 80384 bytes, SHA-256 fff0808b6ac1ef44bc064786a4ef7d4df492812ce03b8d23be32c5d5e3510b84
+
+# composite main loop
+40aaf7: vmovdqu64 (%rdi,%r11), %zmm22
+40aafe: vmovdqu64 (%r10,%r11), %zmm23
+40ab05: vpunpcklbw %zmm23, %zmm22, %zmm24
+40ab0b: vpshufb %zmm16, %zmm24, %zmm26
+40ab11: vpxord %zmm17, %zmm26, %zmm26
+40ab17: vpxord %zmm18, %zmm24, %zmm24
+40ab1d: vpmaddubsw %zmm24, %zmm26, %zmm24
+40ab23: vpxord %zmm19, %zmm24, %zmm24
+40ab29: vpmulhuw %zmm20, %zmm24, %zmm24
+40ab2f: vpunpckhbw %zmm23, %zmm22, %zmm25
+40ab35: vpshufb %zmm16, %zmm25, %zmm27
+40ab3b: vpxord %zmm17, %zmm27, %zmm27
+40ab41: vpxord %zmm18, %zmm25, %zmm25
+40ab47: vpmaddubsw %zmm25, %zmm27, %zmm25
+40ab4d: vpxord %zmm19, %zmm25, %zmm25
+40ab53: vpmulhuw %zmm20, %zmm25, %zmm25
+40ab59: vpackuswb %zmm25, %zmm24, %zmm24
+40ab5f: vmovdqu64 %zmm24, (%rdx,%r11)
+40ab66: vmovdqu64 0x40(%rdi,%r11), %zmm22
+40ab6e: vmovdqu64 0x40(%r10,%r11), %zmm23
+40ab76: vpunpcklbw %zmm23, %zmm22, %zmm24
+40ab7c: vpshufb %zmm16, %zmm24, %zmm26
+40ab82: vpxord %zmm17, %zmm26, %zmm26
+40ab88: vpxord %zmm18, %zmm24, %zmm24
+40ab8e: vpmaddubsw %zmm24, %zmm26, %zmm24
+40ab94: vpxord %zmm19, %zmm24, %zmm24
+40ab9a: vpmulhuw %zmm20, %zmm24, %zmm24
+40aba0: vpunpckhbw %zmm23, %zmm22, %zmm25
+40aba6: vpshufb %zmm16, %zmm25, %zmm27
+40abac: vpxord %zmm17, %zmm27, %zmm27
+40abb2: vpxord %zmm18, %zmm25, %zmm25
+40abb8: vpmaddubsw %zmm25, %zmm27, %zmm25
+40abbe: vpxord %zmm19, %zmm25, %zmm25
+40abc4: vpmulhuw %zmm20, %zmm25, %zmm25
+40abca: vpackuswb %zmm25, %zmm24, %zmm24
+40abd0: vmovdqu64 %zmm24, 0x40(%rdx,%r11)
+40abd8: addq $0x80, %r11
+40abdf: cmpq %rax, %r11
+40abe2: jne 0x40aaf7 <.text+0x9af7>
+
+# lookup
+40b200: testl %esi, %esi
+40b202: jbe 0x40b56d <.text+0xa56d>
+40b208: movq %rsi, %r8
+40b20b: andl $-0x10, %r8d
+40b20f: movl %r8d, %r9d
+40b212: shlq $0x2, %r9
+40b216: cmpl $0xfffff800, %esi
+40b21c: ja 0x40b22e <.text+0xa22e>
+40b21e: testl %r8d, %r8d
+40b221: je 0x40b22e <.text+0xa22e>
+40b223: testb $0x7, %dil
+40b227: jne 0x40b22e <.text+0xa22e>
+40b229: xorl %r10d, %r10d
+40b22c: jmp 0x40b236 <.text+0xa236>
+40b22e: xorl %r8d, %r8d
+40b231: jmp 0x40b507 <.text+0xa507>
+40b236: movl 0x2000(%rdi,%r10), %ecx
+40b23e: imull $0x9e3779b1, %ecx, %eax
+40b244: shrl $0x16, %eax
+40b247: movq (%rdi,%rax,8), %r11
+40b24b: cmpl %ecx, %r11d
+40b24e: je 0x40b259 <.text+0xa259>
+40b250: testl %r11d, %r11d
+40b253: jne 0x40b580 <.text+0xa580>
+40b259: shrq $0x20, %r11
+40b25d: movl %r11d, (%rdx,%r10)
+40b261: movl 0x2004(%rdi,%r10), %ecx
+40b269: imull $0x9e3779b1, %ecx, %eax
+40b26f: shrl $0x16, %eax
+40b272: movq (%rdi,%rax,8), %r11
+40b276: cmpl %ecx, %r11d
+40b279: je 0x40b284 <.text+0xa284>
+40b27b: testl %r11d, %r11d
+40b27e: jne 0x40b5c0 <.text+0xa5c0>
+40b284: shrq $0x20, %r11
+40b288: movl %r11d, 0x4(%rdx,%r10)
+40b28d: movl 0x2008(%rdi,%r10), %ecx
+40b295: imull $0x9e3779b1, %ecx, %eax
+40b29b: shrl $0x16, %eax
+40b29e: movq (%rdi,%rax,8), %r11
+40b2a2: cmpl %ecx, %r11d
+40b2a5: je 0x40b2b0 <.text+0xa2b0>
+40b2a7: testl %r11d, %r11d
+40b2aa: jne 0x40b600 <.text+0xa600>
+40b2b0: shrq $0x20, %r11
+40b2b4: movl %r11d, 0x8(%rdx,%r10)
+40b2b9: movl 0x200c(%rdi,%r10), %ecx
+40b2c1: imull $0x9e3779b1, %ecx, %eax
+40b2c7: shrl $0x16, %eax
+40b2ca: movq (%rdi,%rax,8), %r11
+40b2ce: cmpl %ecx, %r11d
+40b2d1: je 0x40b2dc <.text+0xa2dc>
+40b2d3: testl %r11d, %r11d
+40b2d6: jne 0x40b640 <.text+0xa640>
+40b2dc: shrq $0x20, %r11
+40b2e0: movl %r11d, 0xc(%rdx,%r10)
+40b2e5: movl 0x2010(%rdi,%r10), %ecx
+40b2ed: imull $0x9e3779b1, %ecx, %eax
+40b2f3: shrl $0x16, %eax
+40b2f6: movq (%rdi,%rax,8), %r11
+40b2fa: cmpl %ecx, %r11d
+40b2fd: je 0x40b308 <.text+0xa308>
+40b2ff: testl %r11d, %r11d
+40b302: jne 0x40b680 <.text+0xa680>
+40b308: shrq $0x20, %r11
+40b30c: movl %r11d, 0x10(%rdx,%r10)
+40b311: movl 0x2014(%rdi,%r10), %ecx
+40b319: imull $0x9e3779b1, %ecx, %eax
+40b31f: shrl $0x16, %eax
+40b322: movq (%rdi,%rax,8), %r11
+40b326: cmpl %ecx, %r11d
+40b329: je 0x40b334 <.text+0xa334>
+40b32b: testl %r11d, %r11d
+40b32e: jne 0x40b6c0 <.text+0xa6c0>
+40b334: shrq $0x20, %r11
+40b338: movl %r11d, 0x14(%rdx,%r10)
+40b33d: movl 0x2018(%rdi,%r10), %ecx
+40b345: imull $0x9e3779b1, %ecx, %eax
+40b34b: shrl $0x16, %eax
+40b34e: movq (%rdi,%rax,8), %r11
+40b352: cmpl %ecx, %r11d
+40b355: je 0x40b360 <.text+0xa360>
+40b357: testl %r11d, %r11d
+40b35a: jne 0x40b700 <.text+0xa700>
+40b360: shrq $0x20, %r11
+40b364: movl %r11d, 0x18(%rdx,%r10)
+40b369: movl 0x201c(%rdi,%r10), %ecx
+40b371: imull $0x9e3779b1, %ecx, %eax
+40b377: shrl $0x16, %eax
+40b37a: movq (%rdi,%rax,8), %r11
+40b37e: cmpl %ecx, %r11d
+40b381: je 0x40b38c <.text+0xa38c>
+40b383: testl %r11d, %r11d
+40b386: jne 0x40b740 <.text+0xa740>
+40b38c: shrq $0x20, %r11
+40b390: movl %r11d, 0x1c(%rdx,%r10)
+40b395: movl 0x2020(%rdi,%r10), %ecx
+40b39d: imull $0x9e3779b1, %ecx, %eax
+40b3a3: shrl $0x16, %eax
+40b3a6: movq (%rdi,%rax,8), %r11
+40b3aa: cmpl %ecx, %r11d
+40b3ad: je 0x40b3b8 <.text+0xa3b8>
+40b3af: testl %r11d, %r11d
+40b3b2: jne 0x40b780 <.text+0xa780>
+40b3b8: shrq $0x20, %r11
+40b3bc: movl %r11d, 0x20(%rdx,%r10)
+40b3c1: movl 0x2024(%rdi,%r10), %ecx
+40b3c9: imull $0x9e3779b1, %ecx, %eax
+40b3cf: shrl $0x16, %eax
+40b3d2: movq (%rdi,%rax,8), %r11
+40b3d6: cmpl %ecx, %r11d
+40b3d9: je 0x40b3e4 <.text+0xa3e4>
+40b3db: testl %r11d, %r11d
+40b3de: jne 0x40b7c0 <.text+0xa7c0>
+40b3e4: shrq $0x20, %r11
+40b3e8: movl %r11d, 0x24(%rdx,%r10)
+40b3ed: movl 0x2028(%rdi,%r10), %ecx
+40b3f5: imull $0x9e3779b1, %ecx, %eax
+40b3fb: shrl $0x16, %eax
+40b3fe: movq (%rdi,%rax,8), %r11
+40b402: cmpl %ecx, %r11d
+40b405: je 0x40b410 <.text+0xa410>
+40b407: testl %r11d, %r11d
+40b40a: jne 0x40b800 <.text+0xa800>
+40b410: shrq $0x20, %r11
+40b414: movl %r11d, 0x28(%rdx,%r10)
+40b419: movl 0x202c(%rdi,%r10), %ecx
+40b421: imull $0x9e3779b1, %ecx, %eax
+40b427: shrl $0x16, %eax
+40b42a: movq (%rdi,%rax,8), %r11
+40b42e: cmpl %ecx, %r11d
+40b431: je 0x40b43c <.text+0xa43c>
+40b433: testl %r11d, %r11d
+40b436: jne 0x40b840 <.text+0xa840>
+40b43c: shrq $0x20, %r11
+40b440: movl %r11d, 0x2c(%rdx,%r10)
+40b445: movl 0x2030(%rdi,%r10), %ecx
+40b44d: imull $0x9e3779b1, %ecx, %eax
+40b453: shrl $0x16, %eax
+40b456: movq (%rdi,%rax,8), %r11
+40b45a: cmpl %ecx, %r11d
+40b45d: je 0x40b468 <.text+0xa468>
+40b45f: testl %r11d, %r11d
+40b462: jne 0x40b880 <.text+0xa880>
+40b468: shrq $0x20, %r11
+40b46c: movl %r11d, 0x30(%rdx,%r10)
+40b471: movl 0x2034(%rdi,%r10), %ecx
+40b479: imull $0x9e3779b1, %ecx, %eax
+40b47f: shrl $0x16, %eax
+40b482: movq (%rdi,%rax,8), %r11
+40b486: cmpl %ecx, %r11d
+40b489: je 0x40b494 <.text+0xa494>
+40b48b: testl %r11d, %r11d
+40b48e: jne 0x40b8c0 <.text+0xa8c0>
+40b494: shrq $0x20, %r11
+40b498: movl %r11d, 0x34(%rdx,%r10)
+40b49d: movl 0x2038(%rdi,%r10), %ecx
+40b4a5: imull $0x9e3779b1, %ecx, %eax
+40b4ab: shrl $0x16, %eax
+40b4ae: movq (%rdi,%rax,8), %r11
+40b4b2: cmpl %ecx, %r11d
+40b4b5: je 0x40b4c0 <.text+0xa4c0>
+40b4b7: testl %r11d, %r11d
+40b4ba: jne 0x40b900 <.text+0xa900>
+40b4c0: shrq $0x20, %r11
+40b4c4: movl %r11d, 0x38(%rdx,%r10)
+40b4c9: movl 0x203c(%rdi,%r10), %ecx
+40b4d1: imull $0x9e3779b1, %ecx, %eax
+40b4d7: shrl $0x16, %eax
+40b4da: movq (%rdi,%rax,8), %r11
+40b4de: cmpl %ecx, %r11d
+40b4e1: je 0x40b4ec <.text+0xa4ec>
+40b4e3: testl %r11d, %r11d
+40b4e6: jne 0x40b940 <.text+0xa940>
+40b4ec: shrq $0x20, %r11
+40b4f0: movl %r11d, 0x3c(%rdx,%r10)
+40b4f5: addq $0x40, %r10
+40b4f9: cmpq %r9, %r10
+40b4fc: jne 0x40b236 <.text+0xa236>
+40b502: cmpl %esi, %r8d
+40b505: je 0x40b56d <.text+0xa56d>
+40b507: leal 0x800(%r8), %r9d
+40b50e: movl (%rdi,%r9,4), %r9d
+40b512: imull $0x9e3779b1, %r9d, %r10d
+40b519: shrl $0x16, %r10d
+40b51d: movl (%rdi,%r10,8), %ecx
+40b521: cmpl %r9d, %ecx
+40b524: je 0x40b558 <.text+0xa558>
+40b526: testl %ecx, %ecx
+40b528: je 0x40b558 <.text+0xa558>
+40b52a: jmp 0x40b540 <.text+0xa540>
+40b52c: int3
+40b52d: int3
+40b52e: int3
+40b52f: int3
+40b530: int3
+40b531: int3
+40b532: int3
+40b533: int3
+40b534: int3
+40b535: int3
+40b536: int3
+40b537: int3
+40b538: int3
+40b539: int3
+40b53a: int3
+40b53b: int3
+40b53c: int3
+40b53d: int3
+40b53e: int3
+40b53f: int3
+40b540: addl $0x1, %r10d
+40b544: andl $0x3ff, %r10d
+40b54b: movl (%rdi,%r10,8), %ecx
+40b54f: testl %ecx, %ecx
+40b551: je 0x40b558 <.text+0xa558>
+40b553: cmpl %r9d, %ecx
+40b556: jne 0x40b540 <.text+0xa540>
+40b558: movl 0x4(%rdi,%r10,8), %r9d
+40b55d: movl %r8d, %r10d
+40b560: movl %r9d, (%rdx,%r10,4)
+40b564: addl $0x1, %r8d
+40b568: cmpl %esi, %r8d
+40b56b: jb 0x40b507 <.text+0xa507>
+40b56d: movq %rsi, %rax
+40b570: retq
+40b571: jmp 0x40b580 <.text+0xa580>
+40b573: int3
+40b574: int3
+40b575: int3
+40b576: int3
+40b577: int3
+40b578: int3
+40b579: int3
+40b57a: int3
+40b57b: int3
+40b57c: int3
+40b57d: int3
+40b57e: int3
+40b57f: int3
+40b580: leal 0x1(%rax), %r11d
+40b584: andl $0x3ff, %r11d
+40b58b: movq (%rdi,%r11,8), %r11
+40b58f: testl %r11d, %r11d
+40b592: je 0x40b259 <.text+0xa259>
+40b598: cmpl %ecx, %r11d
+40b59b: je 0x40b259 <.text+0xa259>
+40b5a1: addl $0x2, %eax
+40b5a4: andl $0x3ff, %eax
+40b5a9: movq (%rdi,%rax,8), %r11
+40b5ad: testl %r11d, %r11d
+40b5b0: je 0x40b259 <.text+0xa259>
+40b5b6: cmpl %ecx, %r11d
+40b5b9: jne 0x40b580 <.text+0xa580>
+40b5bb: jmp 0x40b259 <.text+0xa259>
+40b5c0: leal 0x1(%rax), %r11d
+40b5c4: andl $0x3ff, %r11d
+40b5cb: movq (%rdi,%r11,8), %r11
+40b5cf: testl %r11d, %r11d
+40b5d2: je 0x40b284 <.text+0xa284>
+40b5d8: cmpl %ecx, %r11d
+40b5db: je 0x40b284 <.text+0xa284>
+40b5e1: addl $0x2, %eax
+40b5e4: andl $0x3ff, %eax
+40b5e9: movq (%rdi,%rax,8), %r11
+40b5ed: testl %r11d, %r11d
+40b5f0: je 0x40b284 <.text+0xa284>
+40b5f6: cmpl %ecx, %r11d
+40b5f9: jne 0x40b5c0 <.text+0xa5c0>
+40b5fb: jmp 0x40b284 <.text+0xa284>
+40b600: leal 0x1(%rax), %r11d
+40b604: andl $0x3ff, %r11d
+40b60b: movq (%rdi,%r11,8), %r11
+40b60f: testl %r11d, %r11d
+40b612: je 0x40b2b0 <.text+0xa2b0>
+40b618: cmpl %ecx, %r11d
+40b61b: je 0x40b2b0 <.text+0xa2b0>
+40b621: addl $0x2, %eax
+40b624: andl $0x3ff, %eax
+40b629: movq (%rdi,%rax,8), %r11
+40b62d: testl %r11d, %r11d
+40b630: je 0x40b2b0 <.text+0xa2b0>
+40b636: cmpl %ecx, %r11d
+40b639: jne 0x40b600 <.text+0xa600>
+40b63b: jmp 0x40b2b0 <.text+0xa2b0>
+40b640: leal 0x1(%rax), %r11d
+40b644: andl $0x3ff, %r11d
+40b64b: movq (%rdi,%r11,8), %r11
+40b64f: testl %r11d, %r11d
+40b652: je 0x40b2dc <.text+0xa2dc>
+40b658: cmpl %ecx, %r11d
+40b65b: je 0x40b2dc <.text+0xa2dc>
+40b661: addl $0x2, %eax
+40b664: andl $0x3ff, %eax
+40b669: movq (%rdi,%rax,8), %r11
+40b66d: testl %r11d, %r11d
+40b670: je 0x40b2dc <.text+0xa2dc>
+40b676: cmpl %ecx, %r11d
+40b679: jne 0x40b640 <.text+0xa640>
+40b67b: jmp 0x40b2dc <.text+0xa2dc>
+40b680: leal 0x1(%rax), %r11d
+40b684: andl $0x3ff, %r11d
+40b68b: movq (%rdi,%r11,8), %r11
+40b68f: testl %r11d, %r11d
+40b692: je 0x40b308 <.text+0xa308>
+40b698: cmpl %ecx, %r11d
+40b69b: je 0x40b308 <.text+0xa308>
+40b6a1: addl $0x2, %eax
+40b6a4: andl $0x3ff, %eax
+40b6a9: movq (%rdi,%rax,8), %r11
+40b6ad: testl %r11d, %r11d
+40b6b0: je 0x40b308 <.text+0xa308>
+40b6b6: cmpl %ecx, %r11d
+40b6b9: jne 0x40b680 <.text+0xa680>
+40b6bb: jmp 0x40b308 <.text+0xa308>
+40b6c0: leal 0x1(%rax), %r11d
+40b6c4: andl $0x3ff, %r11d
+40b6cb: movq (%rdi,%r11,8), %r11
+40b6cf: testl %r11d, %r11d
+40b6d2: je 0x40b334 <.text+0xa334>
+40b6d8: cmpl %ecx, %r11d
+40b6db: je 0x40b334 <.text+0xa334>
+40b6e1: addl $0x2, %eax
+40b6e4: andl $0x3ff, %eax
+40b6e9: movq (%rdi,%rax,8), %r11
+40b6ed: testl %r11d, %r11d
+40b6f0: je 0x40b334 <.text+0xa334>
+40b6f6: cmpl %ecx, %r11d
+40b6f9: jne 0x40b6c0 <.text+0xa6c0>
+40b6fb: jmp 0x40b334 <.text+0xa334>
+40b700: leal 0x1(%rax), %r11d
+40b704: andl $0x3ff, %r11d
+40b70b: movq (%rdi,%r11,8), %r11
+40b70f: testl %r11d, %r11d
+40b712: je 0x40b360 <.text+0xa360>
+40b718: cmpl %ecx, %r11d
+40b71b: je 0x40b360 <.text+0xa360>
+40b721: addl $0x2, %eax
+40b724: andl $0x3ff, %eax
+40b729: movq (%rdi,%rax,8), %r11
+40b72d: testl %r11d, %r11d
+40b730: je 0x40b360 <.text+0xa360>
+40b736: cmpl %ecx, %r11d
+40b739: jne 0x40b700 <.text+0xa700>
+40b73b: jmp 0x40b360 <.text+0xa360>
+40b740: leal 0x1(%rax), %r11d
+40b744: andl $0x3ff, %r11d
+40b74b: movq (%rdi,%r11,8), %r11
+40b74f: testl %r11d, %r11d
+40b752: je 0x40b38c <.text+0xa38c>
+40b758: cmpl %ecx, %r11d
+40b75b: je 0x40b38c <.text+0xa38c>
+40b761: addl $0x2, %eax
+40b764: andl $0x3ff, %eax
+40b769: movq (%rdi,%rax,8), %r11
+40b76d: testl %r11d, %r11d
+40b770: je 0x40b38c <.text+0xa38c>
+40b776: cmpl %ecx, %r11d
+40b779: jne 0x40b740 <.text+0xa740>
+40b77b: jmp 0x40b38c <.text+0xa38c>
+40b780: leal 0x1(%rax), %r11d
+40b784: andl $0x3ff, %r11d
+40b78b: movq (%rdi,%r11,8), %r11
+40b78f: testl %r11d, %r11d
+40b792: je 0x40b3b8 <.text+0xa3b8>
+40b798: cmpl %ecx, %r11d
+40b79b: je 0x40b3b8 <.text+0xa3b8>
+40b7a1: addl $0x2, %eax
+40b7a4: andl $0x3ff, %eax
+40b7a9: movq (%rdi,%rax,8), %r11
+40b7ad: testl %r11d, %r11d
+40b7b0: je 0x40b3b8 <.text+0xa3b8>
+40b7b6: cmpl %ecx, %r11d
+40b7b9: jne 0x40b780 <.text+0xa780>
+40b7bb: jmp 0x40b3b8 <.text+0xa3b8>
+40b7c0: leal 0x1(%rax), %r11d
+40b7c4: andl $0x3ff, %r11d
+40b7cb: movq (%rdi,%r11,8), %r11
+40b7cf: testl %r11d, %r11d
+40b7d2: je 0x40b3e4 <.text+0xa3e4>
+40b7d8: cmpl %ecx, %r11d
+40b7db: je 0x40b3e4 <.text+0xa3e4>
+40b7e1: addl $0x2, %eax
+40b7e4: andl $0x3ff, %eax
+40b7e9: movq (%rdi,%rax,8), %r11
+40b7ed: testl %r11d, %r11d
+40b7f0: je 0x40b3e4 <.text+0xa3e4>
+40b7f6: cmpl %ecx, %r11d
+40b7f9: jne 0x40b7c0 <.text+0xa7c0>
+40b7fb: jmp 0x40b3e4 <.text+0xa3e4>
+40b800: leal 0x1(%rax), %r11d
+40b804: andl $0x3ff, %r11d
+40b80b: movq (%rdi,%r11,8), %r11
+40b80f: testl %r11d, %r11d
+40b812: je 0x40b410 <.text+0xa410>
+40b818: cmpl %ecx, %r11d
+40b81b: je 0x40b410 <.text+0xa410>
+40b821: addl $0x2, %eax
+40b824: andl $0x3ff, %eax
+40b829: movq (%rdi,%rax,8), %r11
+40b82d: testl %r11d, %r11d
+40b830: je 0x40b410 <.text+0xa410>
+40b836: cmpl %ecx, %r11d
+40b839: jne 0x40b800 <.text+0xa800>
+40b83b: jmp 0x40b410 <.text+0xa410>
+40b840: leal 0x1(%rax), %r11d
+40b844: andl $0x3ff, %r11d
+40b84b: movq (%rdi,%r11,8), %r11
+40b84f: testl %r11d, %r11d
+40b852: je 0x40b43c <.text+0xa43c>
+40b858: cmpl %ecx, %r11d
+40b85b: je 0x40b43c <.text+0xa43c>
+40b861: addl $0x2, %eax
+40b864: andl $0x3ff, %eax
+40b869: movq (%rdi,%rax,8), %r11
+40b86d: testl %r11d, %r11d
+40b870: je 0x40b43c <.text+0xa43c>
+40b876: cmpl %ecx, %r11d
+40b879: jne 0x40b840 <.text+0xa840>
+40b87b: jmp 0x40b43c <.text+0xa43c>
+40b880: leal 0x1(%rax), %r11d
+40b884: andl $0x3ff, %r11d
+40b88b: movq (%rdi,%r11,8), %r11
+40b88f: testl %r11d, %r11d
+40b892: je 0x40b468 <.text+0xa468>
+40b898: cmpl %ecx, %r11d
+40b89b: je 0x40b468 <.text+0xa468>
+40b8a1: addl $0x2, %eax
+40b8a4: andl $0x3ff, %eax
+40b8a9: movq (%rdi,%rax,8), %r11
+40b8ad: testl %r11d, %r11d
+40b8b0: je 0x40b468 <.text+0xa468>
+40b8b6: cmpl %ecx, %r11d
+40b8b9: jne 0x40b880 <.text+0xa880>
+40b8bb: jmp 0x40b468 <.text+0xa468>
+40b8c0: leal 0x1(%rax), %r11d
+40b8c4: andl $0x3ff, %r11d
+40b8cb: movq (%rdi,%r11,8), %r11
+40b8cf: testl %r11d, %r11d
+40b8d2: je 0x40b494 <.text+0xa494>
+40b8d8: cmpl %ecx, %r11d
+40b8db: je 0x40b494 <.text+0xa494>
+40b8e1: addl $0x2, %eax
+40b8e4: andl $0x3ff, %eax
+40b8e9: movq (%rdi,%rax,8), %r11
+40b8ed: testl %r11d, %r11d
+40b8f0: je 0x40b494 <.text+0xa494>
+40b8f6: cmpl %ecx, %r11d
+40b8f9: jne 0x40b8c0 <.text+0xa8c0>
+40b8fb: jmp 0x40b494 <.text+0xa494>
+40b900: leal 0x1(%rax), %r11d
+40b904: andl $0x3ff, %r11d
+40b90b: movq (%rdi,%r11,8), %r11
+40b90f: testl %r11d, %r11d
+40b912: je 0x40b4c0 <.text+0xa4c0>
+40b918: cmpl %ecx, %r11d
+40b91b: je 0x40b4c0 <.text+0xa4c0>
+40b921: addl $0x2, %eax
+40b924: andl $0x3ff, %eax
+40b929: movq (%rdi,%rax,8), %r11
+40b92d: testl %r11d, %r11d
+40b930: je 0x40b4c0 <.text+0xa4c0>
+40b936: cmpl %ecx, %r11d
+40b939: jne 0x40b900 <.text+0xa900>
+40b93b: jmp 0x40b4c0 <.text+0xa4c0>
+40b940: leal 0x1(%rax), %r11d
+40b944: andl $0x3ff, %r11d
+40b94b: movq (%rdi,%r11,8), %r11
+40b94f: testl %r11d, %r11d
+40b952: je 0x40b4ec <.text+0xa4ec>
+40b958: cmpl %ecx, %r11d
+40b95b: je 0x40b4ec <.text+0xa4ec>
+40b961: addl $0x2, %eax
+40b964: andl $0x3ff, %eax
+40b969: movq (%rdi,%rax,8), %r11
+40b96d: testl %r11d, %r11d
+40b970: je 0x40b4ec <.text+0xa4ec>
+40b976: cmpl %ecx, %r11d
+40b979: jne 0x40b940 <.text+0xa940>
+40b97b: jmp 0x40b4ec <.text+0xa4ec>
+
+# FTFTLC PR #21, 80384 bytes, SHA-256 58cee29a4334db63b11e1bfe028ec44247c0cb68a985c6516d1880bc66434b08
 
 # composite main loop
 40aaf7: movl %eax, %r11d
@@ -558,95 +1083,6 @@
 40b9f0: jne 0x40b9b1 <.text+0xa9b1>
 40b9f2: jmp 0x40b527 <.text+0xa527>
 
-# FTFTLC PR #19, 78336 bytes, SHA-256 45665899282fbf80e7da28e41df6297a24d66ddbd3aa79574754c3cc23082427
-
-# composite main loop
-40aa73: movl %r10d, %ecx
-40aa76: vmovdqu (%rdi,%rcx,4), %ymm6
-40aa7b: vmovdqu (%r8,%rcx,4), %ymm7
-40aa81: vpunpcklbw %ymm7, %ymm6, %ymm8
-40aa85: vpshufb %ymm0, %ymm8, %ymm9
-40aa8a: vpxor %ymm1, %ymm9, %ymm9
-40aa8e: vpxor %ymm2, %ymm8, %ymm8
-40aa92: vpmaddubsw %ymm8, %ymm9, %ymm8
-40aa97: vpxor %ymm3, %ymm8, %ymm8
-40aa9b: vpmulhuw %ymm4, %ymm8, %ymm8
-40aa9f: vpunpckhbw %ymm7, %ymm6, %ymm6
-40aaa3: vpshufb %ymm0, %ymm6, %ymm7
-40aaa8: vpxor %ymm1, %ymm7, %ymm7
-40aaac: vpxor %ymm2, %ymm6, %ymm6
-40aab0: vpmaddubsw %ymm6, %ymm7, %ymm6
-40aab5: vpxor %ymm3, %ymm6, %ymm6
-40aab9: vpmulhuw %ymm4, %ymm6, %ymm6
-40aabd: vpackuswb %ymm6, %ymm8, %ymm6
-40aac1: vpor %ymm5, %ymm6, %ymm6
-40aac5: vmovdqu %ymm6, (%rdx,%rcx,4)
-40aaca: addl $0x8, %r10d
-40aace: cmpl %r9d, %r10d
-40aad1: jb 0x40aa73 <.text+0x9a73>
-
-# lookup
-40b000: testl %esi, %esi
-40b002: jbe 0x40b03c <.text+0xa03c>
-40b004: xorl %r8d, %r8d
-40b007: leal 0x800(%r8), %r9d
-40b00e: movl (%rdi,%r9,4), %r9d
-40b012: imull $0x9e3779b1, %r9d, %r10d
-40b019: shrl $0x16, %r10d
-40b01d: movl (%rdi,%r10,8), %ecx
-40b021: cmpl %r9d, %ecx
-40b024: je 0x40b02a <.text+0xa02a>
-40b026: testl %ecx, %ecx
-40b028: jne 0x40b040 <.text+0xa040>
-40b02a: movl 0x4(%rdi,%r10,8), %r9d
-40b02f: movl %r9d, (%rdx,%r8,4)
-40b033: addl $0x1, %r8d
-40b037: cmpl %esi, %r8d
-40b03a: jb 0x40b007 <.text+0xa007>
-40b03c: movq %rsi, %rax
-40b03f: retq
-40b040: leal 0x1(%r10), %ecx
-40b044: andl $0x3ff, %ecx
-40b04a: movl (%rdi,%rcx,8), %eax
-40b04d: testl %eax, %eax
-40b04f: jne 0x40b056 <.text+0xa056>
-40b051: movq %rcx, %r10
-40b054: jmp 0x40b02a <.text+0xa02a>
-40b056: cmpl %r9d, %eax
-40b059: jne 0x40b060 <.text+0xa060>
-40b05b: movq %rcx, %r10
-40b05e: jmp 0x40b02a <.text+0xa02a>
-40b060: leal 0x2(%r10), %ecx
-40b064: andl $0x3ff, %ecx
-40b06a: movl (%rdi,%rcx,8), %eax
-40b06d: testl %eax, %eax
-40b06f: jne 0x40b076 <.text+0xa076>
-40b071: movq %rcx, %r10
-40b074: jmp 0x40b02a <.text+0xa02a>
-40b076: cmpl %r9d, %eax
-40b079: jne 0x40b080 <.text+0xa080>
-40b07b: movq %rcx, %r10
-40b07e: jmp 0x40b02a <.text+0xa02a>
-40b080: leal 0x3(%r10), %ecx
-40b084: andl $0x3ff, %ecx
-40b08a: movl (%rdi,%rcx,8), %eax
-40b08d: testl %eax, %eax
-40b08f: jne 0x40b096 <.text+0xa096>
-40b091: movq %rcx, %r10
-40b094: jmp 0x40b02a <.text+0xa02a>
-40b096: cmpl %r9d, %eax
-40b099: jne 0x40b0a0 <.text+0xa0a0>
-40b09b: movq %rcx, %r10
-40b09e: jmp 0x40b02a <.text+0xa02a>
-40b0a0: addl $0x4, %r10d
-40b0a4: andl $0x3ff, %r10d
-40b0ab: movl (%rdi,%r10,8), %ecx
-40b0af: testl %ecx, %ecx
-40b0b1: je 0x40b02a <.text+0xa02a>
-40b0b7: cmpl %r9d, %ecx
-40b0ba: jne 0x40b040 <.text+0xa040>
-40b0bc: jmp 0x40b02a <.text+0xa02a>
-
 # FTLC, 66048 bytes, SHA-256 e4c45520708c52d5ea6c7422a77e5e132e09258f328932f3a19bcf162aa1df29
 
 # composite main loop
@@ -750,7 +1186,7 @@
 40a5b6: movq %rsi, %rax
 40a5b9: retq
 
-# Clang, 70144 bytes, SHA-256 0e0c3b1cfab0f8460bfc3844e05eb38b6215432b28c1c0d15141128edb694d3d
+# Clang, 70144 bytes, SHA-256 e9d3fb1979e1c75564d5dd35e5c2a4de516331794ae4b43776735e7c077c1032
 
 # composite main loop
 1400032b0: movdqu (%rcx,%r10,4), %xmm7
