@@ -112,7 +112,8 @@ inline void lower(Function& f) {
         // retry use the same unmasked origin. Keeping three extra low
         // bits is harmless: increments are multiples of eight and the
         // mask drops those bits before every memory access.
-        const bool independent = a64_cortex_a76 && u32(probe->ops[1]->imm) == (~u32{0} >> initial->ops[1]->imm);
+        const bool independent = (a64_cortex_a76 || target_os_macos) &&
+                                 u32(probe->ops[1]->imm) == (~u32{0} >> initial->ops[1]->imm);
         Inst *origin, *init_off;
         if (independent) {
             origin = start.make(Op::Shr, Ty::I32, {initial->ops[0], start.constant(Ty::I32, initial->ops[1]->imm - 3)});
@@ -148,11 +149,11 @@ inline void lower(Function& f) {
         Block* prev = loop;
         Inst* offset = next;
         Inst* carry = next;
-        // Give the retry group its own aligned entry. Separating more
-        // collision depths on A76 reduces misses on long probe chains.
+        // Keep the first hit aligned on both cores. A76 also benefits
+        // from a separately aligned, longer group of collision branches.
         const bool streaming = independent && stream_queries(f, origin, end);
-        if (streaming) loop->align_loop32 = true;
-        const int probes = streaming ? 20 : 5;
+        if (streaming && a64_cortex_a76) loop->align_loop32 = true;
+        const int probes = streaming ? (a64_cortex_a76 ? 20 : 8) : 5;
         for (int j = 1; j < probes; ++j) {
             Block* copy = f.new_block();
             copy->hint_cold = true;
