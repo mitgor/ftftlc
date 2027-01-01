@@ -8,9 +8,9 @@
 
 On the Pi running 64-bit Linux, on Apple Silicon macOS or on Linux x86-64, run `sh build.sh --rpi5` and then `build/ftftlc-rpi5 -O3 hello.c -o hello`. Run the resulting ARM64 Linux executable on the Pi. The [Cortex-A76 guide](study/rpi5/README.md) covers the native driver, NEON scheduling, feature overrides and all 15 correctness checks.
 
-On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC at `d815bc9` had the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup was **1.87×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload.
+On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC at `227fc00` had the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup was **1.88×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload.
 
-In [hardware counter trials](study/rpi5/results/latest/summary.md#dense-lookup-histogram-and-sad) against `513a923`, the two-bin histogram used 47.7% fewer cycles and SAD at 24 blocks used 0.74% fewer. Lookup used 1.35–2.11% fewer cycles at the three highest table densities. [Q8 dot](study/rpi5/results/latest/summary.md#q8-short-inputs-and-wide-loop-remainders) used 9.27%, 6.52% and 1.15% fewer cycles at 4, 7 and 20 blocks respectively. The [Cortex-A76 guide](study/rpi5/README.md#q8-early-loads-and-sad-layout) covers the tradeoffs at other input sizes.
+In [hardware counter trials](study/rpi5/results/latest/summary.md#dense-lookup-histogram-and-sad) against `c484305`, lookup used 2.35–9.14% fewer cycles across eight table occupancies. One-bin and sixteen-bin histograms used 38.31% and 27.88% fewer cycles. [Q8 dot](study/rpi5/results/latest/summary.md#q8-short-inputs-and-wide-loop-remainders) saved 1.64% at 19 blocks and 1.27% at 26. SAD saved 1.98% at one block and 1.09% at four blocks but cost 0.51% more at 24 blocks. The [Cortex-A76 guide](study/rpi5/README.md#batched-lookup-and-vector-histograms) covers the other input sizes and tradeoffs.
 
 ## Standard native benchmarks
 
