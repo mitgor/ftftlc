@@ -498,9 +498,9 @@ struct Dots {
         sad_tail(f, cleanup, consumed, true);
     }
 
-    // A short input starts at the original addresses. A remainder after
-    // a full trip must advance both planes, even for one or two results.
-    void dot_tail(Function& f, Block* small, Block* entry, Inst* end, Inst* out) {
+    // Handle a short input at its original addresses. Only inputs with
+    // at least eight results need to share the general tail code.
+    void dot_tail(Function& f, Block* small, Block* entry, Inst* end, Inst* out, Inst* second) {
         Block *advance = f.new_block(), *group = f.new_block(), *ready = f.new_block();
         Block *little = f.new_block(), *one = f.new_block(), *pair = f.new_block();
         IRBuilder init(f, small), test(f, entry), setup(f, advance), join(f, ready);
@@ -514,6 +514,23 @@ struct Dots {
         store_dots(two, src, two.offset(src, gap), dst, 0, 2);
         two.branch(nullptr, c.exit);
 
+        // A triple and the first quartet use the same fixed bases as
+        // the wide loop. Delay merging the pointers until after the store.
+        Block *full = f.new_block(), *three = f.new_block(), *merge = f.new_block();
+        join.branch(join.cmp(Op::Eq, c.bound, join.constant(Ty::I32, 3)), three, full);
+        IRBuilder four(f, full), short_three(f, three);
+        full->stream_vectors = three->stream_vectors = true;
+        three->align_loop32 = true;
+        store_dots(short_three, src, second, dst, 0, 3);
+        short_three.branch(nullptr, c.exit);
+        store_dots(four, src, second, dst, 0);
+        Block *check8 = f.new_block(), *tail = f.new_block();
+        IRBuilder eight(f, check8);
+        four.branch(four.cmp(Op::Eq, c.bound, four.constant(Ty::I32, 4)), c.exit, check8);
+        eight.branch(eight.cmp(Op::Uge, c.bound, eight.constant(Ty::I32, 8)), merge, tail);
+        finish_quartet(f, tail, src, second, dst, 4, c.bound, 4);
+
+        // A remainder after a full trip must advance both planes.
         if (!f.profiled) entry->hint_cold = advance->hint_cold = true;
         Inst* left = test.make(Op::And, Ty::I32, {c.bound, test.constant(Ty::I32, 15)});
         test.end(test.cmp(Op::Eq, left, test.constant(Ty::I32, 1)), c.body, advance);
@@ -521,13 +538,19 @@ struct Dots {
         Inst* n = setup.make(Op::ZExt, Ty::I64, {end});
         Inst* offset = setup.make(Op::Shl, Ty::I64, {n, setup.constant(Ty::I64, 5)});
         Inst* next = plus(setup, src, offset);
-        setup.branch(nullptr, ready);
-        Inst* x = join.make(Op::Phi, Ty::I64, {src, next});
-        Inst* y = join.offset(x, gap);
-        Inst* rem = join.make(Op::And, Ty::I32, {c.bound, join.constant(Ty::I32, 15)});
-        Block* last = f.new_block();
-        join.branch(nullptr, group);
+        setup.branch(nullptr, group);
+        Inst* x = next;
+        Inst* y = IRBuilder(f, group).offset(x, gap);
+        Inst* rem = left;
         for (int j = 0; j < 16; j += 4) {
+            if (j == 4) {
+                // Both paths have written a quartet. The short input
+                // has end == 0, so out already points at dst for it.
+                IRBuilder cursors(f, group);
+                x = cursors.make(Op::Phi, Ty::I64, {src, next});
+                y = cursors.offset(x, gap);
+                rem = cursors.make(Op::And, Ty::I32, {c.bound, cursors.constant(Ty::I32, 15)});
+            }
             Block* partial = f.new_block();
             IRBuilder check(f, group);
             // The one-result remainder has already branched away.
@@ -543,7 +566,7 @@ struct Dots {
             if (j == 12) check.branch(nullptr, partial);
             else {
                 Block* work = f.new_block();
-                group = f.new_block();
+                group = j ? f.new_block() : merge;
                 check.branch(check.cmp(Op::Ult, rem, check.constant(Ty::I32, j + 4)), partial, work);
                 work->stream_vectors = true;
                 IRBuilder ib(f, work);
@@ -553,11 +576,14 @@ struct Dots {
 
             // Keep each pair or triple at its known offset, avoiding
             // three pointer updates and a second branch after the pair.
-            // Only a lone result after a quartet needs the original body.
             Block* select = partial;
             if (j) {
                 IRBuilder tail(f, partial);
                 select = f.new_block();
+                Block* last = f.new_block();
+                last->stream_vectors = true;
+                IRBuilder single(f, last);
+                single_dot(single, x, y, out, j);
                 tail.branch(tail.cmp(Op::Eq, rem, tail.constant(Ty::I32, j + 1)), last, select);
             }
             Block *triple = f.new_block(), *doublet = f.new_block();
@@ -575,12 +601,33 @@ struct Dots {
             store_dots(both, x, y, out, j, 2, prefix);
             both.branch(nullptr, c.exit);
         }
-        IRBuilder done(f, last);
-        Inst* index = done.make(Op::Sub, Ty::I32, {c.bound, done.constant(Ty::I32, 1)});
-        done.end(nullptr, c.body);
-        finish_dot(f, last, index);
-        c.body->preds.push_back(entry);
-        add_operand(c.iv, end);
+        finish_dot(f, entry, end);
+    }
+
+    // One, two or three results remain. The count is relative to
+    // the current half, while j addresses the full 32-block trip.
+    void finish_quartet(Function& f, Block* partial, Inst* a, Inst* b, Inst* out,
+                        int j, Inst* rem, int consumed) {
+        Block *one = f.new_block(), *pair = f.new_block(), *triple = f.new_block(), *more = f.new_block();
+        IRBuilder check(f, partial), pick(f, more), single(f, one), two(f, pair), three(f, triple);
+        if (j == 4) pair->stream_vectors = triple->stream_vectors = true;
+        if (j == 16) {
+            partial->align_loop32 = true;
+            one->stream_vectors = true;
+        }
+        if (j == 20) pair->align_loop32 = true;
+        // Keep each single at its fixed offset. Test the pair first
+        // after eight results to shorten the two-result path.
+        bool pair_first = j == 24;
+        Inst* first = check.constant(Ty::I32, consumed + (pair_first ? 2 : 1));
+        check.branch(check.cmp(Op::Eq, rem, first), pair_first ? pair : one, more);
+        single_dot(single, a, b, out, j);
+        Inst* second = pick.constant(Ty::I32, consumed + (pair_first ? 1 : 2));
+        pick.branch(pick.cmp(Op::Eq, rem, second), pair_first ? one : pair, triple);
+        store_dots(two, a, b, out, j, 2);
+        two.branch(nullptr, c.exit);
+        store_dots(three, a, b, out, j, 3);
+        three.branch(nullptr, c.exit);
     }
 
     // When the first half ends the wide loop, the input and result
@@ -610,25 +657,7 @@ struct Dots {
                 ib.branch(ib.cmp(Op::Eq, rem, ib.constant(Ty::I32, consumed + 4)), c.exit, next);
             }
 
-            Block *one = f.new_block(), *pair = f.new_block(), *triple = f.new_block(), *more = f.new_block();
-            IRBuilder check(f, partial), pick(f, more), single(f, one), two(f, pair), three(f, triple);
-            if (j == 16) {
-                partial->align_loop32 = true;
-                one->stream_vectors = true;
-            }
-            if (j == 20) pair->align_loop32 = true;
-            // Keep each single at its fixed offset. Test the pair first
-            // after eight results to shorten the two-result path.
-            bool pair_first = j == 24;
-            Inst* first = check.constant(Ty::I32, consumed + (pair_first ? 2 : 1));
-            check.branch(check.cmp(Op::Eq, rem, first), pair_first ? pair : one, more);
-            single_dot(single, a, b, out, j);
-            Inst* second = pick.constant(Ty::I32, consumed + (pair_first ? 1 : 2));
-            pick.branch(pick.cmp(Op::Eq, rem, second), pair_first ? one : pair, triple);
-            store_dots(two, a, b, out, j, 2);
-            two.branch(nullptr, c.exit);
-            store_dots(three, a, b, out, j, 3);
-            three.branch(nullptr, c.exit);
+            finish_quartet(f, partial, a, b, out, j, rem, consumed);
         }
     }
 
@@ -941,7 +970,7 @@ struct Dots {
             } else {
                 rest.branch(rest.cmp(Op::Ult, end, c.bound), fallback, c.exit);
                 if (halves) {
-                    dot_tail(f, short_run, fallback, end, limit);
+                    dot_tail(f, short_run, fallback, end, limit, second);
                     partial_half(f, partial, a, b, out);
                 } else sad_quartets(f, fallback, end, limit, ones);
             }
