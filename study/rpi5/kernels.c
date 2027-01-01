@@ -116,13 +116,13 @@ int main(void) {
     if (long_probe(src, 256, out, NULL) != 256 || emit(256)) return 10;
 
     src[2 * 17] = 1;
-    // Exercise both sides of the 44-retry guard and the back edge,
+    // Exercise both sides of the 32-retry guard and the back edge,
     // with an exact hit or an empty slot ending the chain.
-    for (U start = 978; start <= 980; ++start) {
+    for (U start = 990; start <= 992; ++start) {
         U key = 2;
         while ((key * 2654435761u >> 22) != start) ++key;
         for (U i = 0; i < 65; ++i) src[2048 + i] = key;
-        for (U steps = 43; steps <= 89; ++steps) {
+        for (U steps = 31; steps <= 65; ++steps) {
             U last = 2 * ((start + steps) & 1023);
             for (U hit = 0; hit < 2; ++hit) {
                 src[last] = hit ? key : 0;
@@ -144,7 +144,7 @@ int main(void) {
         src[2 * i] = 0;
         src[2 * i + 1] = 100 + i;
     }
-    const U dest[] = {2047, 2048, 2049, 2063, 2064, 2065, 2079, 2080};
+    const U dest[] = {2047, 2048, 2049, 2055, 2056, 2057, 2063, 2064, 2065, 2079, 2080};
     for (U j = 0; j < sizeof dest / sizeof dest[0]; ++j) {
         for (U n = 30; n <= 97; ++n) {
             for (U i = 2047; i < 2178; ++i) src[i] = random_word();
@@ -196,7 +196,7 @@ int main(void) {
         }
     }
 
-    // Exercise every aligned two-, four- and eight-bin range with preexisting counters near
+    // Exercise all aligned ranges from two to sixteen bins with counters near
     // wraparound. Flip one high bit at each byte of a complete prefix
     // and its scalar tail. A failed validation must leave no updates.
     for (U width = 2; width <= 16; width *= 2) {
@@ -216,6 +216,16 @@ int main(void) {
                 if (add_bytes(src, n, out, NULL) != 256 || emit(256)) return 12;
                 if (k < 4 * n) src[k / 4] ^= flip;
             }
+        }
+    }
+
+    // Shift both arrays one word and guard both ends of the output.
+    for (U width = 4; width <= 16; width *= 2) {
+        for (U n = 32; n <= 67; ++n) {
+            for (U i = 1; i <= n; ++i) src[i] = 0x01010101u * (i % width);
+            out[0] = out[257] = 0xdecafbad;
+            if (count_bytes(src + 1, n, out + 1, NULL) != 256 ||
+                out[0] != 0xdecafbad || emit(257)) return 16;
         }
     }
 

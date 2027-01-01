@@ -263,9 +263,18 @@ inline void count_range(Function& f, const Plan& p, Block* entry, Block* normal,
     Inst* stop = plus(setup, p.src, bytes(setup, limit));
     Inst* minus = splat(setup, setup.constant(Ty::I32, -1));
     Inst* zero = splat(setup, setup.constant(Ty::I32, 0));
-    Inst *count[bins], *total = setup.constant(Ty::I32, 0);
+    Inst* counts[bins == 2 ? 2 : bins / 4];
+    Inst* total = nullptr;
+    auto horizontal = [](IRBuilder& ib, Inst* x) {
+        Inst* sum = ib.make(Op::VOp, Ty::V128, {x});
+        sum->imm = neon_sum_words;
+        sum->mem = Ty::I32;
+        Inst* low = ib.make(Op::VToInt, Ty::I32, {sum});
+        low->imm = i64(VToIntKind::Low32);
+        return low;
+    };
     // Keep at most eight broadcast keys and eight accumulators live.
-    // For sixteen bins, reduce the first eight to scalars before the
+    // For sixteen bins, pack the first eight into two vectors before the
     // second pass. Neither pass updates memory until both are verified.
     constexpr int width = bins > 8 ? 8 : bins;
     constexpr int group = width == 8 ? 2 : 4;
@@ -285,49 +294,72 @@ inline void count_range(Function& f, const Plan& p, Block* entry, Block* normal,
         }
         init.branch(nullptr, body);
         body->stream_vectors = true;
-        if constexpr (bins == 4) body->align_loop32 = true;
+        if constexpr (bins >= 4) body->align_loop32 = true;
         Inst* data[group];
         for (int i = 0; i < group; ++i) {
             data[i] = loop.load(Ty::V128, Ty::V128, loop.offset(ptr, i * 16));
             data[i]->set_align(1);
         }
-        // Issue independent compares before the dependent dot products.
-        for (Inst* x : data) {
-            Inst* masks[width];
-            for (int k = 0; k < width; ++k) {
-                masks[k] = loop.make(Op::VOp, Ty::V128, {x, keys[k]});
-                masks[k]->imm = neon_vop(true, 0, neon_eq);
-                masks[k]->mem = Ty::I8;
+        // A pair of masks at a time leaves room for all eight keys
+        // and accumulators without spilling vectors in the hot loop.
+        constexpr int batch = width == 8 ? 2 : width;
+        for (Inst* x : data)
+            for (int start = 0; start < width; start += batch) {
+                Inst* masks[batch];
+                for (int i = 0; i < batch; ++i) {
+                    masks[i] = loop.make(Op::VOp, Ty::V128, {x, keys[start + i]});
+                    masks[i]->imm = neon_vop(true, 0, neon_eq);
+                    masks[i]->mem = Ty::I8;
+                }
+                for (int i = 0; i < batch; ++i) {
+                    int k = start + i;
+                    sum[k] = loop.make(Op::VOp, Ty::V128, {sum[k], masks[i], minus});
+                    sum[k]->imm = neon_byte_dot(false);
+                    sum[k]->mem = Ty::I32;
+                }
             }
-            for (int k = 0; k < width; ++k) {
-                sum[k] = loop.make(Op::VOp, Ty::V128, {sum[k], masks[k], minus});
-                sum[k]->imm = neon_byte_dot(false);
-                sum[k]->mem = Ty::I32;
-            }
-        }
         Inst* next = loop.offset(ptr, 16 * group);
         add_operand(ptr, next);
         for (int k = 0; k < width; ++k) add_operand(acc[k], sum[k]);
         loop.branch(loop.cmp(Op::Ne, next, stop), body, end);
-        for (int k = 0; k < width; ++k) {
-            Inst* reduced = reduce.make(Op::VOp, Ty::V128, {sum[k]});
-            reduced->imm = neon_sum_words;
-            reduced->mem = Ty::I32;
-            Inst* value = reduce.make(Op::VToInt, Ty::I32, {reduced});
-            value->imm = i64(VToIntKind::Low32);
-            count[first_bin + k] = value;
-            total = reduce.make(Op::Add, Ty::I32, {total, value});
+        if constexpr (bins == 2) {
+            for (int k : {0, 1}) counts[k] = horizontal(reduce, sum[k]);
+            total = reduce.make(Op::Add, Ty::I32, {counts[0], counts[1]});
+        } else {
+            // Three ADDPs turn four independent .4S reductions into
+            // consecutive bin counts. Only the validation needs a GPR.
+            auto pair = [&](Inst* x, Inst* y) {
+                Inst* z = reduce.make(Op::VOp, Ty::V128, {x, y});
+                z->imm = neon_vop(false, 2, 23);
+                z->mem = Ty::I32;
+                return z;
+            };
+            for (int k = 0; k < width; k += 4) {
+                Inst* group_sum = pair(pair(sum[k], sum[k + 1]), pair(sum[k + 2], sum[k + 3]));
+                counts[(first_bin + k) / 4] = group_sum;
+                total = total ? reduce.make(Op::Add, Ty::V128, {total, group_sum}) : group_sum;
+                total->mem = Ty::I32;
+            }
         }
         begin = end;
     }
+    if constexpr (bins >= 4) total = horizontal(verify, total);
     Inst* expected = verify.make(Op::Shl, Ty::I32, {limit, verify.constant(Ty::I32, 2)});
     verify.branch(verify.cmp(Op::Eq, total, expected), done, normal);
     Inst* off = finish.make(Op::Shl, Ty::I64, {base, finish.constant(Ty::I64, 2)});
     Inst* first = plus(finish, p.dst, off);
-    for (int k = 0; k < bins; ++k) {
+    constexpr Ty type = bins == 2 ? Ty::I32 : Ty::V128;
+    constexpr int lanes = bins == 2 ? 1 : 4;
+    for (int k = 0; k < bins; k += lanes) {
         Inst* bin = finish.offset(first, 4 * k);
-        Inst* old = finish.load(Ty::I32, Ty::I32, bin);
-        finish.store(Ty::I32, bin, finish.make(Op::Add, Ty::I32, {old, count[k]}));
+        Inst* old = finish.load(type, type, bin);
+        Inst* added = finish.make(Op::Add, type, {old, counts[k / lanes]});
+        Inst* store = finish.store(type, bin, added);
+        if constexpr (bins >= 4) {
+            old->set_align(1);
+            added->mem = Ty::I32;
+            store->set_align(1);
+        }
     }
     finish.branch(nullptr, tail);
 }
