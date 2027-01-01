@@ -122,7 +122,8 @@ inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end, 
 
     // The compact loop can take a tail index only if it has no
     // other loop-carried state and the exit needs no merged result.
-    grouped = target_os_macos && !exit->count_leading(Op::Phi) && head->count_leading(Op::Phi) == 1;
+    grouped = (target_os_macos || a64_cortex_a76) && !exit->count_leading(Op::Phi) &&
+              head->count_leading(Op::Phi) == 1;
     // Copy only the compact loop, before unrolling the retries.
     Vec<Block*> map(f.blocks.size(), nullptr);
     ValueMap vm(usize(f.next_id));
@@ -243,8 +244,10 @@ inline void lower(Function& f) {
         bool grouped = false;
         Block* entry = loop->preds[0];
         const bool streaming = independent && stream_queries(f, origin, loop, end, grouped);
-        // Keep code growth bounded when cloning the outer query loop.
-        const int probes = streaming ? (a64_cortex_a76 ? 58 : grouped ? 4 : 8) : 5;
+        // Each of the eight query positions gets its own collision
+        // branches. Six retries per position keep the A76 group smaller
+        // than the ungrouped chain while sharing one loop test.
+        const int probes = grouped ? (a64_cortex_a76 ? 6 : 4) : streaming ? (a64_cortex_a76 ? 58 : 8) : 5;
         for (int j = 1; j < probes; ++j) {
             Block* copy = f.new_block();
             copy->hint_cold = true;

@@ -250,7 +250,45 @@ struct Dots {
         store->mem = Ty::F32;
     }
 
-    void sad_tail(Function& f, Block* check, Inst* aligned) {
+    Inst* sad_block(IRBuilder& ib, Inst* base, Inst* other, Inst* ones, int j) const {
+        Inst* acc = nullptr;
+        for (int off = 0; off < stride; off += 64) {
+            Inst *x[4], *y[4];
+            for (int k = 0; k < 4; ++k) x[k] = read_vector(ib, base, j * stride + off + 16 * k);
+            for (int k = 0; k < 4; ++k) y[k] = read_vector(ib, other, j * stride + off + 16 * k);
+            // Issue both planes' loads before clearing the first sum.
+            if (!off) acc = WordLoops::splat(ib, ib.constant(Ty::I32, 0));
+            for (int k = 0; k < 4; ++k)
+                x[k] = vec(ib, neon_vop(true, 0, neon_abs_diff), {x[k], y[k]}, Ty::I8);
+            for (Inst* diff : x) acc = vec(ib, enc, {acc, diff, ones}, Ty::I32);
+        }
+        return acc;
+    }
+
+    // One to three blocks need neither a loop index nor a second
+    // trip through the scalar latch. Guard each successive block.
+    void short_sad(Function& f, Block* first) const {
+        IRBuilder init(f, first);
+        Inst* ones = init.make(Op::Splat, Ty::V128, {init.constant(Ty::I64, 0x0101010101010101LL)});
+        ones->mem = Ty::I64;
+        Inst* other = init.offset(src, gap);
+        Block* current = first;
+        for (int j = 0; j < 3; ++j) {
+            IRBuilder ib(f, current);
+            Inst* acc = sad_block(ib, src, other, ones, j);
+            Inst* sum = vec(ib, neon_sum_words, {acc}, Ty::I32);
+            Inst* low = ib.make(Op::VToInt, Ty::F32, {sum});
+            low->imm = i64(VToIntKind::LowF32);
+            ib.store(Ty::F32, ib.offset(dst, j * 4), low)->set_align(1);
+            if (j == 2) ib.branch(nullptr, c.exit);
+            else {
+                current = f.new_block();
+                ib.branch(ib.cmp(Op::Eq, c.bound, ib.constant(Ty::I32, j + 1)), c.exit, current);
+            }
+        }
+    }
+
+    void sad_tail(Function& f, Block* check, Inst* aligned, bool direct = false) {
         // This A76 path has a separate output array and a 256-byte
         // stride. Keep the matched loop index for its last 1-3 blocks.
         // Load 64 bytes from each plane before issuing the differences.
@@ -258,20 +296,10 @@ struct Dots {
         Inst* ones = sum->ops[0]->ops[2];
         auto ib = IRBuilder(f).before(sum);
         Inst* other = ib.offset(base, gap);
-        Inst* acc = nullptr;
-        for (int off = 0; off < stride; off += 64) {
-            Inst *x[4], *y[4];
-            for (int k = 0; k < 4; ++k) x[k] = read_vector(ib, base, off + 16 * k);
-            for (int k = 0; k < 4; ++k) y[k] = read_vector(ib, other, off + 16 * k);
-            // Issue both planes' loads before clearing the first sum.
-            if (!off) acc = WordLoops::splat(ib, ib.constant(Ty::I32, 0));
-            for (int k = 0; k < 4; ++k)
-                x[k] = vec(ib, neon_vop(true, 0, neon_abs_diff), {x[k], y[k]}, Ty::I8);
-            for (Inst* diff : x) acc = vec(ib, enc, {acc, diff, ones}, Ty::I32);
-        }
+        Inst* acc = sad_block(ib, base, other, ones, 0);
         set_operand(sum, 0, acc);
         store_low_word(f, sum);
-        if (c.bound->is_const()) {
+        if (direct || c.bound->is_const()) {
             c.body->preds.set(c.pre_idx, check);
             set_operand(c.iv, c.pre_idx, aligned);
         } else {
@@ -377,7 +405,7 @@ struct Dots {
         work.branch(work.cmp(Op::Ult, aligned, c.bound), check, c.exit);
         IRBuilder(f, check).branch(nullptr, cleanup);
         Inst* consumed = IRBuilder(f, cleanup).make(Op::Phi, Ty::I32, {quartet, aligned});
-        sad_tail(f, cleanup, consumed);
+        sad_tail(f, cleanup, consumed, true);
     }
 
     // A short input starts at the original addresses. A remainder after
@@ -453,28 +481,20 @@ struct Dots {
     // cursors still name the start of this trip. Use their fixed offsets
     // for the remaining 0..15 blocks instead of reconstructing addresses
     // from the original arrays. Never load across a length check.
-    void partial_half(Function& f, Block* entry, Inst* end, Inst* a, Inst* b, Inst* out) {
-        Block *first = f.new_block(), *next = f.new_block(), *last = f.new_block();
-        IRBuilder test(f, entry), start(f, first);
-        test.branch(test.cmp(Op::Eq, end, c.bound), c.exit, first);
-        Inst* rem = start.make(Op::And, Ty::I32, {c.bound, start.constant(Ty::I32, 15)});
-        Block* one = f.new_block();
-        start.branch(start.cmp(Op::Eq, rem, start.constant(Ty::I32, 1)), one, next);
-        IRBuilder single(f, one);
-        single_dot(single, a, b, out, 16);
+    void partial_half(Function& f, Block* entry, Inst* a, Inst* b, Inst* out) {
+        IRBuilder test(f, entry);
+        Block* next = f.new_block();
+        Inst* rem = test.make(Op::And, Ty::I32, {c.bound, test.constant(Ty::I32, 15)});
+        test.branch(test.cmp(Op::Eq, rem, test.constant(Ty::I32, 0)), c.exit, next);
 
+        // Test a full quartet first. Exact multiples finish at their
+        // store. Only a partial quartet needs to distinguish 1, 2 and 3.
         for (int j = 16; j < 32; j += 4) {
             Block* partial = f.new_block();
             IRBuilder choose(f, next);
             int consumed = j - 16;
-            if (j == 28) {
-                // Three is the largest possible final group.
-                Block* triple = f.new_block();
-                choose.branch(choose.cmp(Op::Eq, rem, choose.constant(Ty::I32, 15)), triple, partial);
-                IRBuilder finish(f, triple);
-                store_dots(finish, a, b, out, j, 3);
-                finish.branch(nullptr, c.exit);
-            } else {
+            if (j == 28) choose.branch(nullptr, partial);
+            else {
                 Block* work = f.new_block();
                 next = f.new_block();
                 choose.branch(choose.cmp(Op::Ult, rem, choose.constant(Ty::I32, consumed + 4)), partial, work);
@@ -483,24 +503,24 @@ struct Dots {
                 ib.store(Ty::V128, ib.offset(out, 4 * j), paired_dots(ib, a, b, j))->set_align(1);
                 ib.branch(ib.cmp(Op::Eq, rem, ib.constant(Ty::I32, consumed + 4)), c.exit, next);
             }
-            // The entry test already ruled out a lone first result.
-            Block* pair = partial;
-            if (consumed) {
-                pair = f.new_block();
-                IRBuilder tail(f, partial);
-                tail.branch(tail.cmp(Op::Eq, rem, tail.constant(Ty::I32, consumed + 1)), last, pair);
-            }
-            IRBuilder two(f, pair);
+
+            Block *one = f.new_block(), *pair = f.new_block(), *triple = f.new_block(), *more = f.new_block();
+            IRBuilder check(f, partial), pick(f, more), single(f, one), two(f, pair), three(f, triple);
+            check.branch(check.cmp(Op::Eq, rem, check.constant(Ty::I32, consumed + 1)), one, more);
+            // Share the original single-result body at the eight-block
+            // boundary to keep the middle of the half-loop compact.
+            if (j == 24) {
+                Inst* index = single.make(Op::Sub, Ty::I32, {c.bound, single.constant(Ty::I32, 1)});
+                single.end(nullptr, c.body);
+                c.body->preds.push_back(one);
+                add_operand(c.iv, index);
+            } else single_dot(single, a, b, out, j);
+            pick.branch(pick.cmp(Op::Eq, rem, pick.constant(Ty::I32, consumed + 2)), pair, triple);
             store_dots(two, a, b, out, j, 2);
-            two.branch(nullptr, last);
+            two.branch(nullptr, c.exit);
+            store_dots(three, a, b, out, j, 3);
+            three.branch(nullptr, c.exit);
         }
-        IRBuilder done(f, last);
-        Inst* index = done.make(Op::Sub, Ty::I32, {c.bound, done.constant(Ty::I32, 1)});
-        Inst* odd = done.make(Op::And, Ty::I32, {c.bound, done.constant(Ty::I32, 1)});
-        done.end(done.cmp(Op::Ne, odd, done.constant(Ty::I32, 0)), c.body, c.exit);
-        c.exit->preds.push_back(last);
-        c.body->preds.push_back(last);
-        add_operand(c.iv, index);
     }
 
     // x[0] holds the first two blocks of the leading plane. Only
@@ -579,8 +599,16 @@ struct Dots {
             // Enter the original block loop before setting up wide cursors.
             head = f.new_block();
             IRBuilder test(f, c.pre);
-            test.end(test.cmp(Op::Ult, c.bound, test.constant(Ty::I32, 4)), c.body, head);
-            head->preds = {c.pre};
+            Inst* short_input = test.cmp(Op::Ult, c.bound, test.constant(Ty::I32, 4));
+            if (bounded_by(32)) {
+                Block* little = f.new_block();
+                little->align_loop32 = true;
+                test.branch(short_input, little, head);
+                short_sad(f, little);
+            } else {
+                test.end(short_input, c.body, head);
+                head->preds = {c.pre};
+            }
         }
         if (long_sad && bounded_by(32)) {
             bounded_sad(f, head, wide, tail, bounded_by(16) ? 16 : 32);
@@ -694,6 +722,7 @@ struct Dots {
                 for (int k : {step - 8, step - 4})
                     ib.store(Ty::V128, ib.offset(out, 4 * (start + k)), results[(start + k) / 4])->set_align(1);
             };
+            last->align_loop32 = true;
             emit_half(loop, 0);
             loop.end(loop.cmp(Op::Eq, loop.offset(out, 4 * step), limit), partial, last);
             last->preds = {wide};
@@ -786,7 +815,7 @@ struct Dots {
                 rest.branch(rest.cmp(Op::Ult, end, c.bound), fallback, c.exit);
                 if (halves) {
                     dot_tail(f, short_run, fallback, end, limit);
-                    partial_half(f, partial, end, a, b, out);
+                    partial_half(f, partial, a, b, out);
                 } else sad_quartets(f, fallback, end, limit, ones);
             }
             if (direct) {
