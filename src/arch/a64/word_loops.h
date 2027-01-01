@@ -238,9 +238,10 @@ inline void count_range(Function& f, const Plan& p, Block* entry, Block* normal,
                         Inst* base, Inst* key, Inst* limit) {
     Block *scan = f.new_block(), *check = f.new_block(), *done = f.new_block();
     IRBuilder setup(f, entry), loop(f, scan), verify(f, check), finish(f, done);
-    if constexpr (bins == 8) {
-        base = setup.make(Op::And, Ty::I64, {base, setup.constant(Ty::I64, 248)});
-        key = setup.make(Op::And, Ty::I64, {key, setup.constant(Ty::I64, i64(0xf8f8f8f8f8f8f8f8ULL))});
+    if constexpr (bins > 2) {
+        constexpr i64 mask = 256 - bins;
+        base = setup.make(Op::And, Ty::I64, {base, setup.constant(Ty::I64, mask)});
+        key = setup.make(Op::And, Ty::I64, {key, setup.constant(Ty::I64, i64(mask * 0x0101010101010101ULL))});
     }
     Inst* stop = plus(setup, p.src, bytes(setup, limit));
     Inst* minus = splat(setup, setup.constant(Ty::I32, -1));
@@ -291,14 +292,15 @@ inline void count_range(Function& f, const Plan& p, Block* entry, Block* normal,
     finish.branch(nullptr, tail);
 }
 
-// Compare both sample words with the aligned quartet of the first
-// byte. If only bit two differs above the low pair, try eight bins.
+// The sample selects an aligned range of two, four or eight bins.
+// Bits two and one tell us which ranges the sample crosses. The full
+// count check above still catches outliers beyond the sample.
 inline Block* narrow_bins(Function& f, const Plan& p, Block* classify, Block* tail,
                           Inst* pattern, Inst* diff, Inst* limit) {
     Block *normal = f.new_block(), *choose = f.new_block();
     Block *four = f.new_block(), *eight = f.new_block();
     IRBuilder test(f, classify), select(f, choose);
-    Inst* base = test.make(Op::And, Ty::I64, {pattern, test.constant(Ty::I64, 252)});
+    Inst* base = test.make(Op::And, Ty::I64, {pattern, test.constant(Ty::I64, 254)});
     Inst* key = test.make(Op::Mul, Ty::I64, {base, test.constant(Ty::I64, 0x0101010101010101LL)});
     Inst* changed = test.make(Op::Xor, Ty::I64, {pattern, key});
     Inst* bits = test.make(Op::Or, Ty::I64, {changed, diff});
@@ -307,7 +309,12 @@ inline Block* narrow_bins(Function& f, const Plan& p, Block* classify, Block* ta
     Inst* fits = test.cmp(Op::Ult, limit, test.constant(Ty::I32, 1 << 30));
     test.branch(test.make(Op::And, Ty::I32, {match, fits}), choose, normal);
     Inst* bit = select.make(Op::And, Ty::I64, {bits, select.constant(Ty::I64, 0x0404040404040404LL)});
-    select.branch(select.cmp(Op::Eq, bit, select.constant(Ty::I64, 0)), four, eight);
+    Block *two = f.new_block(), *small = f.new_block();
+    select.branch(select.cmp(Op::Eq, bit, select.constant(Ty::I64, 0)), small, eight);
+    IRBuilder pair(f, small);
+    Inst* second = pair.make(Op::And, Ty::I64, {bits, pair.constant(Ty::I64, i64(0x0202020202020202LL))});
+    pair.branch(pair.cmp(Op::Eq, second, pair.constant(Ty::I64, 0)), two, four);
+    count_range<2>(f, p, two, normal, tail, base, key, limit);
     count_range<4>(f, p, four, normal, tail, base, key, limit);
     count_range<8>(f, p, eight, normal, tail, base, key, limit);
     return normal;

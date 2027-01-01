@@ -200,16 +200,16 @@ def sweep(path, trials, extended=False):
 
 # Compare every affected length with the worker before the regression.
 Q8_BOUNDARIES = (*range(1, 9), *range(13, 18), *range(20, 34), 256)
-PINNED = (4, 7, 15, *range(20, 28), 29, 30)
-Q8_REPEAT = (21, 27)
-SAD_PINNED = (2, 3, 4, 17, 32)
+PINNED = (3, 4, 6, 7, 15, 20, 21, 22, 23, 24, 25, 26, 27)
+Q8_REPEAT = (4, 7, 20)
+SAD_PINNED = (2, 3, 4, 17, 24, 32)
 SAD_CHECKS = (2, 3, 4, 6, 7, 13, 17, 18, 24, 29, 32)
 HISTOGRAM_WORDS = (31, 32, 64, 96, 127, 128, 191, 256, 384, 511, 512)
 
 
 def extended_trials(path, original):
-    revision = "b4b19df"
-    source = Path(__file__).parent / "results/quartets/control.json"
+    revision = "19a13c8"
+    source = Path(__file__).parent / "results/linear/control.json"
     hashes = json.loads(source.read_text())["binaries"]
     for folder, label, name in (
         (original, revision, "previous"),
@@ -227,7 +227,7 @@ def extended_trials(path, original):
         for n in SAD_CHECKS:
             for row in trial("sad", blocks=n, original=earlier, extended=True):
                 writer.writerow([f"sad-{n}", *row[1:]])
-        for bins in (4, 8):
+        for bins in (2, 4, 8):
             writer.writerows(trial("histogram", bins=bins, original=earlier, extended=True))
         for n in OCCUPANCIES:
             for row in trial("lookup", occupied=n, original=earlier, extended=True):
@@ -238,7 +238,7 @@ def pinned_trials(path, original, name, lengths):
     # All three workers inherit the same affinity from the runner.
     # Rotate first position equally often within each core.
     allowed = os.sched_getaffinity(0)
-    earlier = ("b4b19df", original, "b4b19df")
+    earlier = ("19a13c8", original, "19a13c8")
     try:
         with path.open("w") as stream:
             writer = csv.writer(stream, lineterminator="\n")
@@ -269,14 +269,14 @@ def lookup_trials(path):
 
 def retry_trials(path, control):
     # Compare against both the push and the worker before the regression.
-    source = Path(__file__).parent / "results/quartets/control.json"
+    source = Path(__file__).parent / "results/linear/control.json"
     hashes = json.loads(source.read_text())["binaries"]
     for binary, label in ((control, "previous"), (ROOT / "native/previous", "ftftlc")):
         if hashlib.sha256(binary.read_bytes()).hexdigest() != hashes[label]["native"]:
             raise ValueError(f"{binary} does not match {source}")
     data = (ROOT / "fixtures/lookup.bin").read_bytes()
     expected = (ROOT / "fixtures/lookup.ref").read_bytes()
-    paths = {"previous": ROOT / "native/previous", "b4b19df": control, "ftftlc": ROOT / "native/ftftlc"}
+    paths = {"previous": ROOT / "native/previous", "19a13c8": control, "ftftlc": ROOT / "native/ftftlc"}
     allowed = os.sched_getaffinity(0)
     try:
         with path.open("w") as stream:
@@ -306,9 +306,9 @@ def main():
     parser.add_argument(
         "--original",
         type=Path,
-        help="directory with the historical workers including c, cpp and native workers named b4b19df",
+        help="directory with the historical workers including c, cpp and native workers named 19a13c8",
     )
-    parser.add_argument("--retry-control", type=Path, help="run only the three-worker lookup test with the native worker from b4b19df")
+    parser.add_argument("--retry-control", type=Path, help="run only the three-worker lookup test with the native worker from 19a13c8")
     args = parser.parse_args()
     if sys.platform != "linux" or platform.machine() != "aarch64":
         raise SystemExit("Run on 64-bit ARM Linux")
@@ -334,7 +334,7 @@ def main():
         extended_trials(dest / "boundaries.csv", args.original)
         pinned_trials(dest / "cores.csv", args.original, "q8", PINNED)
         pinned_trials(dest / "sad-cores.csv", args.original, "sad", SAD_PINNED)
-        retry_trials(dest / "lookup-verify.csv", args.original / "native/b4b19df")
+        retry_trials(dest / "lookup-verify.csv", args.original / "native/19a13c8")
     lookup_trials(dest / "lookup-cores.csv")
     with (dest / "lookup-density.csv").open("w") as stream:
         writer = csv.writer(stream, lineterminator="\n")

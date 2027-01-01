@@ -8,9 +8,9 @@
 
 On the Pi running 64-bit Linux, on Apple Silicon macOS or on Linux x86-64, run `sh build.sh --rpi5` and then `build/ftftlc-rpi5 -O3 hello.c -o hello`. Run the resulting ARM64 Linux executable on the Pi. The [Cortex-A76 guide](study/rpi5/README.md) covers the native driver, NEON scheduling, feature overrides and all 15 correctness checks.
 
-On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC at `fd882e2` had the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup was **1.87×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload.
+On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC at `d815bc9` had the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup was **1.87×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload.
 
-In [hardware counter trials](study/rpi5/results/latest/summary.md#dense-lookup-histogram-and-sad), lookup used 8.7–22.2% fewer cycles across eight table densities than the pushed build at `19a13c8`. Eight-bin histograms used 69.4% fewer cycles and three-block SAD used 5.3% fewer. The [Cortex-A76 guide](study/rpi5/README.md#dense-lookup-and-short-vector-tails) covers Q8, full-size inputs and the remaining tradeoffs.
+In [hardware counter trials](study/rpi5/results/latest/summary.md#dense-lookup-histogram-and-sad) against `513a923`, the two-bin histogram used 47.7% fewer cycles and SAD at 24 blocks used 0.74% fewer. Lookup used 1.35–2.11% fewer cycles at the three highest table densities. [Q8 dot](study/rpi5/results/latest/summary.md#q8-short-inputs-and-wide-loop-remainders) used 9.27%, 6.52% and 1.15% fewer cycles at 4, 7 and 20 blocks respectively. The [Cortex-A76 guide](study/rpi5/README.md#q8-early-loads-and-sad-layout) covers the tradeoffs at other input sizes.
 
 ## Standard native benchmarks
 

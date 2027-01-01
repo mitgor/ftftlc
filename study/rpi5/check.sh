@@ -45,10 +45,17 @@ for profile in rpi5 rpi5+nodotprod+nocrc+nolse; do
         grep -qw casal "$d/runtime.c.s"
         grep -qw crc32x "$d/check.c.s"
         grep -qw usubl2 "$d/kernels.cpp.s"
-        # The single-block exit uses one accumulator, then the two-block
-        # exit alternates SDOT destinations across independent blocks.
-        awk '$3 == "sdot" { r[++n]=$4; if (n==6) exit }
-             END { if (n!=6 || r[1]!=r[2] || r[3]==r[4] || r[3]!=r[5] || r[4]!=r[6]) exit 1 }' "$d/kernels.cpp.s"
+        # Short Q8 groups appear in descending order. Each block uses
+        # a distinct accumulator, reused for the second 16-byte half.
+        awk '$3 == "sdot" { r[++n]=$4; if (n==20) exit }
+             END { if (n!=20) exit 1
+                   for (k=4;k>0;k--) {
+                       for (i=1;i<=k;i++) {
+                           if (r[start+i]!=r[start+i+k]) exit 1
+                           for (j=1;j<i;j++) if (r[start+i]==r[start+j]) exit 1
+                       }
+                       start+=2*k
+                   } }' "$d/kernels.cpp.s"
         # A76 interleaves four independent SAD accumulators twice per group.
         awk '$3 == "uabd" { diff++ }
              $3 == "udot" { r[++n]=$4; if (n==8) exit }
