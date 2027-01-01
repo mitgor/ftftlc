@@ -8,9 +8,9 @@
 
 On the Pi running 64-bit Linux, on Apple Silicon macOS or on Linux x86-64, run `sh build.sh --rpi5` and then `build/ftftlc-rpi5 -O3 hello.c -o hello`. Run the resulting ARM64 Linux executable on the Pi. The [Cortex-A76 guide](study/rpi5/README.md) covers the native driver, NEON scheduling, feature overrides and all 15 correctness checks.
 
-On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC at `7b83fe5` had the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup was **1.85×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload.
+On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC at `2370c13` had the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup was **1.86×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload.
 
-In the [three-way Q8 comparison](study/rpi5/results/latest/summary.md#short-q8-inputs-and-selected-longer-lengths), two blocks fell from 11.00 to 9.50 cycles per call and six from 20.01 to 18.38. Both beat the pre-regression worker. Some longer inputs slowed down, including 29 blocks (+2.73% against the push). In the [full-size paired run](study/rpi5/results/latest/summary.md#effect-of-the-cortex-a76-optimizations), lookup took 1.71% longer. Histogram, SAD and Q8 each changed by less than 0.12%. The [Cortex-A76 guide](study/rpi5/README.md#q8-pairs-and-short-histograms) describes the length and distribution tests.
+In the [paired comparison](study/rpi5/results/latest/summary.md#effect-of-the-cortex-a76-optimizations), lookup took 7.43% less CPU time than the pushed build. All eleven [Q8 lengths from 20 through 30 blocks](study/rpi5/results/latest/summary.md#q8-recovery-at-20-to-30-blocks) beat both previous workers. At 29 blocks, median cycles per call fell from 68.60 to 64.93. Full-size histogram, SAD and Q8 times changed by less than 0.4%. The [Cortex-A76 guide](study/rpi5/README.md#grouped-lookup-and-q8-remainders) covers the input-dependent results.
 
 ## Standard native benchmarks
 

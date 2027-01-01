@@ -145,6 +145,7 @@ RUNS = {
     RESULTS / "alignment": ["varints", "lookup", "histogram", "sad", "q8"],
     RESULTS / "tails": ["varints", "lookup", "histogram", "sad", "q8"],
     RESULTS / "halves": ["varints", "lookup", "histogram", "sad", "q8"],
+    RESULTS / "pairs": ["varints", "lookup", "histogram", "sad", "q8"],
     RESULTS / "latest": ["varints", "lookup", "histogram", "sad", "q8"],
 }
 
@@ -171,6 +172,9 @@ def tuned_comparison(paired, names, directory):
             "[Earlier lookup, histogram and SAD experiment](../lookup/summary.md)"
         )
     elif directory == RESULTS / "latest":
+        section = "grouped-lookup-and-q8-remainders"
+        previous = "[Earlier Q8 pairs and short histograms](../pairs/summary.md)"
+    elif directory == RESULTS / "pairs":
         section = "q8-pairs-and-short-histograms"
         previous = "[Earlier Q8 at 20 to 30 blocks](../halves/summary.md)"
     elif directory == RESULTS / "halves":
@@ -272,6 +276,16 @@ def lookup_table(path, field, cases, rounds, labels=("previous", "ftftlc")):
     return "\n".join(table)
 
 
+def lookup_recovery(path):
+    return f"""## Lookup against the pre-regression worker
+
+The [three-way check](lookup-verify.csv) compares the earlier worker (`d2f060d`), the push (`088fad4`) and the grouped loop (`2370c13`), in that order. The first two binary hashes match the [previous comparison](../pairs/control.json). Each cell gives median user events per call. Each of the six possible orders ran three times per core, about 320 ms per worker per round.
+
+| Core | Cycles | Branch misses | Cache misses |
+|---:|---:|---:|---:|
+{lookup_table(path, "core", range(4), 18, ("d2f060d", "previous", "ftftlc"))}"""
+
+
 def retry_counts(path):
     return f"""## Isolating the lookup retry count
 
@@ -364,7 +378,8 @@ def short_histograms(path):
                 assert all(float(r["cycles"]) > 0 for r in samples)
                 medians.append(median(float(r["cycles"]) for r in samples))
             start, end = medians
-            cells.append(f"{start:,.0f} → {end:,.0f} ({100 * (end / start - 1):+.1f}%)")
+            delta = round(100 * (end / start - 1), 1)
+            cells.append(f"{start:,.0f} → {end:,.0f} ({delta or 0:+.1f}%)")
         table.append("| " + " | ".join(cells) + " |")
     return f"""## Histogram length and distribution
 
@@ -383,7 +398,7 @@ def length_trials(path, recovery=False, both=False):
 
     with path.open() as stream:
         rows = list(csv.DictReader(stream))
-    sizes_by_name = SWEEP if path.parent in (RESULTS / "tails", RESULTS / "halves", RESULTS / "latest") else LENGTHS
+    sizes_by_name = SWEEP if path.parent in (RESULTS / "tails", RESULTS / "halves", RESULTS / "pairs", RESULTS / "latest") else LENGTHS
     if recovery:
         sizes_by_name = REGRESSIONS
     baseline = "original" if recovery else "previous"
@@ -512,9 +527,17 @@ def boundary_trials(path):
             from .probe import Q8_BOUNDARIES
         else:
             from probe import Q8_BOUNDARIES
+        heading = "Q8 recovery at 20 to 30 blocks"
+        duration = 180
+        trials = (("q8", Q8_BOUNDARIES, "d2f060d"),)
+        note = (
+            "The earlier worker came from `d2f060d` and the starting worker from `088fad4`. "
+            "Their SHA-256 hashes match the [previous comparison](../pairs/control.json)."
+        )
+    elif path.parent == RESULTS / "pairs":
         heading = "Short Q8 inputs and selected longer lengths"
         duration = 180
-        trials = (("q8", Q8_BOUNDARIES, "2d20763"),)
+        trials = (("q8", (*range(1, 9), 10, 14, 15, 16, 17, 20, 26, 29, 30, 33), "2d20763"),)
         note = (
             "The earlier worker came from `2d20763` and the starting worker from `d2f060d`. "
             "Their SHA-256 hashes match the [previous comparison](../halves/control.json)."
@@ -572,7 +595,9 @@ def core_trials(path):
             from .probe import PINNED
         else:
             from probe import PINNED
-        lengths, revision = PINNED, "2d20763"
+        lengths, revision = PINNED, "d2f060d"
+    elif path.parent == RESULTS / "pairs":
+        lengths, revision = (1, 2, 3, 4, 6), "2d20763"
     elif path.parent == RESULTS / "halves":
         lengths, revision = (20, 23, 26, 29, 30), "cab48ef"
     else:
@@ -617,7 +642,7 @@ def render(directory):
         if follow_up
         else heap_comparison(suite, paired)
     )
-    if directory in (RESULTS / "blocks", RESULTS / "short", RESULTS / "alignment", RESULTS / "tails", RESULTS / "halves", RESULTS / "latest"):
+    if directory in (RESULTS / "blocks", RESULTS / "short", RESULTS / "alignment", RESULTS / "tails", RESULTS / "halves", RESULTS / "pairs", RESULTS / "latest"):
         assert set(paired["binaries"]["previous"]) == {"native", "c", "cpp"}
         start, end = {
             "blocks": ("7744d4a", "6af77b5"),
@@ -625,27 +650,31 @@ def render(directory):
             "alignment": ("40f2eb8", "94ffd87"),
             "tails": ("cab48ef", "2039588"),
             "halves": ("2d20763", "5945a47"),
-            "latest": ("d2f060d", "7b83fe5"),
+            "pairs": ("d2f060d", "7b83fe5"),
+            "latest": ("088fad4", "2370c13"),
         }[directory.name]
         comparison += f"""
 
 The starting compiler was built from `{start}` on main. The optimized compiler was built from `{end}`. The native Pi build and the cross-build produced identical benchmark executables for all three workers. The timing comparisons use the same benchmark sources, fixtures and compiler options."""
         comparison += "\n\n" + counter_trials(directory / "probes.csv", names)
-        if directory in (RESULTS / "tails", RESULTS / "halves", RESULTS / "latest"):
+        if directory in (RESULTS / "tails", RESULTS / "halves", RESULTS / "pairs", RESULTS / "latest"):
             comparison += "\n\n" + counter_trials(
                 directory / "extended.csv", ["lookup", "histogram", "sad", "q8"], extended=True
             )
-        if directory in (RESULTS / "halves", RESULTS / "latest"):
+        if directory in (RESULTS / "halves", RESULTS / "pairs", RESULTS / "latest"):
             comparison += "\n\n" + lookup_cores(directory / "lookup-cores.csv")
-        if directory == RESULTS / "latest":
+        if directory == RESULTS / "pairs":
             comparison += "\n\n" + retry_counts(directory / "lookup-verify.csv")
+        if directory == RESULTS / "latest":
+            comparison += "\n\n" + lookup_recovery(directory / "lookup-verify.csv")
+        if directory in (RESULTS / "pairs", RESULTS / "latest"):
             comparison += "\n\n" + lookup_density(directory / "lookup-density.csv")
         comparison += "\n\n" + histogram_trials(directory / "histogram.csv", latest=True)
-        if directory == RESULTS / "latest":
+        if directory in (RESULTS / "pairs", RESULTS / "latest"):
             comparison += "\n\n" + short_histograms(directory / "histogram-lengths.csv")
         comparison += "\n\n" + length_trials(directory / "lengths.csv")
-    if directory in (RESULTS / "tails", RESULTS / "halves", RESULTS / "latest"):
-        archive = {"tails": "alignment", "halves": "tails", "latest": "halves"}[directory.name]
+    if directory in (RESULTS / "tails", RESULTS / "halves", RESULTS / "pairs", RESULTS / "latest"):
+        archive = {"tails": "alignment", "halves": "tails", "pairs": "halves", "latest": "pairs"}[directory.name]
         earlier = load(RESULTS / archive / "final.json", NAMES, COMPILERS)
         assert earlier["binaries"]["ftftlc"] == paired["binaries"]["previous"]
         assert earlier["sources"] == suite["sources"]
@@ -660,7 +689,7 @@ The 71 lengths above compare against the pushed build. The [previous four-way ru
     if directory == RESULTS / "alignment":
         comparison += "\n\n" + length_trials(directory / "recovery.csv", both=True)
         comparison += "\n\n" + varint_recovery(directory, suite, paired)
-    if directory in (RESULTS / "short", RESULTS / "alignment", RESULTS / "halves"):
+    if directory in (RESULTS / "short", RESULTS / "alignment", RESULTS / "halves", RESULTS / "latest"):
         merged = json.loads((directory / "merged.json").read_text())
         assert merged["smoke"]
         for key in ("cpu", "os", "flags", "sources", "workers", "binaries"):
@@ -669,6 +698,10 @@ The 71 lengths above compare against the pushed build. The [previous four-way ru
             for label in COMPILERS:
                 result = merged["results"][name][label]
                 assert 0 <= result["max_error"] <= (1e-6 if name == "fluid" else 0)
+    if directory == RESULTS / "latest":
+        comparison += """
+
+After the sustained run, main advanced to `8d5436d`, including these Pi changes, additional Apple and Windows updates and the version change to `0.5.9-ftftlc.4`. A fresh [native smoke test](merged.json) checked all 15 workloads. The rebuilt compiler generated the same three timed executables byte for byte. The sustained tables exclude smoke timings."""
     if directory == RESULTS / "halves":
         comparison += """
 

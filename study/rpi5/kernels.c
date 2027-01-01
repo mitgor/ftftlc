@@ -145,6 +145,20 @@ int main(void) {
         }
     }
 
+    // Repeat a non-uniform eight-byte word with duplicate bins. Break
+    // the pattern at each possible input word, including the last full
+    // batch and scalar remainder. A mismatch must restart before stores.
+    for (U n = 32; n <= 543; n += 73) {
+        for (U i = 0; i < n; ++i) src[i] = i & 1 ? 0x0202ff00u : 0x8002ff02u;
+        for (U k = 0; k <= n; ++k) {
+            U flip = 1u << (k % 32);
+            if (k < n) src[k] ^= flip;
+            out[256] = 0xdecafbad;
+            if (count_bytes(src, n, out, NULL) != 256 || emit(256)) return 11;
+            if (k < n) src[k] ^= flip;
+        }
+    }
+
     // Enumerate all 256^3 combinations of alpha and two channel values.
     // The green channel reverses the weights and blue stays saturated.
     out[256] = 0xdecafbad;
