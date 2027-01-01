@@ -182,34 +182,59 @@ struct Dots {
         cursor = loop.offset(cursor, 64);
     }
 
-    // Enter with the first two A blocks already loaded. Alternate two
-    // register groups so the next A load precedes the current B load.
-    // The last pair must not fetch beyond this trip, even in cleanup.
-    Inst* stream_dots(IRBuilder& loop, Inst*& a, Inst*& b, Inst* x[2][4], bool more,
-                      int tail_pair = -1) const {
+    // Two pairs of blocks produce one vector of four sums. Issue both
+    // low halves before their high halves. Reduce the first pair while
+    // the second pair's low dots are in flight.
+    template <class Load>
+    Inst* dot_quartet(IRBuilder& loop, Load load) const {
         Inst *y[4], *acc[4];
         Inst* lo = nullptr;
         for (int pair : {0, 1}) {
-            if (!pair || more) load_four(loop, a, x[1 - pair]);
+            Inst** x = load(pair, y);
             int k = 2 * pair;
-            // For eight blocks, advance B just once. The last three
-            // pairs can then load independently from that same base.
-            if (tail_pair < 0 || tail_pair + pair == 0) load_four(loop, b, y);
-            else {
-                int at = (tail_pair + pair - 1) * 64;
-                for (int i = 0; i < 4; ++i) y[i] = read_vector(loop, b, at + 16 * i);
-            }
             for (int i : {0, 1}) acc[k + i] = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
             for (int h : {0, 1}) {
                 for (int i : {0, 1}) {
                     Inst*& sum = acc[k + i];
-                    sum = vec(loop, enc, {sum, x[pair][2 * i + h], y[2 * i + h]}, Ty::I32);
+                    sum = vec(loop, enc, {sum, x[2 * i + h], y[2 * i + h]}, Ty::I32);
                 }
-                // Fill the gap between the last two dependent dot pairs.
                 if (pair && !h) lo = reduce_pair(loop, acc[0], acc[1]);
             }
         }
         return reduce_pair(loop, lo, reduce_pair(loop, acc[2], acc[3]));
+    }
+
+    // Enter with the first two A blocks already loaded. Alternate two
+    // register groups so the next A load precedes the current B load.
+    Inst* stream_dots(IRBuilder& loop, Inst*& a, Inst*& b, Inst* x[2][4], bool more) const {
+        return dot_quartet(loop, [&](int pair, Inst** y) {
+            if (!pair || more) load_four(loop, a, x[1 - pair]);
+            load_four(loop, b, y);
+            return x[pair];
+        });
+    }
+
+    // Start three pairs from B. A fourth at entry would spill a vector,
+    // so wait until the first pair has been consumed. Keep B at the
+    // midpoint for the last two pairs and advance A throughout.
+    void stream_eight(IRBuilder& ib, Inst*& a, Inst*& b, Inst*& lo, Inst*& hi) const {
+        Inst* x[4][4];
+        load_four(ib, b, x[0]);
+        load_four(ib, b, x[1]);
+        auto read_pair = [&](int pair) {
+            for (int i = 0; i < 4; ++i)
+                x[pair][i] = read_vector(ib, b, 64 * (pair - 2) + 16 * i);
+        };
+        read_pair(2);
+        auto group = [&](int start) {
+            return dot_quartet(ib, [&](int pair, Inst** y) {
+                if (start + pair == 1) read_pair(3);
+                load_four(ib, a, y);
+                return x[start + pair];
+            });
+        };
+        lo = group(0);
+        hi = group(2);
     }
 
     // A one-block run needs neither an aligned count nor cleanup cursors.
@@ -634,12 +659,8 @@ struct Dots {
             } else {
                 work->stream_vectors = true;
                 Inst *pa = a, *pb = b, *lo, *hi = nullptr;
-                if (n == 8) {
-                    Inst* x[2][4];
-                    load_four(ib, pa, x[0]);
-                    lo = stream_dots(ib, pa, pb, x, true, 0);
-                    hi = stream_dots(ib, pa, pb, x, false, 2);
-                } else lo = paired_dots(ib, a, b, 0);
+                if (n == 8) stream_eight(ib, pa, pb, lo, hi);
+                else lo = paired_dots(ib, a, b, 0);
                 ib.store(Ty::V128, out, lo)->set_align(1);
                 if (hi) ib.store(Ty::V128, ib.offset(out, 16), hi)->set_align(1);
 
@@ -647,9 +668,9 @@ struct Dots {
                 Block* advance = f.new_block();
                 ib.branch(any(ib, n - 1), advance, c.exit);
                 IRBuilder post(f, advance);
-                // Eight blocks already advanced A by 256 bytes and B by 64.
+                // Eight blocks advanced A by 256 bytes and B by 128.
                 if (n == 4) pa = post.offset(pa, 4 * stride);
-                pb = post.offset(pb, (n == 8 ? 6 : 4) * stride);
+                pb = post.offset(pb, 4 * stride);
                 a = merge.make(Op::Phi, Ty::I64, {a, pa});
                 b = merge.make(Op::Phi, Ty::I64, {b, pb});
                 out = merge.make(Op::Phi, Ty::I64, {out, post.offset(out, n * 4)});

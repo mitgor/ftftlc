@@ -243,6 +243,7 @@ def generation_rows(folder, data, archived, baseline):
         "q8-eight": ("fixed offsets", "the fixed-offset change"),
         "q8-31": ("streamed remainder", "the streamed remainder"),
         "q8-throughput": ("midpoint preload", "the midpoint preload"),
+        "q8-pairs": ("short streams", "the short streams"),
     }[baseline]
     lines = [
         "",
@@ -354,25 +355,52 @@ def check_longest(tail, count, exit_address, carry):
     return tail[:start]
 
 
-def check_eight(tail, start, end):
-    group = tail[start + 1 : end]
+def check_short_loads(group):
+    # B starts with two four-register reads and two paired reads. A
+    # then advances in two 64-byte steps before switching to LD1.
+    ops = [row[1] for row in group]
+    assert len(ops) == 45 and all("[sp" not in " ".join(row) for row in group)
+    assert ops[:7] == ["ld1.16b"] * 2 + ["ldp"] * 4 + ["add"]
+    assert ops[7:13] == ["movi.2d"] * 2 + ["sdot.4s"] * 4
+    assert ops[13:18] == ["ldp"] * 4 + ["add"]
     loads = [row for row in group if row[1] == "ld1.16b"]
-    a, b = loads[0][-2], loads[2][-2]
-    assert a != b and [row[-2] for row in loads] == [a, a, b, a, a]
+    b, a = loads[0][-2], loads[2][-2]
+    assert a != b and [row[-2] for row in loads] == [b, b, a, a]
     assert all(row[-1] == "#64" for row in loads)
+    a, b = (base.removeprefix("[").removesuffix("],") for base in (a, b))
+    for row in (group[6], group[17]):
+        assert row[1:] == ["add", a + ",", a + ",", "#0x40"]
     paired = [row[4:] for row in group if row[1] == "ldp"]
-    cursor = b.removeprefix("[").removesuffix("],")
-    assert paired == [[f"[{cursor}]"]] + [
-        [f"[{cursor},", f"#0x{32 * j:x}]"] for j in range(1, 6)
-    ]
+    first = [[f"[{a}]"], [f"[{a},", "#0x20]"]]
+    assert paired == (
+        [[f"[{b}]"], [f"[{b},", "#0x20]"]] + first
+        + [[f"[{b},", "#0x40]"], [f"[{b},", "#0x60]"]] + first
+    )
+    return b
+
+
+def check_eight(tail, start, end, deep):
+    group = tail[start + 1 : end]
+    if deep:
+        cursor = check_short_loads(group)
+    else:
+        loads = [row for row in group if row[1] == "ld1.16b"]
+        a, b = loads[0][-2], loads[2][-2]
+        assert a != b and [row[-2] for row in loads] == [a, a, b, a, a]
+        assert all(row[-1] == "#64" for row in loads)
+        paired = [row[4:] for row in group if row[1] == "ldp"]
+        cursor = b.removeprefix("[").removesuffix("],")
+        assert paired == [[f"[{cursor}]"]] + [
+            [f"[{cursor},", f"#0x{32 * j:x}]"] for j in range(1, 6)
+        ]
     # Only B and the output need advancing when more results follow.
     dest = group[-1][-1][1:-1]
-    assert tail[end + 2][1:] == ["add", cursor + ",", cursor + ",", "#0xc0"]
+    assert tail[end + 2][1:] == ["add", cursor + ",", cursor + ",", "#0x80" if deep else "#0xc0"]
     assert tail[end + 3][1:] == ["add", dest + ",", dest + ",", "#0x20"]
     assert int(tail[start][-1], 16) == int(tail[end + 4][0], 16)
 
 
-def check_middle(body, *, early_exit=False, fixed=False, longest=False, carry=False):
+def check_middle(body, *, early_exit=False, fixed=False, longest=False, carry=False, deep=False):
     code = [line.split() for line in body]
     ops = [row[1] for row in code]
     count = code[0][2]
@@ -401,7 +429,7 @@ def check_middle(body, *, early_exit=False, fixed=False, longest=False, carry=Fa
     assert [row[3] for row in tail if row[1] == "tbz"] == ["#0x3,", "#0x2,", "#0x1,"]
     assert sum(row[1] == "sdot.4s" for row in tail) == 28
     if fixed:
-        assert sum(row[1] == "ld1.16b" for row in tail) == (5 if carry else 0)
+        assert sum(row[1] == "ld1.16b" for row in tail) == (4 if deep else 5 if carry else 0)
         for bit, blocks in ((3, 8), (2, 4)):
             start = next(
                 i for i, row in enumerate(tail)
@@ -409,14 +437,18 @@ def check_middle(body, *, early_exit=False, fixed=False, longest=False, carry=Fa
             )
             end = next(i for i in range(start, len(tail)) if tail[i][1] == "tst")
             group = [row[1] for row in tail[start + 1 : end]]
-            assert group.count("ldp") == (6 if carry and blocks == 8 else 2 * blocks)
+            if carry and blocks == 8:
+                assert group.count("ldp") == (8 if deep else 6)
+            else:
+                assert group.count("ldp") == 2 * blocks
             assert group.count("sdot.4s") == 2 * blocks
             assert group.count("addp.4s") == 3 * blocks // 4
-            assert "add" not in group and group[-1] == ("stp" if blocks == 8 else "str")
+            assert group.count("add") == (2 if deep and blocks == 8 else 0)
+            assert group[-1] == ("stp" if blocks == 8 else "str")
             assert tail[end][2:] == [count, f"#0x{blocks - 1}"]
             assert tail[end + 1][1:] == ["b.eq", code[2][-1]]
             if carry and blocks == 8:
-                check_eight(tail, start, end)
+                check_eight(tail, start, end, deep)
                 continue
             updates = tail[end + 2 : end + 5]
             for row, stride in zip(updates, (32, 32, 4), strict=True):
@@ -488,9 +520,22 @@ def check_wide(folder, data, focus):
     tail = focus == "q8-tail"
     eight = focus == "q8-eight"
     longest = focus == "q8-31"
-    carry = focus == "q8-pairs"
+    deep = focus == "q8-short-loads"
+    carry = focus == "q8-pairs" or deep
     throughput = focus == "q8-throughput" or carry
-    if carry:
+    if deep:
+        source = HERE / "q8-pairs"
+        prior = json.loads((source / "run.json").read_text())
+        assert data["sources"] == prior["sources"]
+        assert data["compilers"]["previous"]["sha256"] == (
+            "8d7fd4b8430d21b89fdc6b2345bb70d600d6bc5e3681fd06de1fc61acdd73c5b"
+        )
+        assert data["binaries"]["previous"]["cpp"] == (
+            "a2f74ad46eca07a8a3fbfdc66260e639e9ce2f4953d39b1cc637ddc085f2ffb5"
+        )
+        for worker in ("native", "c"):
+            assert data["binaries"]["ftftlc"][worker] == prior["binaries"]["ftftlc"][worker]
+    elif carry:
         source = HERE / "q8-throughput"
         prior = json.loads((source / "run.json").read_text())
         assert data["sources"] == prior["sources"]
@@ -601,13 +646,24 @@ def check_wide(folder, data, focus):
             body = check_dispatch(body, 0)
             check_middle(
                 body, early_exit=tail, fixed=eight or longest or throughput,
-                longest=longest or throughput, carry=carry,
+                longest=longest or throughput, carry=carry, deep=deep,
             )
             if throughput:
                 body = body[check_stream_entry(body) :]
         if carry and label == "previous":
             body = check_dispatch(body, 0)
             body = body[check_stream_entry(body) :]
+        if deep and label in ("ftftlc", "previous"):
+            # Compare the 15-block remainder without relocated addresses.
+            ops = [line.split()[1] for line in body]
+            first = ops.index("ld1.16b", ops.index("tbnz"))
+            last = ops.index("b", first)
+            remainder = [row.split()[1:] for row in body[first:last]]
+            assert len(remainder) == 77
+            if label == "ftftlc":
+                fifteen = remainder
+            else:
+                assert remainder == fifteen
         ops = [line.split()[1] for line in body if line.startswith("0")]
         if ahead and label == "ftftlc":
             check_ahead(body)
@@ -638,11 +694,92 @@ def check_wide(folder, data, focus):
     }
 
 
+def standard_rows(folder, data, study, focus, title, notes):
+    assert (
+        tuple(data["fields"]) == FIELDS
+        and "benchmarks/apple/batches.py" in data["sources"]
+    )
+    stats, samples, unfiltered = {}, [], {}
+    for name in NAMES:
+        unfiltered[name] = verify_task(folder, data, name)
+        stats[name] = {k: summarize(data, name, k) for k in LABELS}
+        for item in data["results"][name].values():
+            samples.extend(item["samples"])
+    attempted = sum(s["attempted"] for s in samples)
+    accepted = sum(s["accepted"] for s in samples)
+    minimum = min(100 * s["p_instructions"] / s["instructions"] for s in samples)
+    share = (
+        100
+        * sum(s["p_instructions"] for s in samples)
+        / sum(s["instructions"] for s in samples)
+    )
+    lines = [
+        f"# {data['cpu']} performance cores · {study}",
+        "",
+        f"[Method and assembly]({notes}) · [Sample counters and hashes](run.json)"
+        if notes
+        else "[Samples](run.json)",
+        "",
+        (
+            f"The {len(samples)} samples include {accepted:,} of {attempted:,} timed batches. "
+            f"Every included batch ran at least 99% of its instructions on P cores. "
+            f"The lowest share in a two-second sample was {minimum:.3f}% and the combined share was {share:.3f}%."
+        ),
+    ]
+    output = tables(lines, stats, focus)
+    extra = paired_rows(data, unfiltered[focus], focus, title)
+    return output, extra
+
+
+def finish_report(data, output, extra):
+    extra.extend(
+        [
+            "",
+            "## Batches retained (%)",
+            "",
+            "The workload links contain the complete compressed JSON records in chronological order.",
+            "",
+            HEADER,
+            RULE,
+        ]
+    )
+    for name in NAMES:
+        cells = []
+        for label in LABELS:
+            rows = data["results"][name][label]["samples"]
+            ratio = sum(s["accepted"] for s in rows) / sum(s["attempted"] for s in rows)
+            cells.append(f"{ratio * 100:.1f}")
+        extra.append(f"| [{NAMES[name]}]({name}.json.gz) | " + " | ".join(cells) + " |")
+    return output + "\n".join(extra) + "\n"
+
+
+def integrated_report(folder):
+    # The merge also picked up the lookup and compositing changes. Only
+    # the native worker differs from the original Q8 comparison.
+    study = json.loads((folder.parent / "run.json").read_text())
+    wide = json.loads((HERE.parents[1] / "study/apple_wide/run.json").read_text())
+    data = json.loads((folder / "run.json").read_text())
+    check_inputs(data, True, focus="q8-short-loads")
+    for key in ("cpu", "os", "flags", "workers", "sources"):
+        assert data[key] == study[key]
+    expected = study["binaries"]
+    expected["ftftlc"]["native"] = wide["binaries"]["ftftlc"]["native"]
+    assert data["binaries"] == expected
+    for label in LABELS:
+        if label != "ftftlc":
+            assert data["compilers"][label] == study["compilers"][label]
+    output, extra = standard_rows(
+        folder, data, "Q8 after integration", "q8", "Q8", "../README.md"
+    )
+    return finish_report(data, output, extra)
+
+
 def render(folder, archived, focus):
     title, study = {
         "q8": ("Q8", "Q8 store scheduling"),
         "q8-loads": ("Q8", "Q8 loads and cleanup"),
         "q8-wide": ("Q8", "Q8 four-register transfers"),
+        "q8-short-loads": ("Q8", "Q8 eight-block load order"),
         "q8-pairs": ("Q8", "Q8 at eight and 31 blocks"),
         "q8-throughput": ("Q8", "Q8 at 256 blocks"),
         "q8-31": ("Q8", "Q8 at 31 blocks"),
@@ -658,6 +795,7 @@ def render(folder, archived, focus):
     check_inputs(data, archived, focus=focus)
     wide = focus == "q8-wide"
     generation_base = {
+        "q8-short-loads": "q8-pairs",
         "q8-31": "q8-eight", "q8-throughput": "q8-31", "q8-pairs": "q8-throughput",
     }.get(focus)
     cleanup = generation_base is not None or focus in ("q8-middle", "q8-tail", "q8-eight")
@@ -706,39 +844,9 @@ def render(folder, archived, focus):
             for item in result.values():
                 assert item["max_error"] <= (1e-6 if name == "fluid" else 0)
         assert all(data["sources"][k] == v for k, v in rebuild["sources"].items())
-    assert (
-        tuple(data["fields"]) == FIELDS
-        and "benchmarks/apple/batches.py" in data["sources"]
+    output, extra = standard_rows(
+        folder, data, study, focus, title, "README.md" if archived else None
     )
-    stats, samples, unfiltered = {}, [], {}
-    for name in NAMES:
-        unfiltered[name] = verify_task(folder, data, name)
-        stats[name] = {k: summarize(data, name, k) for k in LABELS}
-        for item in data["results"][name].values():
-            samples.extend(item["samples"])
-    attempted = sum(s["attempted"] for s in samples)
-    accepted = sum(s["accepted"] for s in samples)
-    minimum = min(100 * s["p_instructions"] / s["instructions"] for s in samples)
-    share = (
-        100
-        * sum(s["p_instructions"] for s in samples)
-        / sum(s["instructions"] for s in samples)
-    )
-    lines = [
-        f"# {data['cpu']} performance cores · {study}",
-        "",
-        "[Method and assembly](README.md) · [Sample counters and hashes](run.json)"
-        if archived
-        else "[Samples](run.json)",
-        "",
-        (
-            f"The {len(samples)} samples include {accepted:,} of {attempted:,} timed batches. "
-            f"Every included batch ran at least 99% of its instructions on P cores. "
-            f"The lowest share in a two-second sample was {minimum:.3f}% and the combined share was {share:.3f}%."
-        ),
-    ]
-    output = tables(lines, stats, focus)
-    extra = paired_rows(data, unfiltered[focus], focus, title)
     if archived or (folder / "control.json").exists():
         extra.extend(control_rows(folder, data, focus, title, archived))
     if lengths:
@@ -747,29 +855,13 @@ def render(folder, archived, focus):
         extra.extend(length_rows(folder, data, cleanup=True))
     if generation_base and (archived or (folder / "generations/run.json").exists()):
         extra.extend(generation_rows(folder, data, archived, generation_base))
-    if generation_base == "q8-throughput" and (archived or (folder / "pairs/run.json").exists()):
+    if generation_base in ("q8-throughput", "q8-pairs") and (
+        archived or (folder / "pairs/run.json").exists()
+    ):
         extra.extend(rotation_rows(folder, data))
     if archived and wide:
         extra.extend(gzip_repeat(folder, rebuild))
-    extra.extend(
-        [
-            "",
-            "## Batches retained (%)",
-            "",
-            "The workload links contain the complete compressed JSON records in chronological order.",
-            "",
-            HEADER,
-            RULE,
-        ]
-    )
-    for name in NAMES:
-        cells = []
-        for label in LABELS:
-            rows = data["results"][name][label]["samples"]
-            ratio = sum(s["accepted"] for s in rows) / sum(s["attempted"] for s in rows)
-            cells.append(f"{ratio * 100:.1f}")
-        extra.append(f"| [{NAMES[name]}]({name}.json.gz) | " + " | ".join(cells) + " |")
-    return output + "\n".join(extra) + "\n"
+    return finish_report(data, output, extra)
 
 
 if __name__ == "__main__":
@@ -784,6 +876,13 @@ if __name__ == "__main__":
         "--local", action="store_true", help="summarize the local batch run"
     )
     studies = add_studies(parser)
+    studies.add_argument(
+        "--q8-short-loads",
+        action="store_const",
+        const="q8-short-loads",
+        dest="focus",
+        help="check the eight-block Q8 load order and unchanged longer paths",
+    )
     studies.add_argument(
         "--q8-pairs",
         action="store_const",
@@ -853,9 +952,12 @@ if __name__ == "__main__":
         if args.local
         else HERE / ("hash" if args.focus == "nginx_hash" else args.focus)
     )
-    output = render(folder, not args.local, args.focus)
-    path = folder / "results.md"
-    if args.write or args.local:
-        path.write_text(output)
-    else:
-        assert path.read_text() == output
+    reports = {folder: render(folder, not args.local, args.focus)}
+    if not args.local and args.focus == "q8-short-loads":
+        reports[folder / "merged"] = integrated_report(folder / "merged")
+    for directory, output in reports.items():
+        path = directory / "results.md"
+        if args.write or args.local:
+            path.write_text(output)
+        else:
+            assert path.read_text() == output, path
