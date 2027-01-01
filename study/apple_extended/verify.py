@@ -48,6 +48,11 @@ def verify(run):
         prior = json.loads((ROOT / "study/apple_extended/run.json").read_text())
         assert prior["sources"] == run["sources"]
         assert run["binaries"]["ftftlc"]["native"] != run["binaries"]["previous"]["native"]
+        # The integrated build includes the separate Q8 change. Its two
+        # application workers must match the measured Q8 executables.
+        q8 = json.loads((ROOT / "benchmarks/apple/q8-31/run.json").read_text())
+        for lang in ("c", "cpp"):
+            assert run["binaries"]["ftftlc"][lang] == q8["binaries"]["ftftlc"][lang]
     else:
         assert run["compilers"]["previous"]["sha256"] == (
             "2f95796657929ec79512023ddcd15da6ede2a4c72b8293adc4555c7a4d78de1f"

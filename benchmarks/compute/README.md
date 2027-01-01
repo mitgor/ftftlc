@@ -4,7 +4,7 @@
 
 ## M4 Max performance-core run
 
-The [latest standard run](../apple/q8-31/results.md) measures all 15 workloads with at least 99% P-core instructions in each selected batch. The [31-block Q8 study](../apple/q8-31/README.md) compares three compiler generations and covers the longest remainder. The [previous study](../apple/q8-eight/README.md) compares fixed offsets with the [previous load schedule](../apple/q8-tail/README.md), checks all 256 nonempty prefixes and measures ten lengths. The [earlier study](../apple/q8-middle/README.md) introduced a direct pair for two and three blocks.
+The [integrated standard run](../../study/apple_groups/results.md) measures all 15 workloads with at least 99% P-core instructions in each selected batch. The [31-block Q8 study](../apple/q8-31/README.md) compares three compiler generations and covers the longest remainder. The [previous study](../apple/q8-eight/README.md) compares fixed offsets with the [previous load schedule](../apple/q8-tail/README.md), checks all 256 nonempty prefixes and measures ten lengths. The [earlier study](../apple/q8-middle/README.md) introduced a direct pair for two and three blocks.
 
 The [OpenCV Sobel study](../apple/sobel/README.md) traces the paths taken through the Clang and GCC loops and shows how FTFTLC saves 185 instructions per image by reusing the input bound and moving the multiplier outside the row loop.
 

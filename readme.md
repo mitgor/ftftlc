@@ -28,7 +28,7 @@ In the [Q8 remainder study](benchmarks/apple/q8-31/results.md), FTFTLC recorded 
 
 At **31 blocks**, [streaming the longest remainder](benchmarks/apple/q8-31/README.md#the-31-block-path) removed 28 instructions per call. FTFTLC's CPU-time advantage widened from 0.34% to 1.36% over Clang and from 0.94% to 1.95% over GCC. Eight blocks held at 11.43 cycles. The unchanged 256-block loop kept its lead over both compilers. Its median CPU time rose 1.17% against the prior build in this run and fell 0.67% in the [continuous repeat](benchmarks/apple/q8-31/results.md#continuous-q8-control).
 
-The Apple comparison below measures [the compositing and lookup build](https://github.com/mitgor/ftftlc/commit/d066dd8) against PR #18. It predates the separate 31-block Q8 change. The source now includes both updates.
+The Apple comparison below measures [the integrated build](https://github.com/mitgor/ftftlc/commit/5c5f9e661c66ccddd4cb6c652c719c810c2bc8a9) against PR #18. It includes the Q8 remainder change and the new compositing and lookup schedules.
 
 ## All 15 workloads on Windows and Apple Silicon
 
@@ -38,11 +38,11 @@ The Apple comparison below measures [the compositing and lookup build](https://g
 
 On the M4 Max, FTFTLC recorded the lowest median process CPU time on **15 of 15 workloads**, the fewest cycles on **15 of 15** and the fewest retired instructions on **15 of 15** against FTLC 0.5.9, Apple Clang 21 and GNU GCC 16.2. The [full run](study/apple_groups/results.md) measured the PR #18 build alongside all four compilers at `-O3`.
 
-* **Alpha compositing** took 0.4482 µs per 2,048 pixels versus 0.4480 µs for PR #18 and 1.1775 µs for Clang. The [paired NEON loads and stores](study/apple_groups/README.md#alpha-compositing) reduced retired instructions by 22.04%. CPU time and cycles were effectively unchanged.
-* **Lookup** took 2.5415 µs per 2,048 queries versus 2.9323 µs for PR #18 and 3.3040 µs for Clang. [Grouping eight queries](study/apple_groups/README.md#key-value-lookup) reduced CPU time by 13.33% and cycles by 13.49%.
-* **Core placement** affected this run under concurrent load. The [unfiltered medians](study/apple_groups/results.md#cpu-time-including-all-batches-in-µs) include batches where workers migrated to efficiency cores.
+* **Alpha compositing** took 0.3629 µs per 2,048 pixels versus 0.3640 µs for PR #18 and 0.9564 µs for Clang. The [paired NEON loads and stores](study/apple_groups/README.md#alpha-compositing) reduced retired instructions by 22.04%. The 0.29% time difference was smaller than the median absolute deviation for either build.
+* **Lookup** took 2.5798 µs per 2,048 queries versus 2.9547 µs for PR #18 and 3.3235 µs for Clang. [Grouping eight queries](study/apple_groups/README.md#key-value-lookup) reduced CPU time by 12.69% and cycles by 13.54%.
+* **Core placement** varied during the run. The [unfiltered medians](study/apple_groups/results.md#cpu-time-including-all-batches-in-µs) include batches where workers migrated to efficiency cores.
 
-See the earlier [Q8 results at ten lengths](benchmarks/apple/q8-tail/README.md), [NGINX escaping and Sobel](study/apple_compress/README.md), [SAD scheduling](benchmarks/apple/sad/README.md) and [header hashing](benchmarks/apple/hash/README.md).
+See the [Q8 remainder study](benchmarks/apple/q8-31/README.md), earlier [Q8 results at ten lengths](benchmarks/apple/q8-tail/README.md), [NGINX escaping and Sobel](study/apple_compress/README.md), [SAD scheduling](benchmarks/apple/sad/README.md) and [header hashing](benchmarks/apple/hash/README.md).
 
 ### Windows x64
 
@@ -66,21 +66,21 @@ Each result is median process CPU time in **µs per complete task**. Lower is be
 <!-- apple-native -->
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **12.488** | 13.612 | 15.791 | 16.115 |
-| FIR | **2.102** | 13.302 | 2.623 | 10.820 |
-| Fluid | **10.689** | 15.797 | 13.403 | 13.271 |
-| JSON scan | **3.698** | 13.134 | 12.628 | 15.137 |
-| Lookup | **2.542** | 3.502 | 3.304 | 4.056 |
-| Decimal | **3.185** | 6.750 | 8.294 | 9.008 |
-| Histogram | **3.954** | 4.720 | 4.353 | 4.451 |
-| Gzip | **56.086** | 166.751 | 146.975 | 136.270 |
-| Composite | **0.448** | 3.528 | 1.178 | 3.459 |
-| Varints | **3.472** | 5.835 | 3.986 | 4.631 |
-| Q8 dot | **0.1320** | 0.6077 | 0.1376 | 0.1374 |
-| Sobel | **0.5340** | 3.5148 | 3.3118 | 3.2611 |
-| Block SAD | **0.0995** | 0.1518 | 0.2254 | 0.1142 |
-| NGINX hash | **1.4731** | 3.5789 | 3.1093 | 3.3242 |
-| NGINX escape | **0.8848** | 3.8197 | 4.0496 | 4.3943 |
+| Heapsort | **8.973** | 9.677 | 11.209 | 11.502 |
+| FIR | **1.474** | 9.676 | 1.838 | 7.638 |
+| Fluid | **15.011** | 22.433 | 18.960 | 18.779 |
+| JSON scan | **3.191** | 11.296 | 10.980 | 12.962 |
+| Lookup | **2.580** | 3.504 | 3.324 | 4.064 |
+| Decimal | **2.294** | 4.797 | 5.869 | 6.383 |
+| Histogram | **2.749** | 3.288 | 3.054 | 3.161 |
+| Gzip | **49.738** | 147.268 | 130.252 | 119.884 |
+| Composite | **0.363** | 2.877 | 0.956 | 2.813 |
+| Varints | **2.891** | 4.830 | 3.331 | 3.751 |
+| Q8 dot | **0.0984** | 0.4542 | 0.1027 | 0.1025 |
+| Sobel | **0.6891** | 4.4099 | 4.1500 | 4.0778 |
+| Block SAD | **0.1393** | 0.2132 | 0.3199 | 0.1618 |
+| NGINX hash | **1.9642** | 4.8484 | 4.1953 | 4.5448 |
+| NGINX escape | **1.1608** | 4.8571 | 5.2828 | 5.6394 |
 <!-- apple-native -->
 
 ### Windows x64 on Ryzen 9 9950X3D
