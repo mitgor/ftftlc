@@ -2,7 +2,7 @@
 
 [All 15 results](results.md) · [Raw counters and hashes](performance.json) · [Escape disassembly](escape.asm) · [Backend source](../../src/arch/byte_tables.h)
 
-This report covers the URI escape change. Later studies cover [Q8 stores](q8/README.md), [NGINX hashing](hash/README.md), [FFmpeg SAD load order](sad/README.md) and [OpenCV Sobel gradients](sobel/README.md). The [Q8 cleanup study](q8-loads/README.md) covers short inputs. The [full 256-block loop](q8-wide/README.md) uses four-register loads and stores. Its [latest 15-workload results](q8-wide/results.md) include a separate comparison across six Q8 lengths.
+This report covers the URI escape change. Later studies cover [Q8 stores](q8/README.md), [NGINX hashing](hash/README.md), [FFmpeg SAD load order](sad/README.md) and [OpenCV Sobel gradients](sobel/README.md). The [Q8 cleanup study](q8-loads/README.md) covers short inputs. The [full 256-block loop](q8-wide/README.md) uses four-register loads and stores. The [new schedule](q8-ahead/README.md) starts a read from the next pair early and handles one-block calls directly. The [latest 15-workload results](q8-ahead/results.md) include an independent comparison across six Q8 lengths.
 
 ## NGINX URI escaping
 
