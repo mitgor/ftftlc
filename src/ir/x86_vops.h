@@ -15,8 +15,12 @@ namespace Ftl::IR {
 constexpr i64 x86_vmem_dot8 = 1LL << 60;
 // One byte per term, two coefficients in [-2, 2] biased by two.
 constexpr i64 x86_vmem_diffs = 2LL << 60;
-// One 64-byte input, an output cursor and a table of permute controls.
+// One 64-byte input and an output cursor.
 constexpr i64 x86_vmem_expand = 3LL << 60;
+// Define invariant registers on the wide edge only. The corresponding
+// self loops contain no calls or other users of the private ZMM bank.
+constexpr i64 x86_vmem_dot_setup = 4LL << 60;
+constexpr i64 x86_vmem_expand_setup = 5LL << 60;
 
 inline bool x86_difference_store(i64 enc) { return (enc >> 60) == (x86_vmem_diffs >> 60); }
 

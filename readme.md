@@ -42,13 +42,13 @@ See the [SAD load scheduling study](benchmarks/apple/sad/README.md), [earlier he
 
 ### Windows x64
 
-On the Ryzen 9 9950X3D, FTFTLC recorded the lowest median process CPU time and estimated instruction count on **15 of 15 inputs** at plain `-O3` against FTLC, Clang and GCC. Block SAD was effectively tied with FTLC at 47.57 versus 47.72 ns. Build from source for the [Windows optimizations after 0.3.0](study/windows/packed.md).
+On the Ryzen 9 9950X3D, FTFTLC recorded the lowest median process CPU time and estimated instruction count on **15 of 15 inputs** at plain `-O3` against FTLC, Clang and GCC. Block SAD was effectively tied with FTLC at 47.52 versus 47.72 ns. Build from source for these [Windows optimizations](study/windows/packed.md).
 
-Times below come from the four-compiler run. Percentages come from a [separate comparison with 0.3.0](study/windows/results/summary.md#windows-byte-loops-before-and-after) on the same fixtures.
+Times below come from the four-compiler run. Percentages come from a [separate comparison with PR #15](study/windows/results/summary.md#windows-byte-loops-before-and-after) on the same fixtures.
 
-* **Q8** took 58.64 ns per 256 blocks. One permutation orders the eight partial dot products before the final addition. This cut CPU time by 14.14% and estimated instructions by 4.28%.
-* **Sobel** took 0.2101 µs for both gradients of a 64 × 64 image. Sharing 32-lane differences and interleaving the gradients before widening cut CPU time by 24.33% and estimated instructions by 30.83%.
-* **NGINX escaping** took 0.5032 µs per 8 KiB. A 64-byte lookup and masked stores cut CPU time by 66.65% and estimated instructions by 81.53%.
+* **Q8** took 53.78 ns per 256 blocks. Keeping the signed correction constants and lane order in registers reduced CPU time by 8.82% and estimated instructions by 6.58%.
+* **Sobel** took 0.2004 µs for both gradients of a 64 × 64 image. Starting the widening loads together and addressing the interleave table directly reduced CPU time by 5.22% and estimated instructions by 4.33%.
+* **NGINX escaping** took 0.3888 µs per 8 KiB. Reusing the byte selectors and finishing complete vectors without a scalar tail reduced CPU time by 22.46% and estimated instructions by 28.06%. The constant table shrank from 1,024 to 448 bytes.
 
 FTFTLC and FTLC require AVX2 and BMI2 on x64. This Ryzen also supports the AVX-512 paths that FTFTLC selects at runtime. See the [Zen 5 comparison](study/windows/results/summary.md#windows-zen-5-comparison) for Clang and GCC with `-march=znver5` and an additional FTFTLC worker forced to AVX2. The [Q8 instruction set comparison](study/windows/results/summary.md#windows-q8-instruction-sets) measures all three FTFTLC paths. The [five-task AVX2 comparison](study/windows/results/summary.md#windows-avx2-comparison) enables AVX2 and BMI2 for Clang and GCC.
 
@@ -85,21 +85,21 @@ Each result is median process CPU time in **µs per complete task**. Lower is be
 <!-- windows-native -->
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **4.592** | 15.639 | 11.055 | 4.791 |
-| FIR | **1.301** | 9.069 | 6.402 | 11.176 |
-| Fluid | **13.394** | 18.535 | 20.671 | 19.199 |
-| JSON scan | **3.008** | 9.660 | 7.227 | 7.066 |
-| Lookup | **2.005** | 2.598 | 2.356 | 2.527 |
-| Decimal | **1.900** | 6.238 | 4.967 | 5.692 |
-| Histogram | **2.214** | 3.061 | 2.576 | 2.572 |
-| Gzip | **70.540** | 130.840 | 119.793 | 106.786 |
-| Composite | **0.695** | 3.925 | 1.479 | 3.771 |
-| Varints | **2.110** | 4.066 | 3.308 | 5.148 |
-| Q8 dot | **0.0586** | 0.2393 | 0.4871 | 0.3438 |
-| Sobel | **0.2101** | 2.9400 | 2.9644 | 3.1139 |
-| Block SAD | **0.0476** | 0.0477 | 0.4376 | 0.0945 |
-| NGINX hash | **1.0966** | 2.9831 | 2.6263 | 2.7367 |
-| NGINX escape | **0.5032** | 2.7139 | 2.8007 | 3.2122 |
+| Heapsort | **4.604** | 15.676 | 11.074 | 4.817 |
+| FIR | **1.293** | 8.964 | 6.336 | 11.051 |
+| Fluid | **13.423** | 18.571 | 20.676 | 19.199 |
+| JSON scan | **3.012** | 9.675 | 7.264 | 7.068 |
+| Lookup | **1.999** | 2.588 | 2.356 | 2.528 |
+| Decimal | **1.900** | 6.234 | 4.962 | 5.687 |
+| Histogram | **2.220** | 3.052 | 2.583 | 2.580 |
+| Gzip | **70.481** | 130.208 | 119.617 | 106.377 |
+| Composite | **0.681** | 3.871 | 1.469 | 3.686 |
+| Varints | **2.113** | 4.073 | 3.303 | 5.142 |
+| Q8 dot | **0.0538** | 0.2403 | 0.4891 | 0.3444 |
+| Sobel | **0.2004** | 2.9660 | 2.9706 | 3.0935 |
+| Block SAD | **0.0475** | 0.0477 | 0.4404 | 0.0949 |
+| NGINX hash | **1.0950** | 2.9879 | 2.6329 | 2.7298 |
+| NGINX escape | **0.3888** | 2.7112 | 2.8021 | 3.2097 |
 <!-- windows-native -->
 
 [See dynamic instructions on both hosts](study/windows/results/instructions.svg) and [download all measurements](study/windows/results/native.csv), including wall time, variability, scheduling share and Apple performance-core share. Windows cycle units come from the OS. Its instruction counts come from separate DynamoRIO runs. The Mac had substantial concurrent load. See the [additional Windows inputs](study/windows/results/summary.md#additional-windows-inputs) for heap size, key distribution and input order effects.

@@ -7166,13 +7166,20 @@ class FuncGen : public FuncAlloc<FuncGen> {
         a_.rr({0xFF}, call_or_jmp, R11, false);
     }
 
-    // Keep ZMM temporaries local to this operation. Ordinary YMM spills
-    // and reloads in the enclosing function must stay valid on AVX2.
-    void emit_dot8(Inst* idx, Reg base, i32 gap, Reg high, Reg d) {
-        constexpr Reg bias = ZMM16, minus = ZMM17;
-        a_.evex_rr(2, 1, 0x58, bias, 0, high, 2); // vpbroadcastd
-        a_.evex_rr(3, 1, 0x25, minus, minus, minus, 2);
+    // The feature guard dominates setup and the complete self loop.
+    // These registers are unavailable to normal allocation and spills.
+    void emit_dot_setup(Inst* i) {
+        Reg high = get_xmm(i->ops[1], XTmp);
+        a_.evex_rr(2, 1, 0x58, ZMM16, 0, high, 2); // vpbroadcastd
+        a_.evex_rr(3, 1, 0x25, ZMM17, ZMM17, ZMM17, 2);
         a_.byte(0xff); // vpternlogd all ones
+        at_addr(i->ops[0], GTmp, [&](const Mem& m) { a_.vmovdqu64_rm(Reg(ZMM16 + 15), m); });
+    }
+
+    void emit_dot8(Inst* i) {
+        constexpr Reg bias = ZMM16, minus = ZMM17;
+        Reg base = get_gpr(i->ops[0], GTmp);
+        i32 gap = i32(i->imm);
         for (int k = 0; k < 4; ++k) {
             Reg acc = Reg(ZMM16 + 2 + k), x = Reg(ZMM16 + 6 + k), y = Reg(ZMM16 + 10 + k);
             a_.vmovdqu64_rm(y, Mem{base, NoReg, 1, gap + 64 * k});
@@ -7193,27 +7200,41 @@ class FuncGen : public FuncAlloc<FuncGen> {
         pairs(a, b);
         pairs(c, c + 1);
         pairs(a, c);
-        at_addr(idx, STmp, [&](const Mem& m) { a_.vmovdqu64_rm(Reg(b), m); });
-        a_.evex_rr(2, 1, 0x36, a, b, a, 2); // vpermd
+        a_.evex_rr(2, 1, 0x36, a, ZMM16 + 15, a, 2); // vpermd
         a_.evex_rr(3, 1, 0x3b, a, 0, b, 2, true);
         a_.byte(1);
-        a_.evex_rr(1, 1, 0xfe, d, a, b, 1);
+        a_.evex_rr(1, 1, 0xfe, a, a, b, 1);
+        Reg out = get_gpr(i->ops[1], GTmp);
+        a_.vmovdqu_mr(Mem{out, NoReg, 1, 0}, Reg(a), true);
+    }
+
+    static constexpr int selectors = ZMM16 + 9, tables = ZMM16 + 12;
+
+    void emit_expand_setup(Inst* i) {
+        for (int k = 0; k < 4; ++k) {
+            MemRef addr = mem_of(i->ops[0], GTmp);
+            addr.m.disp += k * 64;
+            with_mem(addr, [&](const Mem& m) { a_.vmovdqu64_rm(Reg(tables + k), m); });
+        }
+        Reg index = get_gpr(i->ops[1], GTmp);
+        for (int k = 0; k < 3; ++k)
+            a_.vmovdqu64_rm(Reg(selectors + k), Mem{index, NoReg, 1, 64 * k});
+        // 64 == 1 mod 3. Low digits in each panel occupy the same
+        // lanes as literals in the next panel, including wraparound.
+        for (int k = 0; k < 3; ++k)
+            a_.evex_rr(2, 2, 0x29, 2 + k, 0, selectors + (k + 1) % 3, 2);
     }
 
     void emit_expand(Inst* i) {
         constexpr int x = ZMM16, quarter = x + 1, bit = x + 2, mask = x + 3, high = x + 4, low = x + 5;
         at_addr(i->ops[0], GTmp, [&](const Mem& m) { a_.vmovdqu64_rm(Reg(x), m); });
-        Reg table = get_gpr(i->ops[2], GTmp);
-        auto mem = [&](int k) { return Mem{table, NoReg, 1, 64 * k}; };
         auto lookup = [&](int d, int idx, int k) {
-            a_.evex_rm(2, 1, 0x8d, d, idx, mem(k), 2, false, 64);
+            a_.evex_rr(2, 1, 0x8d, d, idx, tables + k, 2);
         };
         auto shift = [&](int d, int n) {
             a_.evex_rr(1, 1, 0x71, 2, d, x, 2);
             a_.byte(u8(n));
         };
-        // VPERMB ignores all but six index bits. VPTESTMB selects
-        // the escape prefix and also determines which digits to retain.
         shift(quarter, 6);
         lookup(bit, quarter, 1);
         lookup(mask, x, 0);
@@ -7221,28 +7242,23 @@ class FuncGen : public FuncAlloc<FuncGen> {
         shift(high, 4);
         lookup(high, high, 2);
         lookup(low, x, 2);
-        a_.evex_rm(1, 3, 0x6f, x, 0, mem(3), 2, false, 64, 1);
+        a_.evex_rr(1, 3, 0x6f, x, 0, tables + 3, 2, false, 1);
         a_.evex_rr(2, 2, 0x28, mask, 0, 1, 2); // vpmovm2b
-        constexpr int data = x + 6, keep = x + 9;
+        constexpr int data = x + 6;
         for (int k = 0; k < 3; ++k) {
-            int at = 4 + k * 4;
-            a_.vmovdqu64_rm(Reg(quarter), mem(at));
-            a_.vmovdqu64_rm(Reg(data + k), mem(at + 1));
-            a_.vmovdqu64_rm(Reg(bit), mem(at + 2));
-            a_.evex_rr(2, 2, 0x29, 1, 0, bit, 2);
+            int idx = selectors + k;
+            a_.vmovdqa64_rr(Reg(data + k), Reg(idx));
             a_.evex_rr(2, 1, 0x75, data + k, x, high, 2); // vpermi2b
-            a_.evex_rr(2, 1, 0x8d, data + k, quarter, low, 2, false, 1);
-            a_.evex_rr(2, 1, 0x8d, keep + k, quarter, mask, 2);
-            a_.evex_rm(1, 1, 0xeb, keep + k, keep + k, mem(at + 3), 2, false, 64);
+            a_.evex_rr(2, 1, 0x8d, data + k, idx, low, 2, false, 2 + k);
+            a_.evex_rr(2, 1, 0x8d, quarter, idx, mask, 2);
+            a_.evex_rr(1, 1, 0xeb, quarter, quarter, idx, 2);
+            a_.evex_rr(2, 2, 0x29, 5 + k, 0, quarter, 2);
         }
-        // Consume all sources before writing the result register. Each
-        // compressed store writes exactly popcount(mask) bytes.
         Reg d = dest(i, STmp), count = scratch2();
         move_to(d, i->ops[1]);
         for (int k = 0; k < 3; ++k) {
-            a_.evex_rr(2, 2, 0x29, 1, 0, keep + k, 2);
-            a_.evex_rm(2, 1, 0x63, data + k, 0, Mem{d, NoReg, 1, 0}, 2, false, 1, 1);
-            a_.kmovq_rk(count, 1);
+            a_.evex_rm(2, 1, 0x63, data + k, 0, Mem{d, NoReg, 1, 0}, 2, false, 1, 5 + k);
+            a_.kmovq_rk(count, 5 + k);
             a_.rr({0x0F, 0xB8}, count, count, true, false, 0xF3);
             a_.alu_rr(Alu::Add, d, count, true);
         }
@@ -7251,24 +7267,34 @@ class FuncGen : public FuncAlloc<FuncGen> {
     }
 
     void emit_differences(Inst* i) {
-        // At most six differences feed the two signed halfword sums.
-        // Keep zmm22 as scratch so either sum can reuse every difference.
+        // Widen each pair into separate registers before subtracting.
+        // At most six differences survive in zmm16..21. Their right
+        // operands in zmm22..27 are dead before either sum is formed.
         const int n = int(i->ops.size() - 2) / 2;
         for (int t = 0; t < n; ++t) {
             int v = ZMM16 + t;
             for (int side : {0, 1})
                 at_addr(i->ops[2 + 2 * t + side], GTmp, [&](const Mem& m) {
-                    a_.evex_rm(2, 1, 0x30, side ? ZMM16 + 6 : v, 0, m, 2, false, 32); // vpmovzxbw
+                    a_.evex_rm(2, 1, 0x30, side ? ZMM16 + 6 + t : v, 0, m, 2, false, 32); // vpmovzxbw
                 });
-            a_.evex_rr(1, 1, 0xf9, v, v, ZMM16 + 6, 2); // vpsubw
+        }
+        for (int t = 0; t < n; ++t) {
+            int v = ZMM16 + t;
+            a_.evex_rr(1, 1, 0xf9, v, v, ZMM16 + 6 + t, 2); // vpsubw
         }
         constexpr int x = ZMM16 + 8, y = x + 1;
         for (int k : {0, 1}) {
+            // With a positive unit term, subtract before adding the
+            // doubled terms. Otherwise seed with the positive doubles.
+            auto coeff = [&](int t) { return int((i->imm >> (8 * t + 4 * k)) & 15) - 2; };
+            bool unit = false;
+            for (int t = 0; t < n; ++t) unit |= coeff(t) == 1;
             int sum = -1;
-            for (int sign : {1, -1})
+            for (int pass = 0; pass < 3; ++pass)
                 for (int t = 0; t < n; ++t) {
-                    int m = int((i->imm >> (8 * t + 4 * k)) & 15) - 2;
-                    if (sign * m <= 0) continue;
+                    int m = coeff(t);
+                    if (!m || pass != (m < 0 ? 1 : unit && m == 2 ? 2 : 0)) continue;
+                    int sign = m < 0 ? -1 : 1;
                     int v = ZMM16 + t;
                     if (sign * m == 2) {
                         int tmp = sum < 0 ? x + k : ZMM16 + 6;
@@ -7288,8 +7314,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
         // half directly into the two adjacent 64-byte output stores.
         for (int h : {0, 1}) {
             constexpr int z = ZMM16 + 10;
-            Reg idx = get_gpr(i->ops[1], GTmp);
-            a_.vmovdqu64_rm(Reg(z), Mem{idx, NoReg, 1, h * 64});
+            MemRef idx = mem_of(i->ops[1], GTmp);
+            idx.m.disp += h * 64;
+            with_mem(idx, [&](const Mem& m) { a_.vmovdqu64_rm(Reg(z), m); });
             a_.evex_rr(2, 1, 0x75, z, x, y, 2, true); // vpermi2w
             a_.evex_rr(3, 1, 0x3b, z, 0, z + 1, 2, true);
             a_.byte(1);
@@ -7634,6 +7661,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
             }
             case Op::VToInt: vec_to_int(i); return;
             case Op::VMem: {
+                if (i->imm == x86_vmem_dot_setup) return emit_dot_setup(i);
+                if (i->imm == x86_vmem_expand_setup) return emit_expand_setup(i);
                 if (i->imm == x86_vmem_expand) {
                     emit_expand(i);
                     return;
@@ -7643,11 +7672,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     return;
                 }
                 if ((i->imm & ~i64(0xffffffffu)) == x86_vmem_dot8) {
-                    Reg base = get_gpr(i->ops[0], GTmp);
-                    Reg high = get_xmm(i->ops[1], XTmp);
-                    Reg d = dest(i, XS);
-                    emit_dot8(i->ops[2], base, i32(i->imm), high, d);
-                    finish(i, d);
+                    emit_dot8(i);
                     return;
                 }
                 if (i->ops.size() == 1) {

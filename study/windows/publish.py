@@ -200,19 +200,22 @@ def byte_control():
     for key in ("binaries", "compilers"):
         assert control[key]["ftftlc"] == plain[key]["ftftlc"]
     assert control["compilers"]["previous"]["sha256"] == (
-        "97f1ac939adbdfd0d2919875df5ed2ffde1e6c1455c72aade9a806acd6c8e5d9"
+        "a65133a877c4599823f2261adb13f9565c9b6bcbb1f490342dff48260878f0ef"
     )
     assert control["binaries"]["previous"] == {
-        "c": "0520f97121e76acd7cea991d2ddc474b3f2e8a11b1900e195eb6cde286e8a66f",
-        "cpp": "5ee059559ba813001705ca5a3c56e5b8624585eef9c06f13264329cfc4d9b8c6",
+        "c": "14272edfd221bb31e49ecb81ae0c18c46c7529fca6defc8797b4ec6dc9d41c32",
+        "cpp": "57088a5b2e0a6cddab55ddf3c19f5aed8bb3648d17178cda493b0fa1383a4d38",
     }
+    asm = (D.parent / "packed.asm").read_text()
+    for digest in control["binaries"]["previous"].values():
+        assert digest in asm
     rows = windows_bytes(control, read("byte-control-trace"), ("previous", "ftftlc"))
     lines = [
         "## Windows byte loops before and after",
         "",
-        "In a [separate run](byte-control.json), FTFTLC 0.3.0 and the new build ran together on the same fixtures. Each measured interval lasted at least two CPU seconds. The [instruction estimates](byte-control-trace.json) come from separate DynamoRIO runs on those binaries. See the [x64 assembly study](../packed.md) for each change.",
+        "In a [separate run](byte-control.json), [PR #15](https://github.com/mitgor/ftftlc/commit/3d0c618) and the new build ran together on the same fixtures. Each measured interval lasted at least two CPU seconds. The [instruction estimates](byte-control-trace.json) come from separate DynamoRIO runs on those binaries. See the [x64 assembly study](../packed.md) for each change.",
         "",
-        "| Workload | 0.3.0 µs | New µs | CPU time change | 0.3.0 instructions | New instructions |",
+        "| Workload | PR #15 µs | New µs | CPU time change | PR #15 instructions | New instructions |",
         "|---|---:|---:|---:|---:|---:|",
     ]
     for name, row in rows.items():
@@ -233,7 +236,7 @@ def byte_control():
         "",
         "We [repeated both NGINX tasks](nginx-repeat.json) on the same binaries to check how stable the timing differences were. MAD is the median absolute deviation relative to the median. Both runs are shown.",
         "",
-        "| Workload | Run | 0.3.0 µs | MAD | New µs | MAD | CPU time change |",
+        "| Workload | Run | PR #15 µs | MAD | New µs | MAD | CPU time change |",
         "|---|---|---:|---:|---:|---:|---:|",
     ]
     for name, row in repeat["results"].items():
@@ -640,7 +643,7 @@ def main():
         "",
         "[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_compress/run.json) · [Windows instruction traces](trace.json)",
         "",
-        "The 15 workloads are unchanged. The Mac results use the [Apple ARM64 update](https://github.com/mitgor/ftftlc/commit/b9e6228). Windows uses [the x64 update](https://github.com/mitgor/ftftlc/commit/dab5430) built after 0.3.0. The first ten tasks use one worker and the other five use separate C and C++ workers. All 15 Apple tasks ran alongside the PR #14 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_compress/README.md) includes the raw batches, timing including migrations, and the control build. All 15 Windows workloads were rerun on the Ryzen 9 9950X3D. The [x64 assembly study](../packed.md) explains the separate comparison with 0.3.0. The Ryzen selected the wide paths for Q8, Sobel and NGINX escaping. See the [Zen 5 run](#windows-zen-5-comparison) for architecture-specific Clang and GCC flags. See the [Q8 comparison](#windows-q8-instruction-sets) for alternative target flags.",
+        "The 15 workloads are unchanged. The Mac results use the [Apple ARM64 update](https://github.com/mitgor/ftftlc/commit/b9e6228). Windows uses [the x64 update](https://github.com/mitgor/ftftlc/commit/1c001ae) built after PR #15. The first ten tasks use one worker and the other five use separate C and C++ workers. All 15 Apple tasks ran alongside the PR #14 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_compress/README.md) includes the raw batches, timing including migrations, and the control build. All 15 Windows workloads were rerun on the Ryzen 9 9950X3D. The [x64 assembly study](../packed.md) explains the separate comparison with PR #15. The Ryzen selected the wide paths for Q8, Sobel and NGINX escaping. See the [Zen 5 run](#windows-zen-5-comparison) for architecture-specific Clang and GCC flags. See the [Q8 comparison](#windows-q8-instruction-sets) for alternative target flags.",
         "",
         "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple comparisons and raw batches](../../apple_compress/results.md) · [Final Apple rebuild](../../apple_compress/rebuild.json)",
         "",
