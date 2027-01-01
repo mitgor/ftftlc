@@ -10,6 +10,12 @@ using namespace IR;
 struct Decoder : ByteFields::Stream {
     void lower(Function& f) {
         Block *loop = f.new_block(), *put = f.new_block(), *tail = f.new_block(), *fallback = f.new_block();
+        // Keep the first continuation tests in the same 32-byte
+        // fetch region regardless of the preceding function's size.
+        if (a64_cortex_a76) {
+            f.align = max<u32>(32, f.align);
+            loop->align_loop32 = true;
+        }
         Block* lanes[5] = {loop};
         for (int j = 1; j < 5; ++j) lanes[j] = f.new_block();
         pre->take_last();

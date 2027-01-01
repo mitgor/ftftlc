@@ -184,11 +184,10 @@ inline void lower(Function& f) {
         Block* prev = loop;
         Inst* offset = next;
         Inst* carry = next;
-        // Give the retry group its own aligned entry. Separating more
-        // collision depths on A76 reduces misses on long probe chains.
+        // Align the hot query loop only. Give longer collision chains
+        // distinct branch sites before returning to the first retry.
         const bool streaming = independent && stream_queries(f, origin, loop, end);
-        if (streaming) loop->align_loop32 = true;
-        const int probes = streaming ? 32 : 5;
+        const int probes = streaming ? 52 : 5;
         for (int j = 1; j < probes; ++j) {
             Block* copy = f.new_block();
             copy->hint_cold = true;

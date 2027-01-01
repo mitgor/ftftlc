@@ -81,7 +81,12 @@ inline void increments(IRBuilder& loop, Inst* input, Inst* const* bins) {
     Inst* addresses[group];
     for (int k = 0; k < 4 * batch; ++k) {
         int i = k;
-        if constexpr (banks == 1) i = 8 * (k % (batch / 2)) + k / (batch / 2);
+        if constexpr (banks == 1) {
+            // Alternate between the two 64-byte halves of the batch.
+            // This odd stride visits each word once per byte position.
+            static_assert(batch == 32);
+            i = 8 * ((k * 9) % (batch / 2)) + k / (batch / 2);
+        }
         if constexpr (banks == 2) i = 8 * (k / 2 % (batch / 2)) + 2 * (k / batch) + k % 2;
         Inst* byte = raw[i / 8];
         if (i % 8) byte = loop.make(Op::Shr, Ty::I64, {byte, loop.constant(Ty::I64, 8 * (i % 8))});

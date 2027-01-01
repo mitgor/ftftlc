@@ -227,9 +227,22 @@ struct Dots {
         }
     }
 
-    // Large, statically disjoint planes can bypass the scalar loop
-    // even when the run falls short of a full unrolled iteration.
-    void cleanup(Function& f, Block* entry, Inst* end, Inst* limit, Inst* ones) {
+    void sad_tail(Function& f, Block* check, Inst* aligned) {
+        // The original loop already reduces one full block at a time.
+        // The preheader still leads directly here for short runs.
+        if (c.bound->is_const()) {
+            c.body->preds.set(c.pre_idx, check);
+            set_operand(c.iv, c.pre_idx, aligned);
+        } else {
+            c.body->preds.push_back(check);
+            add_operand(c.iv, aligned);
+        }
+        IRBuilder(f, check).end(nullptr, c.body);
+    }
+
+    // A longer SAD loop processes sixteen blocks per trip, leaving
+    // up to three quartets before the original single-block loop.
+    void sad_quartets(Function& f, Block* entry, Inst* end, Inst* limit, Inst* ones) {
         Block *four = f.new_block(), *tail = f.new_block();
         IRBuilder init(f, entry), loop(f, four), rest(f, tail);
         Inst* aligned = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -4)});
@@ -245,8 +258,7 @@ struct Dots {
         Inst* a = loop.make(Op::Phi, Ty::I64, {first});
         Inst* b = loop.make(Op::Phi, Ty::I64, {other});
         Inst* out = loop.make(Op::Phi, Ty::I64, {limit});
-        if (sad) loop.store(Ty::V128, out, sad_four(loop, a, b, 0, ones))->set_align(1);
-        else store_dots(loop, a, b, out, 0);
+        loop.store(Ty::V128, out, sad_four(loop, a, b, 0, ones))->set_align(1);
         Inst* next_a = loop.offset(a, 4 * stride);
         Inst* next_b = loop.offset(b, 4 * stride);
         add_operand(a, next_a);
@@ -257,33 +269,7 @@ struct Dots {
         tail->preds = {four};
         rest.branch(rest.cmp(Op::Ult, aligned, c.bound), check, c.exit);
 
-        // One to three blocks remain.
-        if (sad) {
-            // The original loop already reduces one full block at a time.
-            // The preheader still leads directly here for short runs.
-            if (c.bound->is_const()) {
-                c.body->preds.set(c.pre_idx, check);
-                set_operand(c.iv, c.pre_idx, aligned);
-            } else {
-                c.body->preds.push_back(check);
-                add_operand(c.iv, aligned);
-            }
-            IRBuilder(f, check).end(nullptr, c.body);
-            return;
-        }
-        // Reuse the advancing input pointers, or their initial values when no quartet ran.
-        Block* pair = f.new_block();
-        IRBuilder test(f, check), two(f, pair);
-        Inst* pa = test.make(Op::Phi, Ty::I64, {first, next_a});
-        Inst* pb = test.make(Op::Phi, Ty::I64, {other, next_b});
-        Inst* even = test.make(Op::And, Ty::I32, {c.bound, test.constant(Ty::I32, -2)});
-        test.end(test.cmp(Op::Ne, even, aligned), pair, c.body);
-        pair->preds = {check};
-        store_dots(two, pa, pb, stop, 0, 2);
-
-        finish_dot(f, check, even);
-        two.branch(two.cmp(Op::Ult, even, c.bound), c.body, c.exit);
-        add_operand(c.iv, even);
+        sad_tail(f, check, aligned);
     }
 
     // Only the last odd block reaches the old loop. Drop its back edge
@@ -329,7 +315,74 @@ struct Dots {
             current = next;
         }
         rest.branch(rest.cmp(Op::Ult, end, c.bound), fallback, c.exit);
-        cleanup(f, fallback, end, limit, ones);
+
+        // Fewer than eight blocks remain. At most one quartet can
+        // fit, so it needs neither an induction variable nor a latch.
+        Block *four = f.new_block(), *check = f.new_block();
+        IRBuilder test(f, fallback), work(f, four);
+        Inst* aligned = test.make(Op::And, Ty::I32, {c.bound, test.constant(Ty::I32, -4)});
+        test.branch(test.cmp(Op::Ne, aligned, end), four, check);
+        Inst* offset = work.make(Op::Shl, Ty::I64, {work.make(Op::ZExt, Ty::I64, {end}), work.constant(Ty::I64, 8)});
+        Inst* a = plus(work, src, offset);
+        Inst* b = work.offset(a, gap);
+        work.store(Ty::V128, limit, sad_four(work, a, b, 0, ones, true))->set_align(1);
+        work.branch(work.cmp(Op::Ult, aligned, c.bound), check, c.exit);
+        sad_tail(f, check, aligned);
+    }
+
+    // A76 has at most fifteen Q8 blocks left. Exit early after a complete
+    // quartet and share one pair and one single result among all exits.
+    void dot_tail(Function& f, Block* entry, Inst* end, Inst* out, Inst* second) {
+        Block *many = f.new_block(), *pair = f.new_block(), *group = f.new_block();
+        IRBuilder test(f, entry), setup(f, many), two(f, pair);
+        Inst* rem = test.make(Op::And, Ty::I32, {c.bound, test.constant(Ty::I32, 15)});
+        test.end(test.cmp(Op::Eq, rem, test.constant(Ty::I32, 1)), c.body, many);
+        many->preds = {entry};
+
+        auto offset = [](IRBuilder& ib, Inst* count) {
+            Inst* n = ib.make(Op::ZExt, Ty::I64, {count});
+            return ib.make(Op::Shl, Ty::I64, {n, ib.constant(Ty::I64, 5)});
+        };
+        Inst* skip = offset(setup, end);
+        Inst* x = plus(setup, src, skip);
+        Inst* y = plus(setup, second, skip);
+        setup.branch(setup.cmp(Op::Ult, rem, setup.constant(Ty::I32, 4)), pair, group);
+        Inst* pa = two.make(Op::Phi, Ty::I64, {x});
+        Inst* pb = two.make(Op::Phi, Ty::I64, {y});
+        Inst* po = two.make(Op::Phi, Ty::I64, {out});
+        Block* last = f.new_block();
+        for (int j = 0; j < 12; j += 4) {
+            IRBuilder ib(f, group);
+            store_dots(ib, x, y, out, j);
+            Block* partial = f.new_block();
+            Block* stop = f.new_block();
+            ib.branch(ib.cmp(Op::Eq, rem, ib.constant(Ty::I32, j + 4)), c.exit, stop);
+            IRBuilder check(f, stop);
+            if (j == 8) check.branch(nullptr, partial);
+            else {
+                group = f.new_block();
+                check.branch(check.cmp(Op::Ult, rem, check.constant(Ty::I32, j + 8)), partial, group);
+            }
+
+            // Only a partial group needs the next addresses. The three
+            // offsets are constants, independent of the last result.
+            IRBuilder select(f, partial);
+            add_operand(pa, select.offset(x, stride * (j + 4)));
+            add_operand(pb, select.offset(y, stride * (j + 4)));
+            add_operand(po, select.offset(out, 4 * (j + 4)));
+            Inst* bit = select.make(Op::And, Ty::I32, {c.bound, select.constant(Ty::I32, 2)});
+            select.branch(select.cmp(Op::Ne, bit, select.constant(Ty::I32, 0)), pair, last);
+        }
+        store_dots(two, pa, pb, po, 0, 2);
+        two.branch(nullptr, last);
+        IRBuilder done(f, last);
+        Inst* index = done.make(Op::Sub, Ty::I32, {c.bound, done.constant(Ty::I32, 1)});
+        Inst* odd = done.make(Op::And, Ty::I32, {c.bound, done.constant(Ty::I32, 1)});
+        done.end(done.cmp(Op::Ne, odd, done.constant(Ty::I32, 0)), c.body, c.exit);
+        c.exit->preds.push_back(last);
+        finish_dot(f, last, index);
+        c.body->preds.push_back(entry);
+        add_operand(c.iv, end);
     }
 
     // Each group has its own entry. Stop lookahead at the group boundary
@@ -577,18 +630,8 @@ struct Dots {
             fallback->preds = {head};
             rest.branch(rest.cmp(Op::Ult, end, c.bound), fallback, c.exit);
             if (stream) stream_tail(f, fallback, end, limit);
-            else if (halves) {
-                // A single residual block starts exactly at end. Skip
-                // all quartet and pair setup, including when n == 1.
-                Block* clean = f.new_block();
-                IRBuilder test(f, fallback);
-                Inst* rem = test.make(Op::And, Ty::I32, {c.bound, test.constant(Ty::I32, step - 1)});
-                test.end(test.cmp(Op::Eq, rem, test.constant(Ty::I32, 1)), c.body, clean);
-                clean->preds = {fallback};
-                cleanup(f, clean, end, limit, ones);
-                c.body->preds.push_back(fallback);
-                add_operand(c.iv, end);
-            } else cleanup(f, fallback, end, limit, ones);
+            else if (halves) dot_tail(f, fallback, end, limit, second);
+            else sad_quartets(f, fallback, end, limit, ones);
             if (direct) {
                 // Add this predecessor after finish_dot has removed the back edge.
                 IRBuilder pair(f, direct);
