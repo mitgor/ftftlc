@@ -9,7 +9,7 @@ from statistics import median
 from batches import DEST, FIELDS, NAMES, combine, run
 from publish import HEADER, HERE, LABELS, RULE, check_inputs, summarize, tables
 from q8_control import SCHEDULES, add_studies, by_length
-from q8_lengths import CLEANUP, COMPILERS, GENERATIONS, LENGTHS, PAIRS, prefixes
+from q8_lengths import CLEANUP, COMPILERS, GENERATIONS, LENGTHS, PAIRS, SHORT_STREAMS, prefixes
 
 
 def verify_task(folder, data, name, labels=LABELS):
@@ -178,29 +178,42 @@ def length_rows(folder, data, *, cleanup=False):
     return lines
 
 
-def rotation_rows(folder, data):
-    folder = folder / "pairs"
+def rotation_rows(folder, data, lengths, *, pilot=False):
+    directory = "preload" if pilot else "pairs"
+    folder = folder / directory
     extra = json.loads((folder / "run.json").read_text())
-    assert extra["binaries"] == {k: data["binaries"][k]["cpp"] for k in COMPILERS}
+    binaries = {k: data["binaries"][k]["cpp"] for k in COMPILERS}
+    if pilot:
+        # Only the FTFTLC C++ worker changed between the two layouts.
+        binaries["ftftlc"] = "6d7cb4efe28089061ecec104417cae20c484e4d654c50262cfec71a58f585b07"
+    assert extra["binaries"] == binaries
     assert extra["inputs"] == {
         f"q8_{n}": [run.sha(raw), run.sha(ref)]
         for n, raw, ref in prefixes(data)
-        if n in PAIRS
+        if n in lengths
     }
     rounds = range(len(COMPILERS))
-    keys = {f"q8_{n}_{i}" for i in rounds for n in PAIRS}
+    keys = {f"q8_{n}_{i}" for i in rounds for n in lengths}
     assert keys == set(extra["results"]) == set(extra["batches"])
+    note = ""
+    if pilot:
+        note = (
+            "The [earlier build](https://github.com/mitgor/ftftlc/commit/2036a655288d6eb19f28561a6e2fcae8e29004c7) "
+            "loaded four A blocks before joining the shared code. Only this table uses that build as FTFTLC. "
+        )
+
     lines = [
         "",
-        "## Rotating worker order",
+        "## Rejected four-block preload" if pilot else "## Rotating worker order",
         "",
-        "Four [additional rounds](pairs/run.json) rotate submission order. "
+        f"{note}Four [additional rounds]({directory}/run.json) rotate submission order. "
         "Each round has ten synchronized samples per worker. The combined "
         "rows use all 40 sample averages for each length and compiler.",
         "",
         "| Blocks | First submitted | Median per call | FTFTLC | Prior FTFTLC | Clang | GCC |",
         "|---:|---|---|---:|---:|---:|---:|",
     ]
+
     def append_medians(label, samples):
         for metric, unit in (("cpu_ns", "CPU ns"), ("cycles", "Cycles")):
             cells = [
@@ -208,7 +221,7 @@ def rotation_rows(folder, data):
             ]
             lines.append(f"| {label} | {unit} | " + " | ".join(f"{v:.4f}" for v in cells) + " |")
 
-    for n in PAIRS:
+    for n in lengths:
         combined = {k: [] for k in COMPILERS}
         for i in rounds:
             key = f"q8_{n}_{i}"
@@ -218,12 +231,13 @@ def rotation_rows(folder, data):
             samples = {k: result[k]["samples"] for k in COMPILERS}
             for k in COMPILERS:
                 combined[k].extend(samples[k])
-            append_medians(f"[{n}](pairs/{key}.json.gz) | {COMPILERS[i]}", samples)
+            append_medians(f"[{n}]({directory}/{key}.json.gz) | {COMPILERS[i]}", samples)
         append_medians(f"{n} | All orders", combined)
     return lines
 
 
 def generation_rows(folder, data, archived, baseline):
+    lengths = (*SHORT_STREAMS, 256) if baseline == "q8-short-loads" else GENERATIONS
     folder = folder / "generations"
     extra = json.loads((folder / "run.json").read_text())
     labels = ("ftftlc", "previous", "before", "clang", "gcc")
@@ -235,7 +249,7 @@ def generation_rows(folder, data, archived, baseline):
     inputs = {
         f"q8_{n}": [run.sha(raw), run.sha(ref)]
         for n, raw, ref in prefixes(data)
-        if n in GENERATIONS
+        if n in lengths
     }
     assert inputs == extra["inputs"]
     assert set(extra["results"]) == set(extra["batches"]) == set(inputs)
@@ -243,6 +257,7 @@ def generation_rows(folder, data, archived, baseline):
         "q8-eight": ("fixed offsets", "the fixed-offset change"),
         "q8-31": ("streamed remainder", "the streamed remainder"),
         "q8-throughput": ("midpoint preload", "the midpoint preload"),
+        "q8-short-loads": ("eight-block loads", "the eight-block load change"),
         "q8-pairs": ("short streams", "the short streams"),
     }[baseline]
     lines = [
@@ -255,7 +270,7 @@ def generation_rows(folder, data, archived, baseline):
         f"| Blocks | Median per call | FTFTLC | Prior FTFTLC | Before {change} | Clang | GCC |",
         "|---:|---|---:|---:|---:|---:|---:|",
     ]
-    for n in GENERATIONS:
+    for n in lengths:
         name = f"q8_{n}"
         verify_task(folder, extra, name, labels)
         stats = [summarize(extra, name, k) for k in labels]
@@ -322,8 +337,7 @@ def check_ahead(body):
 
 
 def check_longest(tail, count, exit_address, carry):
-    # The full-loop exit precedes the new test. Short inputs jump
-    # directly to the fixed-offset cleanup after that test.
+    # Check the longest remainder only when the full loop leaves work.
     assert tail[1][1:] == ["b.hs", exit_address]
     assert tail[2][1] == "and" and tail[2][3:] == [count, "#0xf"]
     assert tail[3][1:] == ["cmp", tail[2][2], "#0xf"] and tail[4][1] == "b.eq"
@@ -400,7 +414,38 @@ def check_eight(tail, start, end, deep):
     assert int(tail[start][-1], 16) == int(tail[end + 4][0], 16)
 
 
-def check_middle(body, *, early_exit=False, fixed=False, longest=False, carry=False, deep=False):
+def stream_back_edge(code):
+    # The standalone fifteen uses a forward B.NE before the wide loop.
+    return next(
+        i for i, row in enumerate(code)
+        if row[1] == "b.ne" and int(row[-1], 16) < int(row[0], 16)
+    )
+
+
+def check_fifteen_entry(code, tail, addresses):
+    # A nonzero aligned count must bypass the short length test. Smaller
+    # inputs skip every preload unless the count is exactly fifteen.
+    count = code[0][2]
+    assert code[10][1:3] == ["cbnz", code[7][2]]
+    assert addresses[int(code[10][-1], 16)] == 18 and code[18][1] == "tbnz"
+    assert code[11][1:] == ["cmp", count, "#0xf"]
+    assert code[12][1] == "b.ne" and int(code[12][-1], 16) == int(tail[5][0], 16)
+    # Compare both entries up to the second A load. The paired
+    # loads must supply the same registers as the first LD1 on the long path.
+    long = addresses[int(tail[4][-1], 16)]
+    assert code[17][1] == "b" and addresses[int(code[17][-1], 16)] == long + 1
+    first = code[long]
+    regs = ["q" + v[1:].rstrip(",") + "," for v in first[3:7]]
+    base = code[8][3].rstrip(",")
+    assert code[13][1:] == ["ldp", *regs[:2], f"[{base}]"]
+    assert code[14][1:] == ["ldp", *regs[2:], f"[{base},", "#0x20]"]
+    assert code[15][1:] == ["add", first[-2][1:-2] + ",", base + ",", "#0x40"]
+    assert code[16][1:] == code[20][1:] and code[16][1] == "mov"
+
+
+def check_middle(
+    body, *, early_exit=False, fixed=False, longest=False, carry=False, deep=False, standalone=False
+):
     code = [line.split() for line in body]
     ops = [row[1] for row in code]
     count = code[0][2]
@@ -422,9 +467,13 @@ def check_middle(body, *, early_exit=False, fixed=False, longest=False, carry=Fa
     assert code[pair + 14][-1] == code[2][-1]  # Same exit as the zero case.
     odd = next(row for row in code if row[1] == "tbnz" and row[3] == "#0x0,")
     assert addresses[int(odd[-1], 16)] == pair + 16
-    tail = code[ops.index("b.ne") + 1 : pair]
+    back = stream_back_edge(code)
+    tail = code[back + 1 : pair]
     if longest:
-        assert ops[10] == "cbz" and int(code[10][-1], 16) == int(tail[5][0], 16)
+        if standalone:
+            check_fifteen_entry(code, tail, addresses)
+        else:
+            assert ops[10] == "cbz" and int(code[10][-1], 16) == int(tail[5][0], 16)
         tail = check_longest(tail, count, code[2][-1], carry)
     assert [row[3] for row in tail if row[1] == "tbz"] == ["#0x3,", "#0x2,", "#0x1,"]
     assert sum(row[1] == "sdot.4s" for row in tail) == 28
@@ -495,7 +544,7 @@ def check_dispatch(body, stack_reads):
 def check_stream_entry(body):
     code = [line.split() for line in body]
     index = {int(row[0], 16): i for i, row in enumerate(code)}
-    end = next(i for i, row in enumerate(code) if row[1] == "b.ne")
+    end = stream_back_edge(code)
     start = index[int(code[end][-1], 16)]
     branch = next(row for row in code if row[1] == "tbnz" and row[3] == "#0x4,")
     odd = index[int(branch[-1], 16)]
@@ -520,10 +569,23 @@ def check_wide(folder, data, focus):
     tail = focus == "q8-tail"
     eight = focus == "q8-eight"
     longest = focus == "q8-31"
-    deep = focus == "q8-short-loads"
+    standalone = focus == "q8-fifteen"
+    deep = focus == "q8-short-loads" or standalone
     carry = focus == "q8-pairs" or deep
     throughput = focus == "q8-throughput" or carry
-    if deep:
+    if standalone:
+        source = HERE / "q8-short-loads"
+        prior = json.loads((source / "merged/run.json").read_text())
+        assert data["sources"] == prior["sources"]
+        assert data["compilers"]["previous"]["sha256"] == (
+            "d06b5bf97a660704a4d74a41e5625c2272d866b54b9e1a52c61042225061f382"
+        )
+        assert data["binaries"]["previous"]["cpp"] == (
+            "de44789821ce1a3aebce634bee3ba9d80d8c8343a78bbd942777ef42df52c16e"
+        )
+        for worker in ("native", "c"):
+            assert data["binaries"]["ftftlc"][worker] == prior["binaries"]["ftftlc"][worker]
+    elif deep:
         source = HERE / "q8-pairs"
         prior = json.loads((source / "run.json").read_text())
         assert data["sources"] == prior["sources"]
@@ -646,7 +708,7 @@ def check_wide(folder, data, focus):
             body = check_dispatch(body, 0)
             check_middle(
                 body, early_exit=tail, fixed=eight or longest or throughput,
-                longest=longest or throughput, carry=carry, deep=deep,
+                longest=longest or throughput, carry=carry, deep=deep, standalone=standalone,
             )
             if throughput:
                 body = body[check_stream_entry(body) :]
@@ -656,6 +718,13 @@ def check_wide(folder, data, focus):
         if deep and label in ("ftftlc", "previous"):
             # Compare the 15-block remainder without relocated addresses.
             ops = [line.split()[1] for line in body]
+            if standalone:
+                start = ops.index("tbz") + 1
+                group = [row.split()[1:] for row in body[start : ops.index("tst", start)]]
+                if label == "ftftlc":
+                    eight_group = group
+                else:
+                    assert group == eight_group
             first = ops.index("ld1.16b", ops.index("tbnz"))
             last = ops.index("b", first)
             remainder = [row.split()[1:] for row in body[first:last]]
@@ -779,6 +848,7 @@ def render(folder, archived, focus):
         "q8": ("Q8", "Q8 store scheduling"),
         "q8-loads": ("Q8", "Q8 loads and cleanup"),
         "q8-wide": ("Q8", "Q8 four-register transfers"),
+        "q8-fifteen": ("Q8", "Q8 standalone 15-block inputs"),
         "q8-short-loads": ("Q8", "Q8 eight-block load order"),
         "q8-pairs": ("Q8", "Q8 at eight and 31 blocks"),
         "q8-throughput": ("Q8", "Q8 at 256 blocks"),
@@ -795,6 +865,7 @@ def render(folder, archived, focus):
     check_inputs(data, archived, focus=focus)
     wide = focus == "q8-wide"
     generation_base = {
+        "q8-fifteen": "q8-short-loads",
         "q8-short-loads": "q8-pairs",
         "q8-31": "q8-eight", "q8-throughput": "q8-31", "q8-pairs": "q8-throughput",
     }.get(focus)
@@ -855,10 +926,13 @@ def render(folder, archived, focus):
         extra.extend(length_rows(folder, data, cleanup=True))
     if generation_base and (archived or (folder / "generations/run.json").exists()):
         extra.extend(generation_rows(folder, data, archived, generation_base))
-    if generation_base in ("q8-throughput", "q8-pairs") and (
+    if generation_base in ("q8-throughput", "q8-pairs", "q8-short-loads") and (
         archived or (folder / "pairs/run.json").exists()
     ):
-        extra.extend(rotation_rows(folder, data))
+        sizes = SHORT_STREAMS if generation_base == "q8-short-loads" else PAIRS
+        extra.extend(rotation_rows(folder, data, sizes))
+        if archived and generation_base == "q8-short-loads":
+            extra.extend(rotation_rows(folder, data, sizes, pilot=True))
     if archived and wide:
         extra.extend(gzip_repeat(folder, rebuild))
     return finish_report(data, output, extra)
@@ -876,6 +950,13 @@ if __name__ == "__main__":
         "--local", action="store_true", help="summarize the local batch run"
     )
     studies = add_studies(parser)
+    studies.add_argument(
+        "--q8-fifteen",
+        action="store_const",
+        const="q8-fifteen",
+        dest="focus",
+        help="check the standalone 15-block Q8 study",
+    )
     studies.add_argument(
         "--q8-short-loads",
         action="store_const",

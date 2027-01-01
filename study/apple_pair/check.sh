@@ -23,7 +23,8 @@ done
 # Two full loops, one for each signedness. Each consumes 2 KiB
 # and writes 128 bytes per trip. Each odd entry has one extra LD1.
 # Each eight adds four reads and the longest remainder adds 14.
-test "$(grep -c '[[:space:]]ld1[.]16b.*#64$' "$d/dots.s")" -eq 102
+# With global arrays the standalone preload can use LD1.
+test "$(grep -c '[[:space:]]ld1[.]16b.*#64$' "$d/dots.s")" -eq 104
 test "$(grep -c '[[:space:]]st1[.]16b.*#64$' "$d/dots.s")" -eq 4
 clang -O0 study/apple_pair/tagged.cpp -o "$d/ref"
 "$d/ref" > "$d/expected"

@@ -90,11 +90,24 @@ otool -tvV "$dir/q8-schedule" > "$dir/q8-schedule.s"
 awk '
     $2 == "cmp" && $3 ~ /^w[0-9]+,$/ && $4 == "#0x3" { short_test = NR; count = $3 }
     $2 == "b.ls" && short_test == NR - 1 { direct = substr($3, 3) }
+    # The standalone fifteen reads two blocks from the original base
+    # and joins the long remainder just after its first A load.
+    !groups && direct && $2 == "cmp" && $3 == count && $4 == "#0xf" { short15 = NR }
+    short15 && NR > short15 && NR <= short15 + 6 {
+        n = NR - short15
+        if (n == 1 && $2 != "b.ne") exit 1
+        if ((n == 2 || n == 3) && ($2 != "ldp" || $3 !~ /^q/)) exit 1
+        if (n == 4 && ($2 != "add" || $NF != "#0x40")) exit 1
+        if (n == 5 && $2 != "mov") exit 1
+        if (n == 6 && $2 == "b") shared = substr($3, 3)
+        next
+    }
     groups == 8 && $2 == "and" && $4 == count && $5 == "#0xf" { rem = $3 }
     rem && $2 == "cmp" && $3 == rem && $4 == "#0xf" { longest = NR }
     longest && $2 == "b.eq" && longest == NR - 1 { target = substr($3, 3) }
     groups == 11 && target && $1 ~ (target "$") { stream = 1 }
     stream {
+        if (shared && $1 ~ (shared "$") && blocks == 1 && $2 == "ld1.16b") common = 1
         if ($2 == "ld1.16b" && $NF == "#64") blocks++
         if ($2 == "ldp" && $3 ~ /^q/) triple++
         if ($2 == "sdot.4s") products++
@@ -175,7 +188,7 @@ awk '
         if (++tail == 2) exit
     }
     END {
-        if (!joined || !complete || exact != 2 || !short_pair || !tests["#0x3,"] || !tests["#0x2,"] || !tests["#0x1,"] ||
+        if (!common || !joined || !complete || exact != 2 || !short_pair || !tests["#0x3,"] || !tests["#0x2,"] || !tests["#0x1,"] ||
             !odd || tail != 2) exit 1
     }
 ' "$dir/q8-schedule.s"
