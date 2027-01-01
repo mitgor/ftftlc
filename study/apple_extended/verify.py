@@ -7,10 +7,11 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-GROUPS = "--groups" in sys.argv
-BASE = 18 if GROUPS else 16
+WIDE = "--wide" in sys.argv
+GROUPS = "--groups" in sys.argv or WIDE
+BASE = 20 if WIDE else 18 if GROUPS else 16
 if GROUPS:
-    HERE = ROOT / "study/apple_groups"
+    HERE = ROOT / ("study/apple_wide" if WIDE else "study/apple_groups")
 sys.path.insert(0, str(ROOT / "benchmarks/apple"))
 from batch_report import (
     FIELDS,
@@ -36,7 +37,20 @@ def verify(run):
             assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest, path
     assert run["cpu"] == "Apple M4 Max" and tuple(run["fields"]) == FIELDS
     # Pin each control to its own merge and all three worker binaries.
-    if GROUPS:
+    if WIDE:
+        release = json.loads((ROOT / "study/windows/results/release-macos.json").read_text())
+        assert run["compilers"]["previous"] == release["compilers"]["ftftlc"]
+        # The Mach-O signature includes the output filename. The
+        # control is linked as "previous", the release as "ftftlc".
+        assert run["binaries"]["previous"] == {
+            "c": "952c8d8b39eb283b3603a1bc9cfd1053b899937b9ce9566497f3d02051c92672",
+            "cpp": "a2f74ad46eca07a8a3fbfdc66260e639e9ce2f4953d39b1cc637ddc085f2ffb5",
+            "native": "35a4dcc6c424f95c06d7d80a4a1b6f1c306540d2dd6bb220df19d02cc8da83d4",
+        }
+        assert run["binaries"]["ftftlc"]["native"] != run["binaries"]["previous"]["native"]
+        for lang in ("c", "cpp"):
+            assert run["binaries"]["ftftlc"][lang] == release["binaries"]["ftftlc"][lang]
+    elif GROUPS:
         assert run["compilers"]["previous"]["sha256"] == (
             "275b11496f25ff53483ce4b4d74bfdb7cff7e45a8f84522a04b172959f473bd2"
         )
@@ -62,7 +76,8 @@ def verify(run):
             "cpp": "e1e9daa0e9e92682e40af2f6751a6c83da226eeb72d7fba469c2bf1bb6de6961",
             "native": "bd2c2ea6725d3db7f943bcbffb1a797a9958e3bce9bc34ab59c77c98d27c47d3",
         }
-    assert run["compilers"]["ftftlc"]["version"].startswith("ftftlc 0.5.9-ftftlc.3 ")
+    version = 4 if WIDE else 3
+    assert run["compilers"]["ftftlc"]["version"].startswith(f"ftftlc 0.5.9-ftftlc.{version} ")
     rebuild = load("rebuild")
     assert rebuild["smoke"] and rebuild["flags"] == run["flags"]
     assert rebuild["workers"] == run["workers"]
@@ -72,6 +87,14 @@ def verify(run):
         assert rebuild[key]["ftftlc"] == run[key]["ftftlc"]
     assert all(run["sources"][k] == v for k, v in rebuild["sources"].items())
     asm = (HERE / "loops.asm").read_text()
+    if WIDE:
+        # Ensure the report's assembly contains both optimized paths.
+        blend, lookup = asm.split("; ftftlc lookup lines ")
+        lookup = lookup.split("; previous SHA-256")[0]
+        assert blend.count("ld1.16b") == 2 and blend.count("st1.16b") == 1
+        assert blend.count("], #64") == 3
+        assert lookup.count("uxtw #3]") == 48
+        assert lookup.count(", #32\n") == 16
     for label in LABELS:
         assert run["binaries"][label]["native"] in asm
     return {n: verify_task(HERE, run, n) for n in NAMES}
@@ -95,7 +118,7 @@ def verify_repeat(run):
         "",
         "These [additional samples](repeat/run.json) use the original five executables and the same timing protocol. They are excluded from the main tables. Each row links to the compressed batch log. The standard lookup has 75% hits. Both [additional fixtures](../windows/probes.py) have 50% hits. All three query 1,024 slots 2,048 times. Compare builds within each row.",
         "",
-        "| Input | FTFTLC µs | PR #18 µs | FTLC µs | Clang µs | GCC µs | Time change | FTFTLC batches retained |",
+        f"| Input | FTFTLC µs | PR #{BASE} µs | FTLC µs | Clang µs | GCC µs | Time change | FTFTLC batches retained |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for name, title in cases.items():

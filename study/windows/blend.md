@@ -65,7 +65,7 @@ The first hit previously needed a separate 32-bit add for the biased subscript, 
 
 The pass first checks that the biased 32-bit subscript cannot wrap before the last query. A compact copy handles shorter inputs, possible wrap and remainders. Each query loads its key after the preceding output store. This matters when an output overwrites a future key or part of the table. The common first hit bypasses the empty-slot check. Collisions use two independently masked offsets from the same origin, with each read still guarded by the previous slot checks. Sparse masks retain serial updates.
 
-The [Apple pass](../../src/arch/a64/record.h) groups eight queries with four retries. Windows trials covered groups of 2, 4, 8 and 16 and different retry counts. Sixteen with two retries balanced standard and dense-table performance. This costs code space. The lookup function grew from 193 to 1,975 bytes including cleanup and collision branches. The full ten-task worker grew from 78,336 to 80,384 bytes. [Clang](blend.asm#L825) and [GCC](blend.asm#L912) each advance a single slot per collision.
+The [Apple pass in 0.4.0](../apple_groups/README.md#key-value-lookup) grouped eight queries with four retries. Windows trials covered groups of 2, 4, 8 and 16 and different retry counts. Sixteen with two retries balanced standard and dense-table performance. This costs code space. The lookup function grew from 193 to 1,975 bytes including cleanup and collision branches. The full ten-task worker grew from 78,336 to 80,384 bytes. [Clang](blend.asm#L825) and [GCC](blend.asm#L912) each advance a single slot per collision.
 
 ## Validation
 
