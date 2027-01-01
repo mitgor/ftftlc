@@ -175,20 +175,82 @@ def length_rows(folder, data):
     return lines
 
 
+def gzip_repeat(folder, rebuild):
+    # The integrated compiler changed three address calculations in
+    # native/ftftlc's gzip wrapper. Keep this repeat outside the suite.
+    repeat = json.loads((folder / "recheck/repeat.json").read_text())
+    for key in ("binaries", "compilers"):
+        assert repeat[key] == rebuild[key]
+    assert tuple(repeat["fields"]) == FIELDS
+    verify_task(folder / "recheck", repeat, "gzip")
+    lines = [
+        "",
+        "## Gzip after integration",
+        "",
+        "The [rebuilt workers](recheck/rebuild.json) ran a separate [five-way repeat](recheck/repeat.json) under the same P-core rule. The [raw batches](recheck/gzip.json.gz) include migrations.",
+        "",
+        HEADER.replace("Workload", "Gzip"),
+        RULE,
+    ]
+    rows = [summarize(repeat, "gzip", k) for k in LABELS]
+    for metric, title in (
+        ("cpu_us", "CPU µs"),
+        ("cycles", "Cycles"),
+        ("instructions", "Instructions"),
+    ):
+        lines.append(
+            f"| {title} | " + " | ".join(f"{r[metric]:,.2f}" for r in rows) + " |"
+        )
+    return lines
+
+
+def check_wide(folder, data):
+    prior = json.loads((HERE / "q8-loads/run.json").read_text())
+    for key, digest in prior["sources"].items():
+        if key not in ("benchmarks/native10/run.py", "benchmarks/standard.py"):
+            assert data["sources"][key] == digest, key
+    for label in ("clang", "gcc", "ftlc"):
+        assert data["binaries"][label] == prior["binaries"][label]
+
+    # The control must execute the preceding study's Q8 code even if
+    # its executable name changed. Match each loop to its timed worker.
+    old = (HERE / "q8-loads/loops.asm").read_text().split("\n\n")[0]
+    sections = (folder / "loops.asm").read_text().split("\n\n")
+    assert sections[1].splitlines()[2:] == old.splitlines()[2:]
+    counts = {}
+    for label, section in zip(COMPILERS, sections, strict=True):
+        header, digest, *body = section.splitlines()
+        assert header.startswith(f"; {label} |")
+        assert digest == "; SHA-256 " + data["binaries"][label]["cpp"]
+        ops = [line.split()[1] for line in body if line.startswith("0")]
+        start = "ld1.16b" if label == "ftftlc" else "ldp"
+        loop = ops[ops.index(start) : ops.index("b.ne") + 1]
+        trips = 256 if label in ("clang", "gcc") else 8
+        assert loop.count("sdot.4s") * trips == 512
+        counts[label] = len(loop) * trips
+        if label == "ftftlc":
+            assert loop.count("addp.4s") == 24 and loop.count("movi.2d") == 32
+            assert loop.count("ld1.16b") == 32 and loop.count("st1.16b") == 2
+    assert counts == {"ftftlc": 1248, "previous": 1576, "clang": 2816, "gcc": 2816}
+
+
 def render(folder, archived, focus):
     title, study = {
         "q8": ("Q8", "Q8 store scheduling"),
         "q8-loads": ("Q8", "Q8 loads and cleanup"),
+        "q8-wide": ("Q8", "Q8 four-register transfers"),
         "nginx_hash": ("NGINX hash", "NGINX header hashing"),
         "sobel": ("OpenCV Sobel", "OpenCV Sobel halfword accumulation"),
         "sad": ("FFmpeg SAD", "FFmpeg SAD load scheduling"),
     }[focus]
     data = json.loads((folder / "run.json").read_text())
     check_inputs(data, archived, focus=focus)
-    lengths = focus == "q8-loads"
+    wide = focus == "q8-wide"
+    lengths = focus in ("q8-loads", "q8-wide")
     if lengths:
-        focus = "q8"
-        if archived:
+        if archived and wide:
+            check_wide(folder, data)
+        elif archived:
             prior = json.loads(
                 (HERE.parents[1] / "study/apple_pair/run.json").read_text()
             )
@@ -199,26 +261,36 @@ def render(folder, archived, focus):
                     data["binaries"]["ftftlc"][worker]
                     == prior["binaries"]["ftftlc"][worker]
                 )
+        focus = "q8"
     if archived and focus == "sobel":
         baseline = json.loads(
             (HERE.parents[1] / "study/apple_packed/run.json").read_text()
         )
         assert data["compilers"]["previous"] == baseline["compilers"]["ftftlc"]
         assert data["sources"] == baseline["sources"]
-        rebuild = json.loads((folder / "rebuild.json").read_text())
-        assert rebuild["smoke"] and set(rebuild["results"]) == set(NAMES)
-        for key in ("cpu", "os", "flags", "workers", "binaries"):
-            assert rebuild[key] == data[key]
-        for name, result in rebuild["results"].items():
-            assert set(result) == set(LABELS)
-            for item in result.values():
-                assert item["max_error"] <= (1e-6 if name == "fluid" else 0)
-        assert all(data["sources"][k] == v for k, v in rebuild["sources"].items())
         for worker in ("native", "c"):
             assert (
                 data["binaries"]["ftftlc"][worker]
                 == baseline["binaries"]["ftftlc"][worker]
             )
+    if archived and (wide or focus == "sobel"):
+        path = folder / "recheck" if wide else folder
+        rebuild = json.loads((path / "rebuild.json").read_text())
+        assert rebuild["smoke"] and set(rebuild["results"]) == set(NAMES)
+        for key in ("cpu", "os", "flags", "workers"):
+            assert rebuild[key] == data[key]
+        changed = {
+            (label, worker)
+            for label, files in data["binaries"].items()
+            for worker, digest in files.items()
+            if rebuild["binaries"][label][worker] != digest
+        }
+        assert changed == ({("ftftlc", "native")} if wide else set())
+        for name, result in rebuild["results"].items():
+            assert set(result) == set(LABELS)
+            for item in result.values():
+                assert item["max_error"] <= (1e-6 if name == "fluid" else 0)
+        assert all(data["sources"][k] == v for k, v in rebuild["sources"].items())
     assert (
         tuple(data["fields"]) == FIELDS
         and "benchmarks/apple/batches.py" in data["sources"]
@@ -256,6 +328,8 @@ def render(folder, archived, focus):
         extra.extend(control_rows(folder, data, focus, title, archived))
     if lengths:
         extra.extend(length_rows(folder, data))
+    if archived and wide:
+        extra.extend(gzip_repeat(folder, rebuild))
     extra.extend(
         [
             "",
@@ -288,7 +362,15 @@ if __name__ == "__main__":
     mode.add_argument(
         "--local", action="store_true", help="summarize the local batch run"
     )
-    add_studies(parser).add_argument(
+    studies = add_studies(parser)
+    studies.add_argument(
+        "--q8-wide",
+        action="store_const",
+        const="q8-wide",
+        dest="focus",
+        help="check the 256-block Q8 study",
+    )
+    studies.add_argument(
         "--q8-loads",
         action="store_const",
         const="q8-loads",

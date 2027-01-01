@@ -14,11 +14,11 @@ On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC reco
 
 The [standard suite](benchmarks/README.md#standard-native-suite) runs **15 workloads**. It combines the original ten with OpenCV Sobel, NGINX header hashing and URI escaping, llama.cpp Q8 dot products and FFmpeg block SAD. On Apple Silicon use `sh benchmarks/run.sh --native` to build and measure, or append `--smoke` for correctness checks.
 
-### Apple M4 Max Q8 follow-up
+### Apple M4 Max Q8 at 256 blocks
 
-In a [new 15-workload run](benchmarks/apple/q8-loads/results.md) FTFTLC led Apple Clang 21, GCC 16.2 and FTLC 0.5.9 on all 15 tasks in median CPU time, cycles and retired instructions. The standard llama.cpp Q8 kernel took **120.83 ns** per 256 blocks versus **124.81 ns** for Clang and **123.97 ns** for GCC. Prior FTFTLC took 120.84 ns in the same run.
+In the [15-workload performance-core run](benchmarks/apple/q8-wide/results.md), FTFTLC led Apple Clang 21, GCC 16.2 and FTLC 0.5.9 on every workload in median CPU time, cycles and retired instructions. The standard llama.cpp Q8 dot product took **94.32 ns** per 256 blocks versus **99.16 ns** for Clang and **97.99 ns** for GCC.
 
-The [assembly study](benchmarks/apple/q8-loads/README.md) shows how the compiler handles two remaining blocks together and stores an odd final sum directly from SIMD. In the [six-length comparison](benchmarks/apple/q8-loads/results.md#q8-by-block-count), three blocks took 14.25% less CPU time than before and matched Clang and GCC to two decimal places at 1.88 ns. The cross-platform tables below use the earlier paired study.
+[Four-register NEON loads and stores](benchmarks/apple/q8-wide/README.md) saved **328 instructions per call** over prior FTFTLC, a 20.55% reduction. The earlier build took 94.48 ns in the same run. The 0.17% timing difference is within sample variation. The [six-length comparison](benchmarks/apple/q8-wide/results.md#q8-by-block-count) covers both the full loop and the [cleanup paths](benchmarks/apple/q8-loads/README.md). The cross-platform tables below use the earlier paired study.
 
 ## All 15 workloads on Windows and Apple Silicon
 
