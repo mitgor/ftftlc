@@ -2,29 +2,28 @@
 
 [15 workloads](results/summary.md) · [Paired measurements](results/summary.md#windows-compositing-and-lookup) · [Disassembly](blend.asm) · [Reproduction](README.md#reproduce)
 
-The [Windows x64 compiler](https://github.com/mitgor/ftftlc/commit/a05e7218117b58be3cd05163fa088a5be9247306) adapts the [Apple Silicon overlap and lookup checks](../apple_cursor/README.md) to AVX2, AVX-512BW and x64 scaled addressing. The [PR #23 merge](https://github.com/mitgor/ftftlc/commit/4fa42b2) provides the control. Its native worker reproduced the [previous Windows executable](results/arm-sync.json) byte for byte. All 15 workloads use unchanged sources at plain `-O3`.
+The [Windows x64 compiler](https://github.com/mitgor/ftftlc/commit/7466b5d67e71593216b0e000468ec79d0c644744) adapts the [Apple Silicon approach](../apple_runs/README.md) to AVX-512BW and x64 scaled addressing. The [PR #25 merge](https://github.com/mitgor/ftftlc/commit/09959d1c01313b6cb28330e2667e17ecf8d62b2a) provides the control. Its [native worker](results/arm-sync.json) matched the one from the [previous Windows study](https://github.com/mitgor/ftftlc/blob/09959d1/study/windows/blend.md) byte for byte. All 15 workloads use unchanged sources at plain `-O3`. The [NGINX server comparison](nginx/README.md) is a separate experiment.
 
 <!-- measured-windows -->
 Each call processes 2,048 pixels or 2,048 queries. The four single-threaded workers ran concurrently on a Ryzen 9 9950X3D. Times are median process CPU time per call. Instruction estimates come from separate DynamoRIO runs on the same executables.
 
 | Metric | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Composite, µs | 0.11253 | 5.65174 | 1.70077 | 5.22796 |
-| Composite, instructions | 2,212 | 100,380 | 34,889 | 94,245 |
-| Lookup, µs | 1.38948 | 2.61513 | 2.37916 | 2.55297 |
-| Lookup, instructions | 45,574 | 81,978 | 72,270 | 81,127 |
+| Composite, µs | 0.09820 | 3.98554 | 1.51290 | 3.81413 |
+| Composite, instructions | 2,176 | 100,374 | 34,889 | 94,245 |
+| Lookup, µs | 1.38433 | 2.60131 | 2.36164 | 2.53373 |
+| Lookup, instructions | 45,201 | 81,984 | 72,270 | 81,127 |
 
-Across all 15 workloads, the geometric mean of each compiler's CPU time divided by FTFTLC's was 3.52× for FTLC, 3.51× for Clang, 3.53× for GCC. Each workload has equal weight. These ratios apply to this machine, compiler flags and resident inputs.
+Across all 15 workloads, the geometric mean of each compiler's CPU time divided by FTFTLC's was 3.53× for FTLC, 3.58× for Clang, 3.45× for GCC. Each workload has equal weight. These ratios apply to this machine, compiler flags and resident inputs.
 <!-- measured-windows -->
 
 ## Effect of the compiler change
 
-The [two-worker comparison](results/summary.md#windows-compositing-and-lookup) ran the same inputs on the current compiler and PR #23 concurrently. Compare builds within each experiment. Timing and instrumentation ran separately. The [instruction traces](results/trace.json) estimate the incremental count per call from three pairs of 32 and 288 repetitions.
+The [two-worker comparison](results/summary.md#windows-compositing-and-lookup) paired the current build with PR #25 on identical inputs. The primary tables use four concurrent workers. Compare the builds within each experiment. Timing and instrumentation ran separately. The [instruction traces](results/trace.json) estimate the incremental count per call from three pairs of 32 and 288 repetitions.
 
-* Standard lookup fell from 1.5280 to 1.3715 µs per call, **10.25% less CPU time** and **14.55% fewer estimated instructions**. At 87.5% occupancy it took 19.90% less CPU time. At 25% occupancy it took 1.12% less, close to the observed variation. Both extra tables use a 50% hit rate. The standard table is 75% full with 75% hits.
-* Standard compositing retired an estimated 13.87% fewer instructions. Its CPU median rose from 0.09866 to 0.09876 µs, a 0.11% change within the measured variability. The standard input uses separate output.
-
-The primary four-compiler timings include periods of high system load. Windows reported 100% total CPU utilisation during a spot check. Seven tasks exceeded the 5% relative median absolute deviation threshold for at least one compiler. The [repeat table](results/summary.md#windows-timing-variability) shows the first run and the repeats. The [third heapsort check](heapsort_check.py) measured 4.5938 µs for FTFTLC and 4.8275 µs for GCC, with relative median absolute deviations below 0.4% for all four compilers. The main charts retain the first run. In particular, heapsort’s first-run difference from GCC was smaller than its variation. The block SAD medians for FTLC and FTFTLC also differed by less than 1%.
+* Standard lookup used 0.47% less CPU time and 0.82% fewer estimated instructions. The CPU reduction was 0.26% at 25% table occupancy and 0.84% at 87.5%. On the standard input the control’s relative median absolute deviation was 0.71%. These small timing differences give limited evidence of a speedup.
+* Standard compositing used 1.77% fewer estimated instructions and essentially unchanged CPU time (+0.02%). Writing over the foreground also gave similar times (98.39 ns before and 98.70 ns after).
+* The [short-span test](results/summary.md#short-spans) uses the same worker binaries and [prefixes of both standard input planes](spans.py). At 48 pixels the CPU median fell from 6.441 to 4.481 ns. At 112 it fell from 9.730 to 6.887 ns. At 64 pixels the old loop completed the entire span in one trip, while the new cleanup loop takes four. The median rose from 4.601 to 4.730 ns. These three inputs are excluded from the 15-workload aggregates.
 
 ## Alpha compositing
 
@@ -47,8 +46,8 @@ The fourth component uses the same operations with different constants. Two shuf
 The [emitter](../../src/arch/x64/codegen.cpp) broadcasts four arithmetic masks and two shuffle masks from one 64-byte table. In each 128-bit lane, the wide shuffles select bytes 3 and 7 or 11 and 15 directly from the centered foreground. They can issue independently of the background load and byte interleave. AVX2 retains a single shuffle of the interleaved pairs. This is the first half of a wide vector in the [timed executable](blend.asm#L7).
 
 ```asm
-vpxord      (%rdi,%r11), %zmm18, %zmm22
-vpxord      (%r10,%r11), %zmm18, %zmm23
+vpxord      (%rdi,%rax), %zmm18, %zmm22
+vpxord      (%rcx,%rax), %zmm18, %zmm23
 vpshufb     %zmm16, %zmm22, %zmm26
 vpunpcklbw  %zmm23, %zmm22, %zmm24
 vpxord      %zmm17, %zmm26, %zmm26
@@ -57,30 +56,20 @@ vpxord      %zmm19, %zmm24, %zmm24
 vpmulhuw    %zmm20, %zmm24, %zmm24
 ```
 
-Four vectors share one byte offset and back edge. A 64-pixel trip now takes 67 instructions compared with 78 for two trips of the [previous loop](blend.asm#L2446). That saves 352 loop instructions per standard call before setup and cleanup. An instruction with a memory operand still performs both the load and arithmetic. The reduction in retired instructions need not translate proportionally into time saved.
+Eight 16-pixel vectors share one byte offset and back edge. A 128-pixel trip takes 131 instructions compared with 134 for two trips of the [previous loop](blend.asm#L3493). That saves 48 loop instructions per standard call before dispatch and cleanup. The main advantage of the second loop is that full vectors use AVX-512BW down to 16 pixels, including short spans. AVX2 handles a remaining group of eight and the vector part on CPUs without the guarded wide path. Scalar code handles the last zero to seven pixels.
 
-| Main loop at plain `-O3` | Pixels per trip | Instructions per trip | Arithmetic |
-|---|---:|---:|---|
-| [FTFTLC wide path](blend.asm#L6) | 64 | 67 | AVX-512BW, memory-source XOR |
-| [PR #23](blend.asm#L2446) | 32 | 39 | AVX-512BW, register XOR |
-| [FTLC](blend.asm#L2971) | 1 | 49 | Scalar integer multiplies |
-| [Clang](blend.asm#L3074) | 4 | 68 | SSE word multiply-add, shifts and adds |
-| [GCC](blend.asm#L3183) | 1 | 46 | Scalar integer multiplies |
+The old overlap check rejected any output starting strictly inside a plane. The new check compares the unsigned byte distance from **each** plane with the vector width. A forward gap from 1 through 63 bytes can overwrite a later input of the same 16-pixel operation and keeps the scalar loop. For spans of eight through 15 pixels the corresponding range is 1 through 31 bytes. Zero and backward distances are safe. Longer forward distances are also safe because each operation reads both input vectors and stores its result before the next operation loads its inputs. This order matters when an earlier output becomes a later input.
 
-These static counts include the back edge and exclude setup and cleanup. The report measures the complete operation. Clang and GCC use their default x64 targets at `-O3`. FTFTLC and FTLC require AVX2 and BMI2. This host also supports the wider instructions selected by FTFTLC at runtime. The comparison includes that difference in instruction sets.
-
-The vector path requires a safe index range and at least eight pixels. For a plane of `n` bytes and unsigned byte displacement `d = output - foreground`, the overlap check accepts `d - 1 >= 2*n - 1` or `d == n`. The first test admits earlier addresses, the exact foreground and disjoint higher addresses. The second admits the exact background. These stores only replace pixels already read. The scalar path preserves the original loop order for other overlaps and the last zero to seven pixels. The wide path still requires AVX-512F/BW/VL, VNNI, full OS ZMM state and a private register bank.
-
-The [separate in-place check](results/summary.md#foreground-as-output) runs the same [driver as Apple Silicon](../apple_cursor/inplace.c) with the foreground as output. It includes one restore per batch. Successive calls use the opaque result left by the first call. The old scalar overlap path took 3.97604 µs per call versus 0.09748 µs with vectorization, a **40.79× speedup**. This extra experiment is excluded from all 15-workload aggregates.
+The wide path still requires AVX-512F/BW/VL, VNNI, full OS ZMM state and a private register bank. The [separate in-place check](results/summary.md#foreground-as-output) runs the [same driver as Apple Silicon](../apple_cursor/inplace.c) with the foreground as output. It includes one restore per batch. Successive calls use the opaque result left by the first call.
 
 ## Key-value lookup
 
-The [x64 record pass](../../src/arch/x64/scaled_access.h) groups 32 queries and shares one range check across up to ten retries per collision. Short trials varied group size, retry length and table occupancy. Ten retries performed well on both standard and dense inputs on this Ryzen. Apple Silicon uses six. The [earlier x64 pass](https://github.com/mitgor/ftftlc/blob/4fa42b2/study/windows/blend.md#key-value-lookup) grouped 16 queries and masked each retry individually.
+The [x64 record pass](../../src/arch/x64/scaled_access.h) retains 32 queries per loop branch. In short trials the 64-query Apple group gave inconsistent results on the Ryzen, especially on dense inputs. The x64 first probe already keeps the payload in the same register as the retries. The longer retry range reduces the number of bounds checks on long collision chains. Tables with fewer than 64 slots retain the earlier thresholds.
 
-On the [first collision](blend.asm#L459), an unsigned comparison checks whether the current index is at most 1,013 in a 1,024-slot table. If so, ten more records fit. A single memory operand uses the table base, the index scaled by eight and a fixed byte displacement.
+On the [first collision](blend.asm#L546), an unsigned comparison checks whether the current index is at most 1,007 in a 1,024-slot table. If so, 16 more records fit. A single memory operand uses the table base, the index scaled by eight and a fixed byte displacement.
 
 ```asm
-cmpl  $0x3f5, %eax
+cmpl  $0x3ef, %eax
 ja    masked_step
 movq  0x8(%rdi,%rax,8), %r11
 testl %r11d, %r11d
@@ -90,15 +79,16 @@ je    selected
 movq  0x10(%rdi,%rax,8), %r11
 ```
 
-Every subsequent load remains guarded by both the sentinel and query-key tests. Ten mismatches advance the index by ten and repeat the check. Near the end of the table, one masked step handles wraparound. The low word holds the key and the high word holds the payload. On a hit or empty slot, a shift extracts the payload. Output stores still precede later query loads. Only aligned tables below the queries with matching hash and wrap widths qualify. Short spans, insufficient alignment, possible unsigned index overflow and leftover queries use the compact loop.
+Every subsequent load remains guarded by both the sentinel and query-key tests. Sixteen mismatches advance the index by 16 and repeat the check. Near the end of the table, one masked step handles wraparound. The low word holds the key and the high word holds the payload. On a hit or empty slot, a shift extracts the payload. Output stores still precede later query loads. Only aligned tables below the queries with matching hash and wrap widths qualify. Short spans, insufficient alignment, possible unsigned index overflow and leftover queries use the compact loop.
 
-The code size tradeoff is substantial. Including cold branches and cleanup, the [new lookup](blend.asm#L75) occupies 10,673 bytes versus [1,920 bytes before](blend.asm#L2487). The native executable grew from 80,384 to 89,600 bytes. Larger instruction footprints can matter in applications with other hot code.
+Including cold branches and cleanup, the [new lookup](blend.asm#L162) occupies 15,185 bytes versus [10,673 bytes before](blend.asm#L3562). The native executable grew from 89,600 to 94,208 bytes. The larger footprint may matter in applications with other hot code.
 
 ## Validation
 
-A [clean build](results/rebuild.json) reproduced the measured driver and all three Windows workers byte for byte. Its smoke times are excluded from the tables.
+A [clean build](results/rebuild.json) reproduced the measured driver and all three Windows workers byte for byte. After integration of the concurrent [Apple Q8 update](https://github.com/mitgor/ftftlc/commit/53be383), the [final Windows driver](results/integrated.json) had a different hash but reproduced all three timed workers and the [NGINX executable](nginx/code.json) byte for byte. Both smoke runs are excluded from the tables.
 
+* [Forward overlaps](blend_edges.c) cover 31,570 whole-buffer comparisons per mode with default, `-mno-avx512f` and `-mno-avxvnni` builds. The checks vary the distance from both input planes across the vector width.
 * [RGBA cases](../apple_extended/rgba.c) cover 7,224 lengths, alignments and overlap cases per optimization level at `-O2`, `-O3` and `-Os`.
-* The [kernel checks](https://github.com/mitgor/ftftlc/blob/a05e721/study/rpi5/kernels.c) enumerate all 16,777,216 combinations of alpha and two channel values against division by 255. They also cover full, narrower and sparse masks, wraparound, long collision chains and overlapping query and result arrays. Both the default and forced AVX2 outputs matched the GCC `-O0` reference from the Mac, SHA-256 `0ea5d59d2b4da9d89682d7edbd6de9850aff6b8309673846c20fe0d97dead2bf`.
+* The [kernel checks](https://github.com/mitgor/ftftlc/blob/7466b5d/study/rpi5/kernels.c) enumerate all 16,777,216 combinations of alpha and two channel values against division by 255. They also cover full, narrower and sparse masks, wraparound, long collision chains and overlapping query and result arrays. Both the default and forced AVX2 outputs matched a Clang `-O0 -ffp-contract=off` reference after accounting for the Windows CRT expanding LF to CRLF on standard output. The FTFTLC output SHA-256 was `4eff7b5d4ddc3dc19b1f5519078d0ec47d0a82dce7635f98eeaef728e42d95e9`.
 * [Probe checks](check_probes.py) exercise [42,120 lookup cases](../apple_groups/check.c), inspect the generated IR and compare variant outputs with scalar Clang. [Byte loop checks](check_bytes.py) exercise forced AVX2 fallback and the other workers, including their vector and fallback paths. They also compare both blend paths with a fresh Clang `-O0` reference built from the same test source.
 * The [paired run](blend_control.py) verifies both worker hashes, records the fixture hashes and checks full output before and after timing. DynamoRIO runs separately from timing. The [raw evidence](results/blend-control.json) includes all ten intervals and three pairs of instruction totals per worker and input.

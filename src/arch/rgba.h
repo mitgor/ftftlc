@@ -272,7 +272,7 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     Inst* start = resume ? resume : init.constant(Ty::I32, 0);
     if constexpr (apple) {
         // Four 16-pixel groups share one loop branch. Keep a
-        // single-group loop for short spans and the last 16..127 pixels.
+        // single-group loop for short spans and the last 16..63 pixels.
         Block* small = f.new_block();
         for (int groups_per_loop : {4, 1}) {
             Block *bulk = f.new_block(), *check = f.new_block();
