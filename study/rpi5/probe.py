@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import random
 import struct
 import subprocess
 import sys
@@ -94,9 +95,33 @@ def worker(path, data, expected, sample_ns=40_000_000):
                 raise RuntimeError(f"{path} exited with an error")
 
 
-def trial(name, bins=None, blocks=None, original=None, extended=False, pinned=False):
+OCCUPANCIES = (768, 800, 832, 864, 896, 928, 960, 992)
+
+
+def fill_table(data, occupied):
+    # The standard keys and queries are below 2^30. Inserting unrelated
+    # keys preserves every hit and miss, including the zero miss payload.
+    table = list(struct.unpack_from("<2048I", data, 8))
+    queries = struct.unpack_from("<2048I", data, 8 + 8192)
+    if max(queries) >= 1 << 30 or max(table[::2]) >= 1 << 30 or table[::2].count(0) != 256:
+        raise ValueError("Unexpected lookup fixture")
+    rng = random.Random(76)
+    for key in rng.sample(range(1 << 30, 1 << 31), occupied - 768):
+        slot = (key * 2654435761 & 0xFFFFFFFF) >> 22
+        while table[slot * 2]:
+            slot = (slot + 1) & 1023
+        table[slot * 2 : slot * 2 + 2] = [key, key]
+    return data[:8] + struct.pack("<2048I", *table) + data[8 + 8192:]
+
+
+def trial(name, bins=None, blocks=None, original=None, extended=False, pinned=False,
+          words=None, occupied=None):
     data = (ROOT / "fixtures" / (name + ".bin")).read_bytes()
     expected = (ROOT / "fixtures" / (name + ".ref")).read_bytes()
+    if occupied is not None:
+        if name != "lookup" or occupied not in OCCUPANCIES:
+            raise ValueError(f"Invalid lookup occupancy {occupied}")
+        data = fill_table(data, occupied)
     if blocks is not None:
         # Keep both complete input planes, changing only the requested
         # prefix of independent results and the matching reference.
@@ -108,6 +133,11 @@ def trial(name, bins=None, blocks=None, original=None, extended=False, pinned=Fa
         # Keep the header and 16 coefficient words, change only the input.
         body = bytes(x % bins for x in data[8:-64])
         data = data[:8] + body + data[-64:]
+        if words is not None:
+            if name != "histogram" or not 1 <= words <= len(body) // 4:
+                raise ValueError(f"Invalid histogram length {words}")
+            data = data[:4] + struct.pack("<I", words) + data[8:]
+            body = body[: 4 * words]
         expected = struct.pack("<256I", *(body.count(i) for i in range(256)))
     folder = ROOT / {"q8": "cpp", "sad": "c"}.get(name, "native")
     paths = {label: folder / label for label in LABELS}
@@ -169,13 +199,14 @@ def sweep(path, trials, extended=False):
 
 
 # Compare every affected length with the worker before the regression.
-Q8_BOUNDARIES = (16, 17, *range(20, 32), 33, 255)
-PINNED = (20, 23, 26, 29, 30)
+Q8_BOUNDARIES = (*range(1, 9), 10, 14, 15, 16, 17, 20, 26, 29, 30, 33)
+PINNED = (1, 2, 3, 4, 6)
+HISTOGRAM_WORDS = (31, 32, 64, 96, 127, 128, 191, 256, 384, 511, 512)
 
 
 def extended_trials(path, original):
-    revision = "cab48ef"
-    source = Path(__file__).parent / "results/tails/control.json"
+    revision = "2d20763"
+    source = Path(__file__).parent / "results/halves/control.json"
     hashes = json.loads(source.read_text())["binaries"]
     for folder, label, name in (
         (original, revision, "previous"),
@@ -192,7 +223,7 @@ def pinned_trials(path, original):
     # All three workers inherit the same affinity from the runner.
     # Rotate first position equally often within each core.
     allowed = os.sched_getaffinity(0)
-    earlier = ("cab48ef", original, "cab48ef")
+    earlier = ("2d20763", original, "2d20763")
     try:
         with path.open("w") as stream:
             writer = csv.writer(stream, lineterminator="\n")
@@ -221,18 +252,54 @@ def lookup_trials(path):
         os.sched_setaffinity(0, allowed)
 
 
+def retry_trials(path, control):
+    # Match the optimized worker with only the retry count reverted.
+    digest = "1cb416761e179f265ab40ffe049843740dcf751ef3ebeb0d059145919d00c090"
+    if hashlib.sha256(control.read_bytes()).hexdigest() != digest:
+        raise ValueError("Unexpected 48-retry control")
+    data = (ROOT / "fixtures/lookup.bin").read_bytes()
+    expected = (ROOT / "fixtures/lookup.ref").read_bytes()
+    paths = {"previous": ROOT / "native/previous", "48": control, "ftftlc": ROOT / "native/ftftlc"}
+    allowed = os.sched_getaffinity(0)
+    try:
+        with path.open("w") as stream:
+            writer = csv.writer(stream, lineterminator="\n")
+            writer.writerow(["core", "workload", "compiler", "sample", "cpu_ns", *EVENTS])
+            for core in sorted(allowed):
+                os.sched_setaffinity(0, {core})
+                with ExitStack() as stack:
+                    measure = {
+                        k: stack.enter_context(worker(p, data, expected, 320_000_000))
+                        for k, p in paths.items()
+                    }
+                    # Each permutation occurs three times per core.
+                    for i in range(18):
+                        order = list(paths)
+                        if i % 2:
+                            order.reverse()
+                        for label in order[i % 3:] + order[:i % 3]:
+                            values = (f"{v:.6f}" for v in measure[label]())
+                            writer.writerow([core, "lookup", label, i + 1, *values])
+    finally:
+        os.sched_setaffinity(0, allowed)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--original",
         type=Path,
-        help="directory with the historical workers including cpp/cab48ef",
+        help="directory with the historical workers including cpp/2d20763",
     )
+    parser.add_argument("--retry-control", type=Path, help="run only the three-worker lookup test")
     args = parser.parse_args()
     if sys.platform != "linux" or platform.machine() != "aarch64":
         raise SystemExit("Run on 64-bit ARM Linux")
     dest = Path("build/rpi5-probes")
     dest.mkdir(exist_ok=True)
+    if args.retry_control:
+        retry_trials(dest / "lookup-verify.csv", args.retry_control)
+        return
     if args.original:
         control = Path(__file__).parent / "results/blocks/control.json"
         hashes = json.loads(control.read_text())["binaries"]
@@ -250,6 +317,12 @@ def main():
         extended_trials(dest / "boundaries.csv", args.original)
         pinned_trials(dest / "cores.csv", args.original)
     lookup_trials(dest / "lookup-cores.csv")
+    with (dest / "lookup-density.csv").open("w") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(["occupied", "workload", "compiler", "sample", "cpu_ns", *EVENTS])
+        for occupied in OCCUPANCIES:
+            for row in trial("lookup", occupied=occupied):
+                writer.writerow([occupied, *row])
     with (dest / "probes.csv").open("w") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(["workload", "compiler", "sample", "cpu_ns", *EVENTS])
@@ -260,6 +333,13 @@ def main():
         writer.writerow(["active_bins", "schedule", "sample", "cpu_ns", *EVENTS])
         for bins in (256, 128, 64, 32, 16, 8, 4, 2, 1):
             writer.writerows(trial("histogram", bins))
+    with (dest / "histogram-lengths.csv").open("w") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(["words", "active_bins", "schedule", "sample", "cpu_ns", *EVENTS])
+        for words in HISTOGRAM_WORDS:
+            for bins in (256, 8, 2, 1):
+                for row in trial("histogram", bins=bins, words=words):
+                    writer.writerow([words, *row])
     sweep(dest / "lengths.csv", [(SWEEP, None)])
     with (dest / "extended.csv").open("w") as stream:
         writer = csv.writer(stream, lineterminator="\n")

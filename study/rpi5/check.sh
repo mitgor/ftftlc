@@ -45,9 +45,10 @@ for profile in rpi5 rpi5+nodotprod+nocrc+nolse; do
         grep -qw casal "$d/runtime.c.s"
         grep -qw crc32x "$d/check.c.s"
         grep -qw usubl2 "$d/kernels.cpp.s"
-        # Independent 32-byte blocks alternate SDOT destinations.
-        awk '$3 == "sdot" { r[++n]=$4; if (n==4) exit }
-             END { if (n!=4 || r[1]==r[2] || r[1]!=r[3] || r[2]!=r[4]) exit 1 }' "$d/kernels.cpp.s"
+        # The single-block exit uses one accumulator, then the two-block
+        # exit alternates SDOT destinations across independent blocks.
+        awk '$3 == "sdot" { r[++n]=$4; if (n==6) exit }
+             END { if (n!=6 || r[1]!=r[2] || r[3]==r[4] || r[3]!=r[5] || r[4]!=r[6]) exit 1 }' "$d/kernels.cpp.s"
         # A76 interleaves four independent SAD accumulators twice per group.
         awk '$3 == "uabd" { diff++ }
              $3 == "udot" { r[++n]=$4; if (n==8) exit }

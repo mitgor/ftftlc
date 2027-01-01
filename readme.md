@@ -8,9 +8,9 @@
 
 On the Pi running 64-bit Linux, on Apple Silicon macOS or on Linux x86-64, run `sh build.sh --rpi5` and then `build/ftftlc-rpi5 -O3 hello.c -o hello`. Run the resulting ARM64 Linux executable on the Pi. The [Cortex-A76 guide](study/rpi5/README.md) covers the native driver, NEON scheduling, feature overrides and all 15 correctness checks.
 
-On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC at `5945a47` had the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup was **1.85×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload.
+On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC at `7b83fe5` had the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup was **1.85×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload.
 
-In the [three-way Q8 comparison](study/rpi5/results/latest/summary.md#q8-at-20-to-30-blocks-and-nearby-lengths), every length from 20 through 30 blocks took fewer cycles than both earlier builds. The reduction ranged from 2.86% to 6.45% against `2d20763` and from 0.55% to 3.54% against `cab48ef`, before the regression. In the [full-size paired comparison](study/rpi5/results/latest/summary.md#effect-of-the-cortex-a76-optimizations), median CPU time fell by 0.68% for Q8 dot and 0.52% for histogram. SAD was flat and lookup took 0.48% longer. The [Cortex-A76 guide](study/rpi5/README.md#q8-at-20-to-30-blocks) describes the short-input tradeoffs.
+In the [three-way Q8 comparison](study/rpi5/results/latest/summary.md#short-q8-inputs-and-selected-longer-lengths), two blocks fell from 11.00 to 9.50 cycles per call and six from 20.01 to 18.38. Both beat the pre-regression worker. Some longer inputs slowed down, including 29 blocks (+2.73% against the push). In the [full-size paired run](study/rpi5/results/latest/summary.md#effect-of-the-cortex-a76-optimizations), lookup took 1.71% longer. Histogram, SAD and Q8 each changed by less than 0.12%. The [Cortex-A76 guide](study/rpi5/README.md#q8-pairs-and-short-histograms) describes the length and distribution tests.
 
 ## Standard native benchmarks
 
