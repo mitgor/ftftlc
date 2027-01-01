@@ -199,16 +199,16 @@ def byte_control():
     for key in ("binaries", "compilers"):
         assert control[key]["ftftlc"] == plain[key]["ftftlc"]
     assert control["binaries"]["previous"] == {
-        "c": "bfe3bc24aafc6e67add4c9028365cf8a9c74c3d0c7e88c26049d470846a0b486",
-        "cpp": "51712ccbe75fb17f67e5013857bd00e7506c5b2d09b50d70d3bf4d53a9cba7af",
+        "c": "7d5aa7c1c1bbace448e6219c8055adaf49bae3c175131854ab74b0759a0d681b",
+        "cpp": "b52918c34292a8d5688b757591ec3e92789d73d24d1c259c944fc949290e3710",
     }
     rows = windows_bytes(control, read("byte-control-trace"), ("previous", "ftftlc"))
     lines = [
         "## Windows byte loops before and after",
         "",
-        "In a [separate run](byte-control.json), the PR #9 and new FTFTLC workers ran together on the same fixtures. Each measured interval lasted at least two CPU seconds. The [instruction estimates](byte-control-trace.json) come from separate DynamoRIO runs on those binaries. See the [x64 assembly study](../packed.md) for each change.",
+        "In a [separate run](byte-control.json), the PR #11 and new FTFTLC workers ran together on the same fixtures. Each measured interval lasted at least two CPU seconds. The [instruction estimates](byte-control-trace.json) come from separate DynamoRIO runs on those binaries. See the [x64 assembly study](../packed.md) for each change.",
         "",
-        "| Workload | PR #9 µs | New µs | CPU time change | PR #9 instructions | New instructions |",
+        "| Workload | PR #11 µs | New µs | CPU time change | PR #11 instructions | New instructions |",
         "|---|---:|---:|---:|---:|---:|",
     ]
     for name, row in rows.items():
@@ -229,7 +229,7 @@ def byte_control():
         "",
         "We [repeated both NGINX tasks](nginx-repeat.json) on the same binaries to check how stable the timing differences were. MAD is the median absolute deviation relative to the median. Both runs are shown.",
         "",
-        "| Workload | Run | PR #9 µs | MAD | New µs | MAD | CPU time change |",
+        "| Workload | Run | PR #11 µs | MAD | New µs | MAD | CPU time change |",
         "|---|---|---:|---:|---:|---:|---:|",
     ]
     for name, row in repeat["results"].items():
@@ -287,7 +287,7 @@ def avx2_comparison(standard):
         "",
         "![Default and AVX2 timings on Windows](avx2.svg)",
         "",
-        "In a [second run](avx2.json), Clang and GCC used `-O3 -mavx2 -mbmi2`. FTFTLC and FTLC used the same executables as above. All four were timed again with the [same schedule](../avx2.py). FTFTLC still dispatched to AVX-VNNI for Q8. The next comparison tests Clang and GCC with AVX-VNNI enabled. See the [x64 assembly study](../packed.md) for the differences between the loops.",
+        "In a [second run](avx2.json), Clang and GCC used `-O3 -mavx2 -mbmi2`. FTFTLC and FTLC used the same executables as above. All four were timed again with the [same schedule](../avx2.py). FTFTLC still dispatched to AVX-512 VNNI for Q8. The next comparison enables both widths of VNNI for Clang and GCC. See the [x64 assembly study](../packed.md) for the differences between the loops.",
         "",
     ]
     for key, label, fmt in (
@@ -305,12 +305,19 @@ def q8_dispatch():
     run = read("q8-dispatch")
     for key in ("sources", "compilers", "os", "cpu"):
         assert run[key] == plain[key]
-    flags = ["-O3", "-mavx2", "-mbmi2", "-mavxvnni"]
+    flags = [
+        "-O3", "-mavx2", "-mbmi2", "-mavxvnni",
+        "-mavx512f", "-mavx512bw", "-mavx512vl", "-mavx512vnni",
+    ]
     assert run["flags"] == dict(
-        ftftlc=["-O3"], fallback=["-O3", "-mno-avxvnni"], clang=flags, gcc=flags
+        ftftlc=["-O3"],
+        vex=["-O3", "-mno-avx512f"],
+        fallback=["-O3", "-mno-avxvnni"],
+        clang=flags,
+        gcc=flags,
     )
     assert run["binaries"]["ftftlc"] == plain["binaries"]["ftftlc"]["cpp"]
-    assert len(set(run["binaries"].values())) == 4
+    assert len(set(run["binaries"].values())) == 5
     assert set(run["results"]) == {"q8"}
     assert (
         set(run["results"]["q8"])
@@ -328,12 +335,12 @@ def q8_dispatch():
     lines = [
         "## Windows Q8 instruction sets",
         "",
-        "An [additional run](q8-dispatch.json) on the same 256 blocks compares the default FTFTLC executable with its AVX2 fallback. Clang and GCC could use AVX-VNNI in this run. The [controller](../q8_dispatch.py) uses the same warmup, sample duration and instruction counter as the standard run.",
+        "An [additional run](q8-dispatch.json) on the same 256 blocks compares the default FTFTLC executable with the 256-bit AVX-VNNI and AVX2 paths. Clang and GCC could use both AVX-VNNI and AVX-512 VNNI in this run. The [controller](../q8_dispatch.py) uses the same warmup, sample duration and instruction counter as the standard run.",
         "",
         "| Driver | Flags | CPU ns | MAD | Estimated instructions |",
         "|---|---|---:|---:|---:|",
     ]
-    for cc in ("ftftlc", "fallback", "clang", "gcc"):
+    for cc in ("ftftlc", "vex", "fallback", "clang", "gcc"):
         pairs = run["totals"][cc]
         count = median((b - a) / 256 for a, b in pairs)
         trace = {
@@ -344,7 +351,7 @@ def q8_dispatch():
         }
         assert run["results"]["q8"][cc]["max_error"] == 0
         row = native.summarize(run, "q8", cc, trace)
-        title = "FTFTLC" if cc == "fallback" else COMPILERS[cc]
+        title = "FTFTLC" if cc in ("fallback", "vex") else COMPILERS[cc]
         options = " ".join(run["flags"][cc])
         lines.append(
             f"| {title} | `{options}` | {1000 * row['cpu_us']:.2f} | {row['cpu_mad_pct']:.2f}% | {count:,.0f} |"
@@ -575,7 +582,7 @@ def main():
         "",
         "[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_pair/run.json) · [Windows instruction traces](trace.json)",
         "",
-        "The first ten Windows tasks use the original worker, which was byte-identical across PR #9 and PR #10. The five additional tasks use separate C and C++ workers. All 15 Apple tasks ran alongside the PR #10 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_pair/README.md) includes the raw batches, timing including migrations, and the control build. All 15 Windows workloads were rerun on the Ryzen 9 9950X3D. The [x64 assembly study](../packed.md) explains the separate comparison with PR #9. FTFTLC selected AVX-VNNI at runtime for Q8 on this CPU. See the [Q8 comparison](#windows-q8-instruction-sets) for alternative target flags.",
+        "The first ten Windows tasks use the original worker, which was byte-identical in PR #11 and the new build. The five additional tasks use separate C and C++ workers. All 15 Apple tasks ran alongside the PR #10 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_pair/README.md) includes the raw batches, timing including migrations, and the control build. All 15 Windows workloads were rerun on the Ryzen 9 9950X3D. The [x64 assembly study](../packed.md) explains the separate comparison with PR #11. FTFTLC selected AVX-512 VNNI at runtime for Q8 on this CPU. See the [Q8 comparison](#windows-q8-instruction-sets) for alternative target flags.",
         "",
         "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple comparisons and raw batches](../../apple_pair/results.md) · [Final Apple rebuild](../../apple_pair/rebuild.json)",
         "",
@@ -709,7 +716,7 @@ def main():
     ]
     save(D / "summary.md", "\n".join(lines) + "\n")
     print(
-        "Verified 120 native results, 15 Apple controls, 5 historical Apple controls, 14 Windows byte controls, 40 AVX2 results, 4 Q8 dispatch results, 138 Windows instruction estimates, 4 controls and 48 additional measurements."
+        "Verified 120 native results, 15 Apple controls, 5 historical Apple controls, 14 Windows byte controls, 40 AVX2 results, 5 Q8 dispatch results, 139 Windows instruction estimates, 4 controls and 48 additional measurements."
     )
 
 

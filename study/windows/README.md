@@ -2,11 +2,11 @@
 
 [Results](results/summary.md) · [CPU chart](results/cpu_us.svg) · [Instruction chart](results/instructions.svg) · [CSV](results/native.csv) · [Windows samples](results/windows.json) · [Instruction estimates](results/trace.json) · [Apple measurements](../apple_pair/README.md)
 
-The [current x64 assembly study](packed.md) shows runtime dispatch for signed byte dot products, 32-pixel AVX2 filters and paired cursor updates for URI escaping. The [earlier AVX2 study](simd.md) describes the fallback used on processors without AVX-VNNI. The [original study](bytes.md) covers header hashing and block SAD.
+The [current x64 assembly study](packed.md) shows how the compiler reduces eight signed byte dot products, moves AVX2 coefficients outside the row loop and advances a pointer directly for URI escaping. The [earlier AVX2 study](simd.md) describes the fallback used on processors without AVX-VNNI. The [original study](bytes.md) covers header hashing and block SAD.
 
-All 15 Windows rows were measured again at plain `-O3` on a Ryzen 9 9950X3D. A [separate comparison with PR #9](results/summary.md#windows-byte-loops-before-and-after) covers the five tasks in the two changed executables. The [ten-task worker](../../benchmarks/native10/worker.c) compiled by FTFTLC still matches 0.2 byte for byte. The [final smoke test](results/rebuild.json) verified the hashes of all three FTFTLC workers. Its short samples are excluded from the timing tables.
+All 15 Windows rows were measured again at plain `-O3` on a Ryzen 9 9950X3D. A [separate comparison with PR #11](results/summary.md#windows-byte-loops-before-and-after) covers the five tasks in the two changed executables. The [ten-task worker](../../benchmarks/native10/worker.c) compiled by FTFTLC still matches 0.2 byte for byte. The [final smoke test](results/rebuild.json) verified the hashes of all three FTFTLC workers. Its short samples are excluded from the timing tables.
 
-FTFTLC and FTLC require AVX2 and BMI2. FTFTLC automatically selected AVX-VNNI for Q8 on this CPU. The [AVX2 comparison](results/summary.md#windows-avx2-comparison) enables AVX2 and BMI2 for Clang and GCC. The [Q8 comparison](results/summary.md#windows-q8-instruction-sets) gives both compilers AVX-VNNI as well and includes FTFTLC with that path disabled. The older lookup and decimal control and input sensitivity runs below are from [0.2](https://github.com/mitgor/ftftlc/tree/v0.2.0/study/windows/results).
+FTFTLC and FTLC require AVX2 and BMI2. FTFTLC automatically selected AVX-512 VNNI for Q8 on this CPU. The [AVX2 comparison](results/summary.md#windows-avx2-comparison) enables AVX2 and BMI2 for Clang and GCC. The [Q8 comparison](results/summary.md#windows-q8-instruction-sets) also enables AVX-VNNI and AVX-512 VNNI for both compilers. It measures the default FTFTLC worker and each narrower variant. The older lookup and decimal control and input sensitivity runs below are from [0.2](https://github.com/mitgor/ftftlc/tree/v0.2.0/study/windows/results).
 
 ## What changed in 0.2
 
@@ -183,7 +183,7 @@ Follow the [Apple build, timing and control steps](../apple_pair/README.md#measu
 
 ### Windows
 
-Use the same generated `build/codec.c` and `build/native10/fixtures` as on macOS. Put the pinned upstream bootstrap at `ftlc.exe` in the scratch checkout and unpack the exact toolchains in the paths described above. The controller expects the new driver at the checkout root. To reproduce the two-worker control, first build [PR #9](https://github.com/mitgor/ftftlc/tree/2ca40f0) in a separate checkout with the same bootstrap. Save its driver here as `build/before10.exe`.
+Use the same generated `build/codec.c` and `build/native10/fixtures` as on macOS. Put the pinned upstream bootstrap at `ftlc.exe` in the scratch checkout and unpack the exact toolchains in the paths described above. The controller expects the new driver at the checkout root. To reproduce the two-worker control, first build [PR #11](https://github.com/mitgor/ftftlc/tree/b8d0262) in a separate checkout with the same bootstrap. Save its driver here as `build/before12.exe`.
 
 ```powershell
 ./build-windows.ps1 -Bootstrap ./ftlc.exe -Compile @('-O3','study/windows/verify.c','-o','build/verify.exe')
@@ -196,14 +196,14 @@ python study/cycles/measure.py --labels ftftlc ftlc clang gcc --names lookup dec
 python study/cycles/trace_windows.py
 python benchmarks/standard.py --names q8 sobel sad nginx_hash nginx_escape
 Copy-Item build/standard/run.json build/plain.json -Force
-python benchmarks/standard.py --labels ftftlc --previous build/before10.exe --names q8 sobel sad nginx_hash nginx_escape
+python benchmarks/standard.py --labels ftftlc --previous build/before12.exe --names q8 sobel sad nginx_hash nginx_escape
 Copy-Item build/standard/run.json build/standard/byte-control.json -Force
 Copy-Item build/plain.json build/standard/run.json -Force
 python study/windows/trace_compute.py
 python study/windows/trace_compute.py --control
 python study/windows/avx2.py
 python study/windows/recheck.py
-# On CPUs with AVX-VNNI
+# On CPUs with both AVX-VNNI and AVX-512 VNNI
 python study/windows/q8_dispatch.py
 python benchmarks/standard.py --smoke --labels ftftlc
 llvm-mingw-20261215-ucrt-x86_64/bin/llvm-objdump.exe -d --no-show-raw-insn build/cycles/ftftlc.exe
