@@ -7282,25 +7282,29 @@ class FuncGen : public FuncAlloc<FuncGen> {
         finish(i, d);
     }
 
-    // Replicate the same lane-local shuffle and four qword masks as
-    // the AVX2 path. Only the guarded self loop uses these registers.
+    // Broadcast four arithmetic masks and two foreground shuffles
+    // from one 64-byte table. These registers are private to the wide loop.
     void emit_blend_setup(Inst* i) {
-        at_addr(i->ops[0], GTmp, [&](const Mem& m) { a_.vmovdqu64_rm(ZMM16, m); });
-        Reg masks = get_gpr(i->ops[1], GTmp);
+        Reg masks = get_gpr(i->ops[0], GTmp);
         for (int k = 0; k < 4; ++k)
             a_.evex_rm(2, 1, 0x59, ZMM17 + k, 0, Mem{masks, NoReg, 1, 8 * k}, 2, true, 8);
+        for (int k = 0; k < 2; ++k)
+            a_.evex_rm(2, 1, 0x5a, ZMM16 + 5 * k, 0, Mem{masks, NoReg, 1, 32 + 16 * k}, 2, false, 16);
     }
 
     void emit_blend(Inst* i) {
         constexpr int fg = ZMM16 + 6, bg = fg + 1, lo = bg + 1, hi = lo + 1;
         for (int k : {0, 1})
-            at_addr(i->ops[k], GTmp, [&](const Mem& m) { a_.vmovdqu64_rm(Reg(fg + k), m); });
+            at_addr(i->ops[k], GTmp, [&](const Mem& m) {
+                a_.evex_rm(1, 1, 0xef, fg + k, ZMM16 + 2, m, 2, false, 64); // center both inputs
+            });
         for (int pair : {lo, hi}) {
+            // Shuffle directly from the centered foreground, independently
+            // of the background load and the byte interleave.
             int alpha = pair + 2;
-            a_.evex_rr(1, 1, pair == lo ? 0x60 : 0x68, pair, fg, bg, 2); // unpack bytes
-            a_.evex_rr(2, 1, 0x00, alpha, pair, ZMM16, 2); // vpshufb
+            a_.evex_rr(2, 1, 0x00, alpha, fg, pair == lo ? ZMM16 : ZMM16 + 5, 2);
+            a_.evex_rr(1, 1, pair == lo ? 0x60 : 0x68, pair, fg, bg, 2);
             a_.evex_rr(1, 1, 0xef, alpha, alpha, ZMM17, 2);
-            a_.evex_rr(1, 1, 0xef, pair, pair, ZMM16 + 2, 2);
             a_.evex_rr(2, 1, 0x04, pair, alpha, pair, 2); // vpmaddubsw
             a_.evex_rr(1, 1, 0xef, pair, pair, ZMM16 + 3, 2);
             a_.evex_rr(1, 1, 0xe4, pair, pair, ZMM16 + 4, 2); // vpmulhuw
