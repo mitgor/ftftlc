@@ -46,15 +46,14 @@ See the earlier [Q8 results at ten lengths](benchmarks/apple/q8-tail/README.md),
 
 ### Windows x64
 
-On the Ryzen 9 9950X3D, FTFTLC recorded the lowest median process CPU time and estimated instruction count on **15 of 15 inputs** at plain `-O3` against FTLC, Clang and GCC. Block SAD was effectively tied with FTLC at 47.52 versus 47.72 ns. Build from source for these [Windows optimizations](study/windows/packed.md).
+On the Ryzen 9 9950X3D, FTFTLC recorded the lowest median process CPU time and estimated instruction count on **15 of 15 workloads** against FTLC 0.5.9, Clang 23.1.8 and GCC 16.2 at plain `-O3`. Block SAD was effectively tied with FTLC at 47.58 versus 47.85 ns. Build from source for the [Windows x64 changes](study/windows/blend.md).
 
-Times below come from the four-compiler run. Percentages come from a [separate comparison with PR #15](study/windows/results/summary.md#windows-byte-loops-before-and-after) on the same fixtures.
+* **Alpha compositing** took 0.2185 µs per 2,048 pixels versus 1.4899 µs for Clang and 3.7589 µs for GCC. The AVX2 loop blends eight pixels in 23 instructions with exact integer rounding.
+* **Lookup** took 1.7906 µs per 2,048 queries versus 2.3528 µs for Clang and 2.5328 µs for GCC. Four independent retry offsets shorten the address dependency chain while preserving the exit checks.
 
-* **Q8** took 53.78 ns per 256 blocks. Keeping the signed correction constants and lane order in registers reduced CPU time by 8.82% and estimated instructions by 6.58%.
-* **Sobel** took 0.2004 µs for both gradients of a 64 × 64 image. Starting the widening loads together and addressing the interleave table directly reduced CPU time by 5.22% and estimated instructions by 4.33%.
-* **NGINX escaping** took 0.3888 µs per 8 KiB. Reusing the byte selectors and finishing complete vectors without a scalar tail reduced CPU time by 22.46% and estimated instructions by 28.06%. The constant table shrank from 1,024 to 448 bytes.
+In a [separate comparison with PR #17](study/windows/results/summary.md#windows-compositing-and-lookup), CPU time fell by 68.56% for compositing and 10.73% for standard lookup. Estimated instructions fell by 63.73% and 0.96%, respectively. The [earlier byte loop study](study/windows/packed.md) covers Q8, Sobel and NGINX escaping. Their executables are unchanged.
 
-FTFTLC and FTLC require AVX2 and BMI2 on x64. This Ryzen also supports the AVX-512 paths that FTFTLC selects at runtime. See the [Zen 5 comparison](study/windows/results/summary.md#windows-zen-5-comparison) for Clang and GCC with `-march=znver5` and an additional FTFTLC worker forced to AVX2. The [Q8 instruction set comparison](study/windows/results/summary.md#windows-q8-instruction-sets) measures all three FTFTLC paths. The [five-task AVX2 comparison](study/windows/results/summary.md#windows-avx2-comparison) enables AVX2 and BMI2 for Clang and GCC.
+FTFTLC and FTLC require AVX2 and BMI2 on x64. This Ryzen also supports the AVX-512 paths that FTFTLC selects at runtime. See the earlier [Zen 5 comparison](study/windows/results/summary.md#windows-zen-5-comparison) for Clang and GCC with `-march=znver5` and an additional FTFTLC worker forced to AVX2. The [Q8 instruction set comparison](study/windows/results/summary.md#windows-q8-instruction-sets) measures all three FTFTLC paths. The [five-task AVX2 comparison](study/windows/results/summary.md#windows-avx2-comparison) enables AVX2 and BMI2 for Clang and GCC.
 
 Each chart row has its own scale. The Windows data combine [ten native tasks](study/windows/results/windows.json) and [five byte workloads](study/windows/results/compute.json). Each M4 Max sample includes at least two CPU seconds from batches with 99% or more of their instructions on performance cores. The [final Apple rebuild](study/apple_extended/rebuild.json) verified the hashes of all three timed FTFTLC executables.
 
@@ -89,21 +88,21 @@ Each result is median process CPU time in **µs per complete task**. Lower is be
 <!-- windows-native -->
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **4.604** | 15.676 | 11.074 | 4.817 |
-| FIR | **1.293** | 8.964 | 6.336 | 11.051 |
-| Fluid | **13.423** | 18.571 | 20.676 | 19.199 |
-| JSON scan | **3.012** | 9.675 | 7.264 | 7.068 |
-| Lookup | **1.999** | 2.588 | 2.356 | 2.528 |
-| Decimal | **1.900** | 6.234 | 4.962 | 5.687 |
-| Histogram | **2.220** | 3.052 | 2.583 | 2.580 |
-| Gzip | **70.481** | 130.208 | 119.617 | 106.377 |
-| Composite | **0.681** | 3.871 | 1.469 | 3.686 |
-| Varints | **2.113** | 4.073 | 3.303 | 5.142 |
-| Q8 dot | **0.0538** | 0.2403 | 0.4891 | 0.3444 |
-| Sobel | **0.2004** | 2.9660 | 2.9706 | 3.0935 |
-| Block SAD | **0.0475** | 0.0477 | 0.4404 | 0.0949 |
-| NGINX hash | **1.0950** | 2.9879 | 2.6329 | 2.7298 |
-| NGINX escape | **0.3888** | 2.7112 | 2.8021 | 3.2097 |
+| Heapsort | **4.592** | 15.674 | 11.048 | 4.800 |
+| FIR | **1.292** | 8.972 | 6.313 | 11.037 |
+| Fluid | **13.417** | 18.571 | 20.646 | 19.191 |
+| JSON scan | **3.009** | 9.682 | 7.265 | 7.054 |
+| Lookup | **1.791** | 2.599 | 2.353 | 2.533 |
+| Decimal | **1.898** | 6.243 | 4.956 | 5.683 |
+| Histogram | **2.213** | 3.055 | 2.577 | 2.574 |
+| Gzip | **71.048** | 129.895 | 119.825 | 106.638 |
+| Composite | **0.218** | 3.926 | 1.490 | 3.759 |
+| Varints | **2.103** | 4.089 | 3.291 | 5.110 |
+| Q8 dot | **0.0537** | 0.2395 | 0.4922 | 0.3444 |
+| Sobel | **0.2002** | 2.9574 | 2.9779 | 3.1162 |
+| Block SAD | **0.0476** | 0.0478 | 0.4294 | 0.0949 |
+| NGINX hash | **1.0985** | 2.9904 | 2.6320 | 2.7374 |
+| NGINX escape | **0.3870** | 2.7080 | 2.8056 | 3.2046 |
 <!-- windows-native -->
 
 [See dynamic instructions on both hosts](study/windows/results/instructions.svg) and [download all measurements](study/windows/results/native.csv), including wall time, variability, scheduling share and Apple performance-core share. Windows cycle units come from the OS. Its instruction counts come from separate DynamoRIO runs. The Mac had substantial concurrent load. See the [additional Windows inputs](study/windows/results/summary.md#additional-windows-inputs) for heap size, key distribution and input order effects.

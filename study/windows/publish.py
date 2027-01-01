@@ -5,7 +5,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
-from statistics import median
+from statistics import geometric_mean, median
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -192,9 +192,97 @@ def windows_bytes(run, trace, labels=COMPILERS, names=COMPUTE):
     return data
 
 
+def blend_report(rows):
+    path = D.parent / "blend.md"
+    marker = "<!-- measured-windows -->"
+    before, _, after = path.read_text().split(marker)
+    lines = [
+        "",
+        "Each call processes 2,048 pixels or 2,048 queries. The four single-threaded workers ran concurrently on a Ryzen 9 9950X3D. Times are median process CPU time per call. Instruction estimates come from separate DynamoRIO runs on the same executables.",
+        "",
+        "| Metric | FTFTLC | FTLC | Clang | GCC |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    for name in ("composite", "lookup"):
+        for key, unit, fmt in (("cpu_us", "µs", ".5f"), ("instructions", "instructions", ",.0f")):
+            cells = [f"{rows[name][cc][key]:{fmt}}" for cc in COMPILERS]
+            lines.append(f"| {TITLES[name]}, {unit} | " + " | ".join(cells) + " |")
+    lines += [
+        "",
+        "Across all 15 workloads, the geometric mean of each compiler's CPU time divided by FTFTLC's was "
+        + ", ".join(
+            f"{geometric_mean(r[cc]['cpu_us'] / r['ftftlc']['cpu_us'] for r in rows.values()):.2f}× for {COMPILERS[cc]}"
+            for cc in ("ftlc", "clang", "gcc")
+        )
+        + ". Each workload has equal weight. These ratios apply to this machine, compiler flags and resident inputs.",
+        "",
+    ]
+    save(path, marker.join([before, "\n".join(lines), after]))
+
+
+def blend_control(windows):
+    control = read("blend-control")
+    labels = ("baseline", "ftftlc")
+    cases = {
+        "composite": "Composite",
+        "lookup": "Lookup, 75% full",
+        "lookup-256": "Lookup, 25% full",
+        "lookup-896": "Lookup, 87.5% full",
+    }
+    assert control["binaries"] == {
+        "ftftlc": windows["binaries"]["ftftlc"],
+        "baseline": "ff58c696492d3e359fb06262cd1a70a723b9db6303a895e4406f1fb100212c3f",
+    }
+    asm = (D.parent / "blend.asm").read_text()
+    for digest in (*windows["binaries"].values(), control["binaries"]["baseline"]):
+        assert digest in asm
+    assert set(control["results"]) == set(cases)
+    assert set(control["trace"]) == set(labels)
+    assert set(control["sources"]) == {
+        name + ext for name in cases for ext in (".bin", ".ref")
+    }
+    for label in labels:
+        assert set(control["trace"][label]["results"]) == set(cases)
+    lines = [
+        "## Windows compositing and lookup",
+        "",
+        "The [merged PR #17](https://github.com/mitgor/ftftlc/commit/a2e6789) and current FTFTLC workers ran together in a [separate two-process comparison](blend-control.json). Each worker warmed up for three CPU seconds and ran ten intervals of at least two CPU seconds each. Changes use unrounded medians within this run. Negative values mean less work or time.",
+        "",
+        "The standard lookup has 75% hits. Both [additional fixtures](../probes.py) have 50% hits. All three use 2,048 queries and 1,024 slots. Compare the two builds within a row. See the [x64 assembly and checks](../blend.md).",
+        "",
+        "| Workload | PR #17 µs | Current µs | Time change | PR #17 instructions | Current instructions | Count change |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    extra = read("probes")["inputs"]
+    # Reference words generated independently from the fixed seed in probes.py.
+    refs = {
+        "lookup-256": "15e119749bdd18c424440a8aadb81d4eb0138e437a614e760369d06ff41b7aa8",
+        "lookup-896": "3b15d585ca08709683ed29fcc45b26d7f4965c1b9bd2e05d3fec1dda65e86817",
+    }
+    for name, title in cases.items():
+        assert set(control["results"][name]) == set(labels)
+        if name in ORDER:
+            for ext in (".bin", ".ref"):
+                path = name + ext
+                assert control["sources"][path] == windows["sources"][path]
+        else:
+            assert control["sources"][name + ".bin"] == extra[name]
+            assert control["sources"][name + ".ref"] == refs[name]
+        old, new = (
+            native.summarize(control, name, cc, control["trace"]) for cc in labels
+        )
+        a, b = old["cpu_us"], new["cpu_us"]
+        x, y = old["instructions"], new["instructions"]
+        lines.append(
+            f"| {title} | {a:.4f} | {b:.4f} | {100*(b/a-1):+.2f}% | "
+            f"{x:,.0f} | {y:,.0f} | {100*(y/x-1):+.2f}% |"
+        )
+    return lines + [""]
+
+
 def byte_control():
     control = read("byte-control")
-    plain = read("compute")
+    plain = read("pr16-compute")
     for key in ("cpu", "os", "flags", "smoke", "workers", "sources"):
         assert control[key] == plain[key]
     for key in ("binaries", "compilers"):
@@ -213,7 +301,9 @@ def byte_control():
     lines = [
         "## Windows byte loops before and after",
         "",
-        "In a [separate run](byte-control.json), [PR #15](https://github.com/mitgor/ftftlc/commit/3d0c618) and the new build ran together on the same fixtures. Each measured interval lasted at least two CPU seconds. The [instruction estimates](byte-control-trace.json) come from separate DynamoRIO runs on those binaries. See the [x64 assembly study](../packed.md) for each change.",
+        "The following byte loop, AVX2, Zen 5 and Q8 studies use the [PR #16 measurements](pr16-compute.json) and [traces](pr16-compute-trace.json). The C and C++ workers match the current Windows build byte for byte. The four-compiler tables above use fresh timings and traces.",
+        "",
+        "In a [separate run](byte-control.json), [PR #15](https://github.com/mitgor/ftftlc/commit/3d0c618) and PR #16 ran together on the same fixtures. Each measured interval lasted at least two CPU seconds. The [instruction estimates](byte-control-trace.json) come from separate DynamoRIO runs on those binaries. See the [x64 assembly study](../packed.md) for each change.",
         "",
         "| Workload | PR #15 µs | New µs | CPU time change | PR #15 instructions | New instructions |",
         "|---|---:|---:|---:|---:|---:|",
@@ -262,8 +352,9 @@ def byte_control():
     return lines + [""]
 
 
-def avx2_comparison(standard):
-    plain = read("compute")
+def avx2_comparison():
+    plain = read("pr16-compute")
+    standard = windows_bytes(plain, read("pr16-compute-trace"))
     run = read("avx2")
     for key in ("sources", "compilers", "workers", "os", "cpu"):
         assert run[key] == plain[key]
@@ -317,7 +408,7 @@ def avx2_comparison(standard):
 
 def zen5_comparison():
     run = read("zen5")
-    plain = read("compute")
+    plain = read("pr16-compute")
     names = ("q8", "sobel", "nginx_escape")
     for key in ("sources", "compilers", "os", "cpu"):
         assert run[key] == plain[key]
@@ -355,7 +446,7 @@ def zen5_comparison():
 
 
 def q8_dispatch():
-    plain = read("compute")
+    plain = read("pr16-compute")
     run = read("q8-dispatch")
     for key in ("sources", "compilers", "os", "cpu"):
         assert run[key] == plain[key]
@@ -605,6 +696,13 @@ def main():
     check = read("rebuild")
     assert check["smoke"] and check["flags"] == ["-O3"]
     five = read("compute")
+    archived_five = read("pr16-compute")
+    for key in ("sources", "workers", "flags"):
+        assert five[key] == archived_five[key]
+    assert five["binaries"]["ftftlc"] == archived_five["binaries"]["ftftlc"]
+    assert windows["versions"] == {
+        cc: five["compilers"][cc]["version"] for cc in COMPILERS
+    }
     assert check["compilers"]["ftftlc"] == five["compilers"]["ftftlc"]
     assert check["binaries"]["ftftlc"] == dict(
         five["binaries"]["ftftlc"], native=windows["binaries"]["ftftlc"]
@@ -622,6 +720,7 @@ def main():
             cc: native.summarize(windows, name, cc, traces) for cc in COMPILERS
         }
     data["windows"].update(compute)
+    blend_report(data["windows"])
     _, historical = apple_rerun()
     data["apple"], controls = apple_release()
     header = True
@@ -645,7 +744,9 @@ def main():
         "",
         "[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_extended/run.json) · [Windows instruction traces](trace.json)",
         "",
-        "The 15 workloads are unchanged. The Mac results use the [Apple ARM64 update](https://github.com/mitgor/ftftlc/commit/2dedd62f7bc7b2811d4a798c6adfd3908a9eebd6). Windows uses [the x64 update](https://github.com/mitgor/ftftlc/commit/1c001ae) built after PR #15. The first ten tasks use one worker and the other five use separate C and C++ workers. All 15 Apple tasks ran alongside the PR #16 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_extended/README.md) includes the raw batches, timing including migrations, and the control build. The Windows numbers come from the PR #16 run on the Ryzen 9 9950X3D. The [x64 assembly study](../packed.md) explains the separate comparison with PR #15. The Ryzen selected the wide paths for Q8, Sobel and NGINX escaping. See the [Zen 5 run](#windows-zen-5-comparison) for architecture-specific Clang and GCC flags. See the [Q8 comparison](#windows-q8-instruction-sets) for alternative target flags.",
+        "All four compilers ran the same 15 workloads at plain `-O3` on a Ryzen 9 9950X3D with [this Windows x64 build](https://github.com/mitgor/ftftlc/commit/c9352ab). One executable covers the original ten tasks. Two more cover the five C and C++ kernels. The [assembly study](../blend.md) explains the [separate comparison with PR #17](#windows-compositing-and-lookup). FTFTLC and FTLC require AVX2 and BMI2. Clang and GCC use their default targets. See the earlier [Zen 5](#windows-zen-5-comparison) and [Q8](#windows-q8-instruction-sets) runs for other flags.",
+        "",
+        "The Mac results use the [Apple ARM64 update](https://github.com/mitgor/ftftlc/commit/2dedd62f7bc7b2811d4a798c6adfd3908a9eebd6). All 15 Apple tasks ran alongside the PR #16 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_extended/README.md) includes the raw batches, timing including migrations, and the control build.",
         "",
         "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple comparisons and raw batches](../../apple_extended/results.md) · [Final Apple rebuild](../../apple_extended/rebuild.json)",
         "",
@@ -686,6 +787,7 @@ def main():
                         [before, "\n" + "\n".join(table(rows, fmt)) + "\n", after]
                     ),
                 )
+    lines += blend_control(windows)
     lines += [
         "## Apple compiler change",
         "",
@@ -707,7 +809,7 @@ def main():
         "",
     ]
     lines += byte_control()
-    lines += avx2_comparison(compute)
+    lines += avx2_comparison()
     lines += zen5_comparison()
     lines += q8_dispatch()
     lines += windows_control()
@@ -780,7 +882,7 @@ def main():
     ]
     save(D / "summary.md", "\n".join(lines) + "\n")
     print(
-        "Verified 120 native results, 15 Apple controls, 5 historical Apple controls, 14 Windows byte controls, 40 AVX2 results, 5 Q8 dispatch results, 15 Zen 5 results, 154 Windows instruction estimates, 4 controls and 48 additional measurements."
+        "Verified 120 native results, 15 Apple controls, 5 historical Apple controls, 14 Windows byte controls, 40 AVX2 results, 5 Q8 dispatch results, 15 Zen 5 results, 8 Windows blend and lookup controls, 162 Windows instruction estimates, 4 controls and 48 additional measurements."
     )
 
 

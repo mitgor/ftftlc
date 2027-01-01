@@ -1,12 +1,12 @@
-# Windows x64 on the Ryzen 9 9950X3D
+# PR #16 byte loops on the Ryzen 9 9950X3D
 
-[All 15 results](results/summary.md) · [Assembly excerpts](packed.asm) · [Raw control samples](results/byte-control.json) · [Instruction traces](results/byte-control-trace.json) · [Reproduction steps](README.md#reproduce)
+[PR #16 results](https://github.com/mitgor/ftftlc/blob/a2e6789/study/windows/results/summary.md) · [Assembly excerpts](packed.asm) · [Raw control samples](results/byte-control.json) · [Instruction traces](results/byte-control-trace.json) · [Reproduction steps](https://github.com/mitgor/ftftlc/blob/a2e6789/study/windows/README.md#reproduce)
 
 The [x64 compiler changes](https://github.com/mitgor/ftftlc/commit/1c001ae) build on the [PR #15 merge](https://github.com/mitgor/ftftlc/commit/3d0c618). The [Apple work](../apple_compress/README.md) suggested keeping permutation controls available across iterations, subtracting before doubling in a gradient and avoiding unnecessary cleanup. This pass uses the corresponding x64 operations where they help. All benchmark sources, fixtures and timing controllers are unchanged.
 
 ## Measurements against PR #15
 
-Both compilers ran together on the same fixtures at plain `-O3`. Negative percentages indicate a reduction. The [four-compiler medians](results/summary.md#process-cpu-time-in-µs) come from a separate run. This table uses unrounded medians to calculate the changes.
+Both compilers ran together on the same fixtures at plain `-O3`. Negative percentages indicate a reduction. The [four-compiler medians](https://github.com/mitgor/ftftlc/blob/a2e6789/study/windows/results/summary.md#process-cpu-time-in-µs) come from a separate run. This table uses unrounded medians to calculate the changes.
 
 | Workload | PR #15 µs | New µs | CPU time change | PR #15 instructions | New instructions | Instruction change |
 |---|---:|---:|---:|---:|---:|---:|

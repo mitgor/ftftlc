@@ -2,11 +2,11 @@
 
 [Results](results/summary.md) · [CPU chart](results/cpu_us.svg) · [Instruction chart](results/instructions.svg) · [CSV](results/native.csv) · [Windows samples](results/windows.json) · [Instruction estimates](results/trace.json) · [Apple measurements](../apple_extended/README.md)
 
-The [current assembly study](packed.md) shows how the compiler keeps Q8 constants in registers, schedules widening loads before the Sobel differences and packs three escape controls into one selector byte. The [PR #15 baseline](https://github.com/mitgor/ftftlc/blob/3d0c618/study/windows/packed.md) documents the previous code. The [AVX2 study](simd.md) describes the fallback used on processors without AVX-VNNI. The [original study](bytes.md) covers header hashing and block SAD.
+The [x64 assembly study](blend.md) explains how AVX2 processes eight RGBA pixels at once and how four independent offsets shorten a collision chain. All 15 workloads ran at plain `-O3` on a Ryzen 9 9950X3D. A [separate comparison with PR #17](results/summary.md#windows-compositing-and-lookup) measures compositing and three table occupancies. The [clean rebuild](results/rebuild.json) verified the hashes of all three FTFTLC workers. Its short samples are excluded from the tables.
 
-All 15 Windows rows were measured again at plain `-O3` on a Ryzen 9 9950X3D. A [separate comparison with PR #15](results/summary.md#windows-byte-loops-before-and-after) covers all five tasks in the two changed executables. PR #15 and the current compiler emit the same [ten-task worker](../../benchmarks/native10/worker.c). The [final smoke test](results/rebuild.json) verified the hashes of all three FTFTLC workers. Its short samples are excluded from the timing tables.
+The [PR #16 study](packed.md) covers Q8, Sobel and NGINX escaping. Its C and C++ worker hashes still match this run. The [AVX2 study](simd.md) describes the fallback used on processors without AVX-VNNI. The [original study](bytes.md) covers header hashing and block SAD.
 
-FTFTLC and FTLC require AVX2 and BMI2. The [Zen 5 comparison](results/summary.md#windows-zen-5-comparison) enables `-march=znver5` for Clang and GCC and adds FTFTLC with the wide paths disabled. The [AVX2 comparison](results/summary.md#windows-avx2-comparison) also runs all five byte workloads with AVX2 and BMI2 enabled for Clang and GCC. The [Q8 comparison](results/summary.md#windows-q8-instruction-sets) enables AVX-VNNI and AVX-512 VNNI for both compilers and measures all three FTFTLC paths. The older lookup and decimal control and input sensitivity runs below are from [0.2](https://github.com/mitgor/ftftlc/tree/v0.2.0/study/windows/results).
+FTFTLC and FTLC require AVX2 and BMI2. The earlier [Zen 5](results/summary.md#windows-zen-5-comparison), [AVX2](results/summary.md#windows-avx2-comparison) and [Q8](results/summary.md#windows-q8-instruction-sets) comparisons show how different compiler flags and CPU features affect the five byte workloads. The older lookup and decimal control and input sensitivity runs below are from [0.2](https://github.com/mitgor/ftftlc/tree/v0.2.0/study/windows/results).
 
 ## What changed in 0.2
 
@@ -183,11 +183,13 @@ Follow the [Apple build, timing and control steps](../apple_extended/README.md#m
 
 ### Windows
 
-Use the same generated `build/codec.c` and `build/native10/fixtures` as on macOS. Put the pinned upstream bootstrap at `ftlc.exe` in the scratch checkout and unpack the exact toolchains in the paths described above. The controller expects the new driver at the checkout root. To reproduce the two-worker control, first build [PR #15](https://github.com/mitgor/ftftlc/tree/3d0c618) in a separate checkout with the same bootstrap. Save its driver here as `build/before15.exe`.
+Use the same generated `build/codec.c` and `build/native10/fixtures` as on macOS. Put the pinned upstream bootstrap at `ftlc.exe` in the scratch checkout and unpack the exact toolchains in the paths described above. The controller expects the new driver at the checkout root. To reproduce the two-worker control, first build [PR #17](https://github.com/mitgor/ftftlc/tree/a2e6789) in a separate checkout with the same bootstrap. Save its driver here as `build/before17.exe`.
 
 ```powershell
 ./build-windows.ps1 -Bootstrap ./ftlc.exe -Compile @('-O3','study/windows/verify.c','-o','build/verify.exe')
 ./build/verify.exe
+$env:FTLC_NOCACHE='1'
+$env:FTLC_VERIFY_IR='1'
 Copy-Item build/ftftlc.exe ./ftftlc.exe
 python study/windows/check_probes.py
 python study/windows/check_bytes.py
@@ -195,18 +197,16 @@ python study/cycles/measure.py --labels ftftlc ftlc clang gcc --names lookup dec
 ./benchmarks/native10/count.ps1
 python study/cycles/trace_windows.py
 python benchmarks/standard.py --names q8 sobel sad nginx_hash nginx_escape
-Copy-Item build/standard/run.json build/plain.json -Force
-python benchmarks/standard.py --labels ftftlc --previous build/before15.exe --names q8 sobel sad nginx_hash nginx_escape
-Copy-Item build/standard/run.json build/standard/byte-control.json -Force
-Copy-Item build/plain.json build/standard/run.json -Force
 python study/windows/trace_compute.py
-python study/windows/trace_compute.py --control
-python study/windows/avx2.py
-python study/windows/recheck.py
-# On CPUs with both AVX-VNNI and AVX-512 VNNI
-python study/windows/q8_dispatch.py
-# On the Ryzen 9 9950X3D
-python study/windows/zen5.py
+./build/before17.exe -O3 -Ibuild benchmarks/native10/worker.c -o build/cycles/baseline.exe
+python study/windows/blend_control.py
+foreach ($opt in '-O2','-O3','-Os') {
+    ./build/ftftlc.exe $opt study/apple_extended/rgba.c -o build/rgba.exe
+    ./build/rgba.exe
+}
+./build/ftftlc.exe -O3 study/rpi5/kernels.c -o build/exhaustive.exe
+cmd /c "build\exhaustive.exe >build\results.bin"
+Get-FileHash build/results.bin
 python benchmarks/standard.py --smoke --labels ftftlc
 llvm-mingw-20261215-ucrt-x86_64/bin/llvm-objdump.exe -d --no-show-raw-insn build/cycles/ftftlc.exe
 ```
@@ -215,8 +215,8 @@ The [regression test](verify.c) covers heap lengths around the cutoff, overlappi
 
 To repeat the historical sensitivity runs, use the [0.2 procedure](https://github.com/mitgor/ftftlc/blob/v0.2.0/study/windows/README.md#reproduce). For the separate lookup and decimal timing comparison, compile the unchanged worker at `-O3 -Ibuild` with the Windows driver from [PR #4](https://github.com/mitgor/ftftlc/tree/f771bcd) into `build/cycles/baseline.exe`. Run `python study/windows/control.py`. The script requires the previous worker digest. It compares two processes, so compare those medians within the control run.
 
-Run the commands from the repository root. The AVX2 comparison reads the manifest and the two pairs of FTFTLC and FTLC workers from `build/standard`. Keep that directory intact until the comparison finishes. Only the Clang and GCC workers are recompiled. [Disassembly and checks](bytes.md#reproduce) show how to inspect both sets of executables.
+The [validation notes](blend.md#validation) give the expected hash for the binary output. For the rebuild check, repeat the bootstrap and smoke command in a fresh checkout with the same fixtures. Compare the three worker hashes and compiler hash with the timed manifests. The [PR #16 instructions](https://github.com/mitgor/ftftlc/blob/a2e6789/study/windows/README.md#reproduce) reproduce the historical byte loop, AVX2, Zen 5 and Q8 runs.
 
 ### Offline report
 
-Run `python3 study/windows/publish.py` to verify the committed results offline. To update the Windows results, copy `windows.json` and `trace.json` from `build/cycles`, `compute-trace.json`, `byte-control.json`, `nginx-repeat.json` and `byte-control-trace.json` from `build/standard`, `avx2.json` from `build/avx2`, `q8-dispatch.json` from `build/q8-dispatch` and `zen5.json` from `build/zen5` into `study/windows/results`. Save `build/standard/run.json` there as `compute.json` and `build/standard/smoke.json` as `rebuild.json`. Refresh the [assembly excerpts](packed.asm) with the matching C and C++ worker disassembly and SHA-256 values from the new manifest. Keep the earlier AVX2 trial (`avx2-unbatched.json`) and the separate 0.2 control and sensitivity files intact. Run `python3 study/windows/publish.py --write` to regenerate the charts, tables, CSV and both root tables. The publication checks verify the current workers against the rebuild and check the older controls against their own manifests.
+Run `python3 study/windows/publish.py` to verify the committed results. To update the Windows results, copy `windows.json`, `trace.json` and `blend-control.json` from `build/cycles` and `compute-trace.json` from `build/standard` into `study/windows/results`. Save `build/standard/run.json` there as `compute.json` and the clean rebuild's `build/standard/smoke.json` as `rebuild.json`. Refresh the [assembly excerpts](blend.asm) from the measured ten-task binaries, including the control. Preserve the earlier comparisons and their original manifests. Run `python3 study/windows/publish.py --write` to regenerate the charts, tables, CSV and root tables.
