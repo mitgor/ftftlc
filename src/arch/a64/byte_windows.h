@@ -325,7 +325,7 @@ struct Dots {
             single_dot(one);
         }
         IRBuilder init(f, head), loop(f, wide), rest(f, tail);
-        Inst* end = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -group)});
+        Inst* end = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, stream ? -16 : -group)});
         // The aligned count is zero exactly when no full group fits.
         Inst* safe = init.cmp(Op::Ne, end, init.constant(Ty::I32, 0));
         auto require = [&](Inst* test) { safe = init.make(Op::And, Ty::I32, {safe, test}); };
@@ -346,8 +346,16 @@ struct Dots {
         }
         Inst* limit = plus(init, dst, bytes(init, end));
         Block* fallback = large || long_sad ? f.new_block() : c.body;
-        init.end(safe, wide, fallback);
-        wide->preds = {head, wide};
+        Block* dispatch = stream ? f.new_block() : head;
+        Block* last = stream ? f.new_block() : wide;
+        if (stream) {
+            init.end(safe, dispatch, fallback);
+            dispatch->preds = {head};
+            IRBuilder choose(f, dispatch);
+            Inst* odd = choose.make(Op::And, Ty::I32, {c.bound, choose.constant(Ty::I32, 16)});
+            choose.end(choose.cmp(Op::Eq, odd, choose.constant(Ty::I32, 0)), wide, last);
+        } else init.end(safe, wide, fallback);
+        wide->preds = {dispatch, last};
         Inst* a = loop.make(Op::Phi, Ty::I64, {src});
         Inst* b = loop.make(Op::Phi, Ty::I64, {second});
         Inst* out = loop.make(Op::Phi, Ty::I64, {dst});
@@ -361,21 +369,31 @@ struct Dots {
         const bool streaming = !sad && stride == 32;
         const bool immediate = streaming && !a64_cortex_a76;
         Inst* results[8];
-        // Only Apple uses post-indexed four-register transfers.
-        // On A76, even the 32-block case uses paired loads and stores.
-        wide->stream_vectors = stream;
         Inst *pa = a, *pb = b, *next = out;
-        Inst* x[2][4];
-        if (stream) load_four(loop, pa, x[0]);
-        for (int j = 0; j < group; j += stream ? 16 : 4) {
-            if (stream) {
+        if (stream) {
+            // Enter the second half directly for odd multiples of 16.
+            // This saves four cleanup trips without duplicating any dots.
+            auto sixteen = [&](IRBuilder& ib) {
+                // Each half has its own entry. Start the lookahead here
+                // and stop at its boundary, including the final trip.
+                Inst* x[2][4];
+                load_four(ib, pa, x[0]);
+                for (int i = 0; i < 4; ++i) results[i] = stream_dots(ib, pa, pb, x, i < 3);
                 for (int i = 0; i < 4; ++i)
-                    results[i] = stream_dots(loop, pa, pb, x, j + 4 * (i + 1) < group);
-                for (int i = 0; i < 4; ++i)
-                    loop.store(Ty::V128, loop.offset(next, 16 * i), results[i])->set_align(1);
-                next = loop.offset(next, 64);
-                continue;
-            }
+                    ib.store(Ty::V128, ib.offset(next, 16 * i), results[i])->set_align(1);
+                next = ib.offset(next, 64);
+            };
+            wide->stream_vectors = last->stream_vectors = true;
+            sixteen(loop);
+            loop.branch(nullptr, last);
+            last->preds = {dispatch, wide};
+            IRBuilder half(f, last);
+            pa = half.make(Op::Phi, Ty::I64, {src, pa});
+            pb = half.make(Op::Phi, Ty::I64, {second, pb});
+            next = half.make(Op::Phi, Ty::I64, {dst, next});
+            sixteen(half);
+        }
+        for (int j = 0; !stream && j < group; j += 4) {
             if (streaming) {
                 if (immediate) store_dots(loop, a, b, out, j);
                 else results[j / 4] = paired_dots(loop, a, b, j);
@@ -431,8 +449,9 @@ struct Dots {
         add_operand(a, pa);
         add_operand(b, pb);
         add_operand(out, next);
-        loop.end(loop.cmp(Op::Ne, next, limit), wide, tail);
-        tail->preds = {wide};
+        IRBuilder latch(f, last);
+        latch.end(latch.cmp(Op::Ne, next, limit), wide, tail);
+        tail->preds = {last};
         if (large || long_sad) {
             fallback->preds = {head};
             rest.branch(rest.cmp(Op::Ult, end, c.bound), fallback, c.exit);

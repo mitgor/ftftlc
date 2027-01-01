@@ -28,6 +28,8 @@ struct NeonForm {
         if (kind == 0) return {F::Bin, u8(size), 0, u != 0, neon_same(u, size, opc)};
         if (kind == 1) return {F::Accumulate, u8(size), 0, false, neon_same(u, size, opc)};
         if (kind == 3) {
+            if (enc == neon_tbl1) return {F::Bin, 0, 0, false, 0x4e000000u};
+            if (enc == neon_tbl2) return {F::Bin, 0, 0, false, 0x4e002000u};
             if (enc == neon_byte_dot(u)) return {F::Accumulate, 2, 0, u != 0, 0x4e809400u | u << 29};
             if (enc == neon_umull(u)) return {F::Bin, 1, 0, true, 0x2e20c000u | u << 30};
             if (enc == neon_umlal(u)) return {F::Accumulate, 1, 0, true, 0x2e208000u | u << 30};
