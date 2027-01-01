@@ -13,15 +13,67 @@ inline Inst* address(Block* pred, Inst* base, Inst* slot) {
     for (Inst* i : pred->insts) {
         if (i->op != Op::Load || i->mem != Ty::I32) continue;
         Inst* p = i->ops[0];
-        if (p->block != pred || p->op != Op::Add || p->ty != Ty::I64 || p->ops[0] != base ||
-            !rhs(p->ops[1], Op::Shl, 2))
-            continue;
-        Inst* word = p->ops[1]->ops[0];
-        if (!rhs(word, Op::Shl, 1)) continue;
-        Inst* ext = word->ops[0];
+        if (p->block != pred || p->op != Op::Add || p->ty != Ty::I64 || p->ops[0] != base) continue;
+        // The record and word scales may already be folded into one shift.
+        Inst* scale = p->ops[1];
+        Inst* ext;
+        if (rhs(scale, Op::Shl, 3)) ext = scale->ops[0];
+        else if (rhs(scale, Op::Shl, 2) && rhs(scale->ops[0], Op::Shl, 1)) ext = scale->ops[0]->ops[0];
+        else continue;
         if (ext->op == Op::ZExt && ext->ops[0] == slot) return p;
     }
     return nullptr;
+}
+
+// For zero-based query loops, carry the biased 32-bit subscript and
+// advance the destination separately. Comparing for equality after
+// increment handles wrap in bias + count, including a zero limit.
+inline bool stream_queries(Function& f, Inst* origin, Block* end) {
+    Inst* hash = origin->ops[0];
+    if (hash->op != Op::Mul) return false;
+    Inst* key = hash->ops[0];
+    Block* head = origin->block;
+    if (key->op != Op::Load || key->block != head || head->preds.size() != 2 || head->preds[1] != end ||
+        end->terminator()->op != Op::CondBr || end->succs[0] != head)
+        return false;
+    Inst* pos = WordLoops::index_of(key->ops[0]);
+    if (!pos || pos->op != Op::Add || !pos->ops[1]->is_const()) return false;
+    Inst* iv = pos->ops[0];
+    if (iv->ty != Ty::I32 || iv->op != Op::Phi || iv->block != head || !iv->ops[0]->is_const(0) ||
+        !rhs(iv->ops[1], Op::Add, 1) || iv->ops[1]->ops[0] != iv || iv->ops[1]->block != end)
+        return false;
+    Inst* cmp = end->terminator()->ops[0];
+    if (cmp->block != end || cmp->op != Op::Ult || cmp->ops[0] != iv->ops[1]) return false;
+    Inst* count = cmp->ops[1];
+    Block* pre = head->preds[0];
+    if (count->op != Op::Arg || !entry_decides(pre, true, [&](const Inst* g, bool taken) {
+            return taken && g->op == Op::Ugt && g->ops[1]->is_const(0) && g->ops[0] == count ? 1 : -1;
+        })) return false;
+    Inst* store = nullptr;
+    for (Inst* i : end->insts)
+        if (i->op == Op::Store && i->mem == Ty::I32 && WordLoops::index_of(i->ops[0]) == iv) store = i;
+    if (!store || store->ops[0]->ops[0]->op != Op::Arg || uses_in(f, iv) != 3 || uses_in(f, iv->ops[1]) != 2)
+        return false;
+    Inst* addr = store->ops[0];
+    if (uses_in(f, addr) != 1 || uses_in(f, addr->ops[1]) != 1 || uses_in(f, addr->ops[1]->ops[0]) != 1 ||
+        uses_in(f, pos) != 1 || uses_in(f, cmp) != 1)
+        return false;
+    auto setup = IRBuilder(f).before_terminator(pre);
+    Inst* bias = setup.constant(Ty::I32, pos->ops[1]->imm);
+    Inst* limit = setup.make(Op::Add, Ty::I32, {count, bias});
+    set_operand(iv, 0, bias);
+    iv->ops[1]->drop_ub_flags();
+    set_operand(key->ops[0]->ops[1]->ops[0], 0, iv);
+    set_form(cmp, Op::Ne, {iv->ops[1], limit});
+    Inst* out = IRBuilder(f).after_phis(head).make(Op::Phi, Ty::I64, {addr->ops[0]});
+    set_operand(store, 0, out);
+    add_operand(out, IRBuilder(f).before(iv->ops[1]).offset(out, 4));
+    // Place the query load through the first mismatch branch in one
+    // aligned 32-byte span for the common multiply/shift hash.
+    f.align = max<u32>(32, f.align);
+    head->align_loop32 = true;
+    eliminate_dead_code(f);
+    return true;
 }
 
 inline void lower(Function& f) {
@@ -56,8 +108,18 @@ inline void lower(Function& f) {
         Inst* init_addr = first ? b : a;
         Inst* loop_addr = first ? a : b;
         auto start = IRBuilder(f).before(init_addr);
-        Inst* init_off = start.make(Op::Shl, Ty::I32, {initial, start.constant(Ty::I32, 3)});
-        Inst* byte = IRBuilder(f).after_phis(probe->block).make(Op::Phi, Ty::I32, {init_off});
+        // A contiguous wrap mask matching the hash width lets every
+        // retry use the same unmasked origin. Keeping three extra low
+        // bits is harmless: increments are multiples of eight and the
+        // mask drops those bits before every memory access.
+        const bool independent = a64_cortex_a76 && u32(probe->ops[1]->imm) == (~u32{0} >> initial->ops[1]->imm);
+        Inst *origin, *init_off;
+        if (independent) {
+            origin = start.make(Op::Shr, Ty::I32, {initial->ops[0], start.constant(Ty::I32, initial->ops[1]->imm - 3)});
+            init_off = start.make(Op::And, Ty::I32, {origin, start.constant(Ty::I32, 8 * probe->ops[1]->imm)});
+        } else
+            origin = init_off = start.make(Op::Shl, Ty::I32, {initial, start.constant(Ty::I32, 3)});
+        Inst* byte = IRBuilder(f).after_phis(probe->block).make(Op::Phi, Ty::I32, {origin});
         auto body = IRBuilder(f).before(loop_addr);
         Inst* sum = body.make(Op::Add, Ty::I32, {byte, body.constant(Ty::I32, 8)});
         Inst* next = body.make(Op::And, Ty::I32, {sum, body.constant(Ty::I32, 8 * probe->ops[1]->imm)});
@@ -85,7 +147,9 @@ inline void lower(Function& f) {
         loop->hint_cold = true;
         Block* prev = loop;
         Inst* offset = next;
-        constexpr int probes = 5;
+        Inst* carry = next;
+        // Spread the collision tests over more branch sites on A76.
+        int probes = independent && stream_queries(f, origin, end) ? 10 : 5;
         for (int j = 1; j < probes; ++j) {
             Block* copy = f.new_block();
             copy->hint_cold = true;
@@ -93,16 +157,23 @@ inline void lower(Function& f) {
             vm.set(byte, offset);
             for (Inst* op : loop->insts)
                 if (op != byte) clone_mapped(f, op, copy, vm);
+            if (independent) {
+                // Break the serial add/mask chain without speculating
+                // a single load across a key or empty-slot test.
+                set_operand(vm.get(sum), 0, byte);
+                set_operand(vm.get(sum), 1, IRBuilder(f).entry_const(Ty::I32, 8 * (j + 1)));
+            }
             copy->preds = {prev};
             copy->succs = {loop, end};
             prev->succs.set(0, copy);
             end->preds.push_back(copy);
             offset = vm.get(next);
+            carry = independent ? vm.get(sum) : offset;
             add_operand(selected, offset);
             prev = copy;
         }
         loop->preds.replace(loop, prev);
-        set_operand(byte, 1, offset);
+        set_operand(byte, 1, carry);
         f.cfg_changed();
         compute_rpo(f);
         compute_dominators(f);

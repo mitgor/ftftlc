@@ -2,10 +2,11 @@
 
 Experimental: a cross compiler, and a compiler that runs on arm64 Linux itself.
 
-- Install the arm64 `ftlc`: `curl -fsSL https://ftlc.sh | bash`; `ftlc upgrade` works too.
+- Build FTFTLC with `sh build-linux.sh` on ARM64 Linux. For [Raspberry Pi 5](../../study/rpi5/README.md), use
+  `-mcpu=rpi5` or `-mcpu=cortex-a76`. The separate `sh build.sh --rpi5` build defaults to that profile.
 - Output: a static ELF executable; with `-pie` a static PIE, loaded at a random address; with `-fdlopen`
   (experimental) one that can open [shared libraries](../shared-libraries.md).
-- `ftlc` and the programs it builds run on every ARMv8.0 CPU, Cortex-A53, A57 and A72 (Raspberry Pi 3 and 4)
+- The generic driver defaults to ARMv8.0, Cortex-A53, A57 and A72 (Raspberry Pi 3 and 4)
   included: each atomic operation uses LSE where the CPU has it, else an LL/SC loop. `-march=armv8.1-a` (or newer, or
   `+lse`) leaves out the check and the loop.
 - `long double` has `double`'s precision in 16 bytes, not the 128-bit format GCC uses on arm64 Linux.

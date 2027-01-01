@@ -85,7 +85,7 @@ def table(data):
     rows = [
         "# Standard native benchmarks",
         "",
-        "Median process CPU time per call in µs at `-O3`.",
+        "Median process CPU time per call in µs at `" + " ".join(data["flags"]) + "`.",
         "",
         "| Workload | " + " | ".join(labels) + " |",
         "|---|" + "---:|" * len(labels),
@@ -105,6 +105,12 @@ def table(data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument(
+        "--rpi5", action="store_true", help="target Cortex-A76 on 64-bit Linux"
+    )
+    parser.add_argument(
+        "--perf", action="store_true", help="read Linux user cycles and instructions with --rpi5"
+    )
     parser.add_argument("--names", nargs="+", choices=NAMES, default=list(NAMES))
     labels = ["ftftlc", "ftlc", "clang", "gcc"]
     parser.add_argument("--labels", nargs="+", choices=labels, default=labels)
@@ -116,6 +122,20 @@ def main():
         args.labels
     ):
         parser.error("Use unique names and labels")
+    counter_group = None
+    if args.perf:
+        if not args.rpi5:
+            parser.error("--perf requires --rpi5")
+        from rpi5_perf import counters
+        counter_group = counters
+    flags = ["-O3"]
+    if args.rpi5:
+        if sys.platform != "linux" or platform.machine() != "aarch64":
+            parser.error("--rpi5 requires ARM64 Linux")
+        required = (1 << 7) | (1 << 8) | (1 << 20)  # CRC32, ATOMICS, ASIMDDP
+        if ctypes.CDLL(None).getauxval(16) & required != required:
+            parser.error("--rpi5 requires CRC32, LSE and dot products")
+        flags.append("-mcpu=cortex-a76")
     OUT.mkdir(parents=True, exist_ok=True)
     os.environ.update(FTLC_NOCACHE="1", FTLC_VERIFY_IR="1")
     run.args = args
@@ -124,7 +144,11 @@ def main():
     if args.previous:
         compilers["previous"] = str(args.previous)
         args.labels.append("previous")
-    cpu = platform.processor()
+    cpu = platform.processor() or platform.machine()
+    if args.rpi5:
+        model = Path("/proc/device-tree/model")
+        if model.is_file():
+            cpu = model.read_text().rstrip("\0")
     if sys.platform == "darwin":
         cpu = sp.check_output(
             ["sysctl", "-n", "machdep.cpu.brand_string"], text=True
@@ -132,7 +156,7 @@ def main():
     data = dict(
         cpu=cpu,
         os=platform.platform(),
-        flags=["-O3"],
+        flags=flags,
         smoke=args.smoke,
         workers=workers,
         compilers={},
@@ -146,6 +170,9 @@ def main():
         ROOT / "suite/counters.c",
         ROOT / "compute/bench.py",
     ]
+    if args.perf:
+        data["counters"] = "Linux perf_event_open, user cycles and instructions"
+        files.append(ROOT / "rpi5_perf.py")
     if "native" in workers.values():
         files.extend(
             [
@@ -176,15 +203,15 @@ def main():
         for worker in sorted(set(workers.values())):
             dst = OUT / worker / (label + run.EXT)
             dst.parent.mkdir(exist_ok=True)
-            flags = ["-Ibuild"] if worker == "native" else []
-            sp.run([cc, "-O3", *flags, SOURCES[worker], "-o", dst], check=True)
+            includes = ["-Ibuild"] if worker == "native" else []
+            sp.run([cc, *flags, *includes, SOURCES[worker], "-o", dst], check=True)
             data["binaries"][label][worker] = run.sha(dst.read_bytes())
     with ThreadPoolExecutor(len(args.labels)) as pool:
         for i, (name, worker) in enumerate(workers.items()):
             run.D = OUT / worker
             start = i % len(args.labels)
             order = args.labels[start:] + args.labels[:start]
-            jobs = {k: pool.submit(run.measure, name, k) for k in order}
+            jobs = {k: pool.submit(run.measure, name, k, counter_group) for k in order}
             data["results"][name] = {k: job.result() for k, job in jobs.items()}
     path = OUT / ("smoke.json" if args.smoke else "run.json")
     path.write_text(json.dumps(data, indent=2) + "\n")

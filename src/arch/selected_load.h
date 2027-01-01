@@ -6,6 +6,58 @@
 namespace Ftl::Backend::SelectedLoad {
 using namespace IR;
 
+#ifdef FTL_ARCH_A64
+// Keep the single-child case out of the steady-state descent. The entry
+// guard proves first < bound, so bound - 1 cannot underflow. Stay in
+// this loop only while both children are valid. On leaving it check the
+// original bound before resuming the fully guarded loop.
+inline void paired_descent(Function& f, Block* pre, Block* test, Block* both, Block* single, Block* join,
+                           Block* latch, Block* exit, Inst* first, Inst* bound, Inst* child, Inst* pick) {
+    Vec<Block*> map(f.blocks.size(), nullptr);
+    ValueMap vm(usize(f.next_id));
+    clone_region(f, {test, both, join, latch}, map, vm);
+    Block *hot = map[test->id], *back = map[latch->id], *finish = f.new_block();
+    for (Block* from : {join, latch}) {
+        usize edge = pred_index(exit, from);
+        exit->preds.push_back(from == join ? map[join->id] : finish);
+        for (Inst* i : exit->phis()) add_operand(i, vm.get(i->ops[edge]));
+    }
+    pre->take_last();
+    IRBuilder setup(f, pre);
+    Inst* limit = setup.make(Op::Add, Ty::I32, {bound, setup.constant(Ty::I32, -1)});
+    setup.end(setup.cmp(Op::Ult, first, limit), hot, test);
+    remove_pred(map[join->id], single);
+    hot->take_last();
+    Block* pair = map[both->id];
+    IRBuilder(f, hot).end(nullptr, pair);
+    // Issue the two child loads together. Form both prospective indices
+    // before comparing the loaded words, then let the child selection
+    // consume the old index before CSINC writes its next value.
+    Inst *left = vm.get(child), *chosen = vm.get(pick);
+    auto calc = IRBuilder(f).before(chosen->ops[0]);
+    Inst* twice = calc.make(Op::Shl, Ty::I32, {left, calc.constant(Ty::I32, 1)});
+    Inst* lo = calc.make(Op::Add, Ty::I32, {twice, calc.constant(Ty::I32, 1)});
+    Inst* hi = calc.make(Op::Add, Ty::I32, {twice, calc.constant(Ty::I32, 3)});
+    Inst* next = IRBuilder(f).at_index(pair, pair->index_of(chosen) + 1).select(chosen->ops[0], hi, lo);
+    set_operand(left, 1, next);
+    back->take_last();
+    IRBuilder loop(f, back);
+    loop.end(loop.cmp(Op::Ult, next, limit), hot, finish);
+    finish->preds = {back};
+    IRBuilder rest(f, finish);
+    // The pair test already established next >= bound - 1. Reuse
+    // its flags for the equality case, the only possible single child.
+    single->hint_cold = true;
+    rest.end(rest.cmp(Op::Eq, next, limit), test, exit);
+    test->preds.push_back(finish);
+    for (Inst* i : test->phis()) add_operand(i, vm.get(i)->ops[1]);
+    f.cfg_changed();
+    compute_rpo(f);
+    compute_dominators(f);
+    simplify_cfg(f);
+}
+#endif
+
 // Share the checked left index between iterations. x64 dispatches to
 // a branch for smaller heaps. Apple Silicon keeps both selects.
 inline void tree(Function& f, Block* test, Block* single, Block* both, Block* join, Inst* idx, Inst* value, Inst* pick,
@@ -124,17 +176,21 @@ inline void tree(Function& f, Block* test, Block* single, Block* both, Block* jo
             repl.set(firstLoad, always);
             repl.set(singleLoad, always);
             repl.apply(f);
+            return child;
         };
         Inst* one = value->ops[1 - k];
 #ifdef FTL_ARCH_X64
         carry(map[test->id], vm.get(tail->ops[0]), vm.get(left), vm.get(right), vm.get(a), vm.get(one), vm.get(b));
 #endif
-        carry(test, tail->ops[0], left, right, a, one, b);
+        [[maybe_unused]] Inst* child = carry(test, tail->ops[0], left, right, a, one, b);
 #ifdef FTL_ARCH_A64
         // Lay out the common two-child case as the fall-through.
         auto guard = IRBuilder(f).before_terminator(test);
         set_operand(test->terminator(), 0, guard.cmp(Op::Uge, right, bound));
         test->succs = {single, both};
+        if (a64_cortex_a76 && adjacent && pre->preds[0]->terminator()->ops[0]->ops[1] == bound &&
+            tail->ops[1] == bound)
+            paired_descent(f, pre, test, both, single, join, latch, exit, first, bound, child, pick);
 #else
         // A missing second child and an unsuccessful comparison take
         // exactly the same path after lifting the left load.

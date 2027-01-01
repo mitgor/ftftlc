@@ -295,7 +295,7 @@ inline void group(const Module& m, Function& f, const CountedLoop& c, Inst* x, I
         }
     }
     Inst* update = acc->ops[c.back_idx];
-    bool finish = target_os_macos && can_finish(f, c, update);
+    bool finish = a64_tuned() && can_finish(f, c, update);
     Block* wide = f.new_block();
     c.pre->take_last();
     IRBuilder init(f, c.pre), vb(f, wide);
@@ -416,7 +416,7 @@ inline bool translate(const Module& m, Function& f, Block* b) {
         if (v > 255) return false;
         table[k] = u8(v);
     }
-    if constexpr (target_os_windows || (!target_is_x64 && target_os_macos))
+    if (target_os_windows || (target_has_neon && a64_tuned()))
         group(m, f, c, x, acc, mul->ops[1]->imm, table);
     auto ib = IRBuilder(f).before(sel);
     Replacer repl(f);

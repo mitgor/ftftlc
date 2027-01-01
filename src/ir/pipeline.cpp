@@ -476,7 +476,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         if (loops && !small && level >= 3) Backend::ByteReduction::lower(m, f);
 #endif
 #ifdef FTL_A64_UNROLL
-        if (loops && !small && level >= 3) Backend::WordLoops::lower(f, Backend::WordLoops::Kind::Histogram);
+        if (a64_tuned() && loops && !small && level >= 3) Backend::WordLoops::lower(f, Backend::WordLoops::Kind::Histogram);
 #endif
         u64 isa = isa_of(m.isa, f);
         if (target_vector_bits
@@ -631,16 +631,18 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             if (changed) eliminate_dead_code(f);
             if (loops && level >= 3 && !small) {
                 if (fold_byte_classes(m, f)) compute_rpo(f), compute_dominators(f);
-                Backend::WordLoops::lower_rgba(f);
+                Backend::WordLoops::lower_rgba(m, f);
             }
         }
         sink_single_uses(f);
 #if defined(FTL_ARCH_A64) || defined(FTL_ARCH_X64)
         if (loops && level >= 3 && !small) {
 #ifdef FTL_ARCH_A64
-            if constexpr (target_os_macos) {
 #ifdef FTL_A64_UNROLL
-                Backend::IeeeCrc::prepare(m, f);
+            if (a64_crc) Backend::IeeeCrc::prepare(m, f);
+#endif
+            if (a64_tuned()) {
+#ifdef FTL_A64_UNROLL
                 Backend::ByteWindows::lower(m, f);
                 Backend::ByteTables::lower(m, f);
                 Backend::Radix::lower(f);

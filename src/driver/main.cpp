@@ -8,6 +8,9 @@
 #include <glob.h>
 #if defined(__linux__)
 #include <poll.h>
+#if defined(__aarch64__) && defined(FTL_ARCH_A64)
+#include <sys/auxv.h>
+#endif
 #endif
 #include <signal.h>
 #include <sys/stat.h>
@@ -340,6 +343,45 @@ static bool wasm_feature_option(StringView a) {
 
 #include "arch/x64/isa.h"
 
+static void a64_target(StringView arg) {
+    using namespace Ftl;
+    bool arch = arg.starts_with("-march=");
+    StringView spec = arg.substr(arch ? 7 : 6);
+    StringView name = spec.substr(0, spec.find('+'));
+    if (!arch && name == "rpi5" && !target_os_linux)
+        option_error("'-mcpu=rpi5' requires the ARM64 Linux driver");
+    a64_cortex_a76 = !arch && target_os_linux && (name == "rpi5" || name == "cortex-a76");
+    bool v81 = name.starts_with("armv9") ||
+               (name.starts_with("armv8.") && name.size() > 6 && name[6] >= '1' && name[6] <= '9');
+    a64_dotprod = a64_crc = target_os_macos || a64_cortex_a76;
+    a64_lse = target_os_macos || a64_cortex_a76 || (arch && v81);
+#if defined(__linux__) && defined(__aarch64__) && defined(FTL_ARCH_A64)
+    if (name == "native" && target_os_linux) {
+        unsigned long caps = getauxval(AT_HWCAP);
+        a64_lse = caps & HWCAP_ATOMICS;
+        a64_crc = caps & HWCAP_CRC32;
+        a64_dotprod = caps & HWCAP_ASIMDDP;
+        // MIDR identifies a tuning preference only. Linux reports the ISA
+        // safe across all cores, including on heterogeneous machines.
+        if (caps & HWCAP_CPUID) {
+            u64 midr;
+            __asm__ volatile("mrs %0, midr_el1" : "=r"(midr));
+            a64_cortex_a76 = (midr & 0xff00fff0) == 0x4100d0b0;
+        }
+    }
+#else
+    if (name == "native" && target_os_linux)
+        option_error("native CPU detection requires an ARM64 Linux host");
+#endif
+    while (spec.find('+') != StringView::npos) {
+        spec.remove_prefix(spec.find('+') + 1);
+        StringView ext = spec.substr(0, spec.find('+'));
+        if (ext == "dotprod" || ext == "nodotprod") a64_dotprod = ext == "dotprod";
+        else if (ext == "crc" || ext == "nocrc") a64_crc = ext == "crc";
+        else if (ext == "lse" || ext == "nolse") a64_lse = target_os_macos || ext == "lse";
+    }
+}
+
 static u64 target_attr_isa_x64(StringView spec) {
     IsaState s;
     s.base = Ftl::target_isa_bits;
@@ -368,6 +410,8 @@ String target_triple() {
 void print_version(FILE* to) {
 #ifdef FTL_IA32_EXPORT
     std::fprintf(to, "ftftlc-ilp32 %s (IA-32 and MCU exporter, experimental)\n", ftlc_public_version);
+#elif defined(FTL_A64_RPI5)
+    std::fprintf(to, "ftftlc-rpi5 %s (a64-linux, Cortex-A76, experimental)\n", ftlc_public_version);
 #else
     const char* stamp = std::getenv("FTLC_BUILD_STAMP") && *FTLC_VERSION_FULL ? FTLC_VERSION_FULL : nullptr;
     std::fprintf(to, "ftftlc %s (%s%s)%s%s\n", ftlc_public_version, Ftl::target_name().c_str(),
@@ -411,6 +455,8 @@ constexpr bool cross_compiler = true;
 String program_name() {
 #ifdef FTL_IA32_EXPORT
     return "ftftlc-ilp32";
+#elif defined(FTL_A64_RPI5)
+    return "ftftlc-rpi5";
 #else
     return cross_compiler ? "ftftlc-" + Ftl::target_name() : String("ftftlc");
 #endif
@@ -558,6 +604,14 @@ String target_topic() {
                "-Wl,--export=<name>\texport the function <name> from the module\n") +
             (Ftl::target_ptr_size == 8 ? "\tthe engine needs memory64, simd128 and (-O3) tail calls\n"
                                        : "\tthe engine needs simd128 and (-O3) tail calls\n"));
+    if (Ftl::target_has_neon && Ftl::target_os_linux)
+        t += "-mcpu=rpi5\tRaspberry Pi 5 (alias cortex-a76), with LSE, CRC and dot products\n"
+             "\t+nocrc, +nodotprod, +nolse override CPU features\n";
+#ifdef FTL_A64_RPI5
+    t += "\tThis driver defaults to -mcpu=rpi5. Use -march=armv8-a for portable output.\n";
+#endif
+    if (Ftl::target_has_neon && Ftl::target_os_linux && !cross_compiler)
+        t += "-mcpu=native\tuse Linux hardware capabilities and tune for a detected Cortex-A76\n";
     if (Ftl::target_has_glibc_bridge)
         t += "-fdlopen\tstart through glibc's loader, so that dlopen works\n"
              "\t(experimental)\n";
@@ -897,6 +951,9 @@ bool is_object_path(StringView p) {
 Options parse_args(int argc, char** argv) {
     Options o;
     IsaState isa;
+#ifdef FTL_A64_RPI5
+    a64_target("-mcpu=rpi5");
+#endif
     if (argc < 2) help();
     bool raw_diagnostics = false;
     Vec<String> ignored_hardening;
@@ -1317,25 +1374,12 @@ Options parse_args(int argc, char** argv) {
         } else if (a.starts_with("-W")) continue;
         else if (Ftl::target_is_x64 && (a == "-mno-sse" || a == "-mno-sse2"))
             option_error("'%s': FTFTLC does not support x86-64 code without SSE2", a.c_str());
+        else if (Ftl::target_has_neon && (a.starts_with("-march=") || a.starts_with("-mcpu=")))
+            a64_target(a);
+        else if (Ftl::target_has_neon && a.ends_with("outline-atomics")) continue;
         else if (isa.apply(a)) continue;
         else if (Ftl::target_is_x64 && a.starts_with("-march="))
             option_error("'%s': unknown CPU (for example haswell, x86-64-v3, znver4, native)", a.c_str());
-        else if (Ftl::arch_info.arch == Ftl::Arch::A64
-                 && (a.starts_with("-march=") || a.starts_with("-mcpu=") || a.ends_with("outline-atomics"))) {
-            bool arch = a.starts_with("-march=");
-            bool lse = a.contains("+lse") || a.starts_with("-march=armv9") || (a.starts_with("-march=armv8.") && a.size() > 13 && a[13] != '0');
-            if (arch || a.contains("+nolse")) Ftl::a64_lse = Ftl::target_os_macos;
-            Ftl::a64_lse |= lse && !a.contains("+nolse");
-            if (arch || a.starts_with("-mcpu=")) {
-                Ftl::a64_dotprod = Ftl::target_os_macos;
-                StringView features(a);
-                while (features.find('+') != StringView::npos) {
-                    features.remove_prefix(features.find('+') + 1);
-                    StringView ext = features.substr(0, features.find('+'));
-                    if (ext == "dotprod" || ext == "nodotprod") Ftl::a64_dotprod = ext == "dotprod";
-                }
-            }
-        }
         else if (a.starts_with("-mprefer-vector-width="))
             o.zmm = a == "-mprefer-vector-width=512";
         else if (a.starts_with("-std=") && std_version(a.substr(5)) < 0)
@@ -1483,6 +1527,10 @@ Options parse_args(int argc, char** argv) {
         o.isa = isa.bits();
         o.dispatch_avx_vnni = !(isa.off & AvxVnni);
         o.predefs += isa.extra_predefs();
+    } else if constexpr (Ftl::target_has_neon && Ftl::target_os_linux) {
+        if (Ftl::a64_lse) o.predefs.insert(0, "#define __ARM_FEATURE_ATOMICS 1\n");
+        if (Ftl::a64_crc) o.predefs.insert(0, "#define __ARM_FEATURE_CRC32 1\n");
+        if (Ftl::a64_dotprod) o.predefs.insert(0, "#define __ARM_FEATURE_DOTPROD 1\n");
     }
     if (!level_given && !o.link.debug) {
         bool sources = false, compiled = false;
@@ -3897,6 +3945,11 @@ bool cache_key(const Options& opt, int argc, char** argv, const Ftl::BuildCache:
         if (a == "-o" && i + 1 < argc) h.field(argv[++i]);
         else if (!a.starts_with("-o") && !a.starts_with(link_want_flag)) p.field(a);
         if (a.starts_with("-m") && a.ends_with("=native")) h.add_u64(isa_native()), p.add_u64(isa_native());
+    }
+    if constexpr (Ftl::target_has_neon && Ftl::target_os_linux) {
+        // The same -mcpu=native argument can select different code on another host.
+        u64 features = Ftl::a64_lse | (Ftl::a64_crc << 1) | (Ftl::a64_dotprod << 2) | (Ftl::a64_cortex_a76 << 3);
+        h.add_u64(features), p.add_u64(features);
     }
     if (const char* sde = std::getenv("SOURCE_DATE_EPOCH")) h.field("SOURCE_DATE_EPOCH"), h.field(sde);
     key = h.finish();

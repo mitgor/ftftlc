@@ -2573,7 +2573,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 // A newly exposed call can already be on a cycle before
                 // the next loop analysis. Specialize modest, acyclic helpers
                 // when a bounded nonconstant argument drives their branches.
-                if (target_os_macos && !ok && !vector_only && !m.optimize_size && !recursive[gi] && !site_cold()
+                if (a64_tuned() && !ok && !vector_only && !m.optimize_size && !recursive[gi] && !site_cold()
                     && size < cap && gs <= cap - size && gs <= two_site_loop_limit && !g->is_runtime && !f->is_runtime
                     && (ranged_args(c) & ~constant_args(c) & branchy[gi]) && !has_cycle(*g)
                     && on_cycle(*f, c->block))
@@ -2601,7 +2601,7 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                 }
 #if defined(FTL_A64_SHARE) && defined(FTL_ARCH_A64)
                 // Share loop bodies called at multiple sites outside loops.
-                if (ok && !vector_only && !g->always_inline && !intrinsic[gi]
+                if (a64_tuned() && ok && !vector_only && !g->always_inline && !intrinsic[gi]
                     && !in_loop.contains(c) && sites(g) > 1 && has_cycle(*g))
                     ok = false;
 #endif

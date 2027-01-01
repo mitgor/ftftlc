@@ -195,7 +195,9 @@ struct Dots {
         // alias check. A rejected alias check must always stay scalar.
         const bool large = target_os_macos && !sad && stride == 32 && capacity >= 64 && !bounded_by(31) &&
                            bounded_by(min(capacity, i64{1} << 27));
-        const int group = large ? 32 : stride > 32 || small ? 4 : capacity >= 16 ? 16 : 8;
+        const bool interleave_sad = a64_cortex_a76 && sad && stride == 256;
+        const int group = large ? 32 : interleave_sad && capacity >= 8 ? 8 :
+                          stride > 32 || small ? 4 : capacity >= 16 ? 16 : 8;
         Inst* end = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -group)});
         // The aligned count is zero exactly when no full group fits.
         Inst* safe = init.cmp(Op::Ne, end, init.constant(Ty::I32, 0));
@@ -224,23 +226,47 @@ struct Dots {
         Inst* out = loop.make(Op::Phi, Ty::I64, {dst});
         // Keep adjacent loads together on both planes for LDP. Alternate
         // halves of long SADs between two independent UDOT chains.
-        const bool split = sad && stride >= 64;
-        const bool two_pairs = target_os_macos && sad && stride == 256;
-        const int batch = two_pairs ? 4 : min(stride / 16, 2);
+        const bool split = sad && stride >= 64 && !interleave_sad;
+        const bool reverse_pairs = target_os_macos && sad && stride == 256;
         // A 32-byte dot consumes two load pairs per result. Issue each
         // completed vector before starting the next eight load pairs,
         // so the allocator can reuse all four accumulators immediately.
         // The range guard excludes writes into either input plane.
         const bool streaming = !sad && stride == 32;
+        const bool paired_dots = a64_cortex_a76 && streaming;
+        const int batch = reverse_pairs || paired_dots || (a64_cortex_a76 && split) ? 4 : min(stride / 16, 2);
         Inst* results[4];
         for (int j = 0; j < group; j += 4) {
-            if (streaming) {
+            if (streaming && !paired_dots) {
                 store_dots(loop, a, b, out, j);
                 continue;
             }
             Inst* acc[4];
             for (Inst*& v : acc) v = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
-            for (int k = 0; k < 4; ++k) {
+            // On Cortex-A76 interleave four long reductions. Each pair
+            // covers 32 bytes from one plane. Start the differences two
+            // blocks behind the loads, then visit each UDOT destination
+            // twice with three independent updates in between.
+            if (interleave_sad) {
+                for (int t = 0; t < stride; t += 32) {
+                    Inst *x[8], *y[8];
+                    auto difference = [&](int u) {
+                        x[u] = vec(loop, neon_vop(true, 0, neon_abs_diff), {x[u], y[u]}, Ty::I8);
+                    };
+                    for (int k = 0; k < 4; ++k) {
+                        int at = (j + k) * stride + t;
+                        for (int u : {0, 1}) x[2 * k + u] = read_vector(loop, a, at + 16 * u);
+                        for (int u : {0, 1}) y[2 * k + u] = read_vector(loop, b, at + 16 * u);
+                        if (k >= 2)
+                            for (int u : {0, 1}) difference(2 * (k - 2) + u);
+                    }
+                    for (int u = 4; u < 8; ++u) difference(u);
+                    for (int u : {0, 1})
+                        for (int k = 0; k < 4; ++k)
+                            acc[k] = vec(loop, enc, {acc[k], x[2 * k + u], ones}, Ty::I32);
+                }
+            }
+            for (int k = 0; !interleave_sad && k < 4; k += paired_dots ? 2 : 1) {
                 Inst* other = split ? WordLoops::splat(loop, loop.constant(Ty::I32, 0)) : nullptr;
                 for (int t = 0; t < stride; t += 16 * batch) {
                     int at = (j + k) * stride + t;
@@ -250,14 +276,27 @@ struct Dots {
                     // B[0:32]. Reverse only the order of the two B pairs.
                     // The slot still names the same byte range in both planes.
                     for (int u = 0; u < batch; ++u) {
-                        int slot = two_pairs ? (u ^ 2) : u;
+                        int slot = reverse_pairs ? (u ^ 2) : u;
                         y[slot] = read_vector(loop, b, at + 16 * slot);
                     }
-                    for (int u = 0; u < batch; ++u) {
-                        if (sad) {
-                            x[u] = vec(loop, neon_vop(true, 0, neon_abs_diff), {x[u], y[u]}, Ty::I8);
-                            y[u] = ones;
+                    // Alternate independent 32-byte blocks on the A76's
+                    // two vector pipes. Each half still feeds its own sum.
+                    if (paired_dots) {
+                        for (int u : {0, 2, 1, 3}) {
+                            Inst*& chain = acc[k + u / 2];
+                            chain = vec(loop, enc, {chain, x[u], y[u]}, Ty::I32);
                         }
+                        continue;
+                    }
+                    auto difference = [&](int u) {
+                        x[u] = vec(loop, neon_vop(true, 0, neon_abs_diff), {x[u], y[u]}, Ty::I8);
+                        y[u] = ones;
+                    };
+                    // Expose independent UABDs before their dependent dots.
+                    if (a64_cortex_a76 && sad)
+                        for (int u = 0; u < batch; ++u) difference(u);
+                    for (int u = 0; u < batch; ++u) {
+                        if (sad && !a64_cortex_a76) difference(u);
                         Inst*& chain = split && (u & 1) ? other : acc[k];
                         chain = vec(loop, enc, {chain, x[u], y[u]}, Ty::I32);
                     }
@@ -268,6 +307,7 @@ struct Dots {
                 }
             }
             results[j / 4] = reduce_pair(loop, reduce_pair(loop, acc[0], acc[1]), reduce_pair(loop, acc[2], acc[3]));
+            if (streaming) loop.store(Ty::V128, loop.offset(out, 4 * j), results[j / 4])->set_align(1);
         }
         if (!streaming)
             for (int i = 0; i < group / 4; ++i)
@@ -298,7 +338,7 @@ inline void lower(const Module& m, Function& f) {
         Dots d;
         if (w.match(b)) {
             Differences diffs;
-            if (target_os_macos && diffs.match(f, w)) diffs.emit(f, w);
+            if (diffs.match(f, w)) diffs.emit(f, w);
             else w.emit(f);
         } else if (d.match(m, f, b)) d.emit(f);
         else continue;

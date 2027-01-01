@@ -10,7 +10,8 @@ namespace Ftl::Backend::WordLoops {
 using namespace IR;
 
 constexpr int groups = 4;
-inline void vectors(const Plan& p, IRBuilder& setup, IRBuilder& loop, Inst* base, Inst* out) {
+inline void vectors(const Plan& p, IRBuilder& setup, IRBuilder& loop, Inst* base, Inst* out,
+                    bool symmetric = false) {
     Inst *coeff[16], *acc[groups] = {};
     int packed = p.taps & ~3;
     for (int k = 0; k < packed; k += 4) {
@@ -21,16 +22,26 @@ inline void vectors(const Plan& p, IRBuilder& setup, IRBuilder& loop, Inst* base
     for (int k = packed; k < p.taps; ++k)
         coeff[k] = splat(setup, setup.load(Ty::I32, Ty::I32, setup.offset(p.weights, 4 * k)));
     Inst* bias = p.bias ? splat(setup, setup.constant(Ty::I32, p.bias)) : nullptr;
-    // Visit windows in order of their input addresses. A load at offset t
-    // feeds every accumulator j whose tap t-4*j is in range.
-    for (int t = 0; t < p.taps + 4 * (groups - 1); ++t) {
-        Inst* v = nullptr;
+    // The usual schedule loads each window once in address order. For
+    // mirrored weights, visit taps with the same residue modulo four
+    // together so neighboring output vectors can reuse both inputs.
+    Inst* window[16 + 4 * (groups - 1)] = {};
+    auto load = [&](int t) {
+        if (!window[t]) {
+            window[t] = loop.load(Ty::V128, Ty::V128, loop.offset(base, 4 * t));
+            window[t]->set_align(1);
+        }
+        return window[t];
+    };
+    int count = symmetric ? p.taps / 2 : p.taps + 4 * (groups - 1);
+    for (int t = 0; t < count; ++t) {
         for (int j = 0; j < groups; ++j) {
-            int k = t - 4 * j;
+            int k = symmetric ? t / (count / 4) + 4 * (t % (count / 4)) : t - 4 * j;
             if (k < 0 || k >= p.taps) continue;
-            if (!v) {
-                v = loop.load(Ty::V128, Ty::V128, loop.offset(base, 4 * t));
-                v->set_align(1);
+            Inst* v = load(k + 4 * j);
+            if (symmetric) {
+                v = loop.make(Op::Add, Ty::V128, {v, load(p.taps - 1 - k + 4 * j)});
+                v->mem = Ty::I32;
             }
             if (!k) {
                 acc[j] = loop.make(Op::VOp, Ty::V128, {v, coeff[k]});
@@ -57,14 +68,17 @@ inline void vectors(const Plan& p, IRBuilder& setup, IRBuilder& loop, Inst* base
 
 // Interleave byte positions across independent 32-bit counters. The guard
 // makes the input invariant, and the sum modulo 2^32 is independent of order.
-constexpr int banks = 4, batch = 8;
+template<int banks, int batch>
 inline void increments(IRBuilder& loop, Inst* input, Inst** bins) {
     Inst* raw[batch / 2];
     for (int j = 0; j < batch / 2; ++j) {
         raw[j] = loop.load(Ty::I64, Ty::I64, loop.offset(input, 8 * j));
         raw[j]->set_align(1);
     }
-    for (int i = 0; i < 4 * batch; ++i) {
+    for (int k = 0; k < 4 * batch; ++k) {
+        // With one or two banks, take a pair of bytes from each register in
+        // turn. Separate successive extracts from the same input word.
+        int i = banks <= 2 ? 8 * (k / 2 % (batch / 2)) + 2 * (k / batch) + k % 2 : k;
         Inst* byte = raw[i / 8];
         if (i % 8) byte = loop.make(Op::Shr, Ty::I64, {byte, loop.constant(Ty::I64, 8 * (i % 8))});
         if (i % 8 != 7) byte = loop.make(Op::And, Ty::I64, {byte, loop.constant(Ty::I64, 255)});
@@ -75,12 +89,87 @@ inline void increments(IRBuilder& loop, Inst* input, Inst** bins) {
     }
 }
 
+template<int banks, int batch>
+inline void histogram(Function& f, const Plan& p, IRBuilder& init, Block* tail, Inst* limit, Inst* slot) {
+    Block* wide = f.new_block();
+    IRBuilder loop(f, wide);
+    Inst* i = loop.make(Op::Phi, Ty::I32, {init.constant(Ty::I32, 0)});
+    Inst* delta = bytes(loop, i);
+    Inst* base = plus(loop, p.src, delta);
+    Inst* bins[banks];
+    bins[0] = p.dst;
+    for (int j = 1; j < banks; ++j) bins[j] = init.offset(slot, 1024 * (j - 1));
+    increments<banks, batch>(loop, base, bins);
+    Inst* next = loop.make(Op::Add, Ty::I32, {i, loop.constant(Ty::I32, batch)});
+    add_operand(i, next);
+    if (banks == 1) {
+        init.branch(nullptr, wide);
+        loop.branch(loop.cmp(Op::Ult, next, limit), wide, tail);
+        return;
+    }
+    Block* done = f.new_block();
+    loop.end(loop.cmp(Op::Ult, next, limit), wide, done);
+    done->preds.push_back(wide);
+    Inst* zero = splat(init, init.constant(Ty::I32, 0));
+    Inst* start = init.constant(Ty::I64, 0);
+    Block* clear = f.new_block();
+    init.branch(nullptr, clear);
+    for (Block* b : {clear, done}) {
+        IRBuilder sub(f, b);
+        Inst* off = sub.make(Op::Phi, Ty::I64, {start});
+        Inst* ptr[banks];
+        for (int j = b == clear ? 1 : 0; j < banks; ++j) ptr[j] = plus(sub, bins[j], off);
+        if (b == clear) {
+            for (int j = 1; j < banks; ++j)
+                for (int k = 0; k < 64; k += 16) sub.store(Ty::V128, sub.offset(ptr[j], k), zero);
+        } else {
+            // Keep adjacent vectors together for paired Q loads/stores.
+            Inst* accum[4];
+            for (int j = 0; j < banks; ++j)
+                for (int k = 0; k < 4; ++k) {
+                    Inst* part = sub.load(Ty::V128, Ty::V128, sub.offset(ptr[j], 16 * k));
+                    if (!j)
+                        accum[k] = part;
+                    else {
+                        accum[k] = sub.make(Op::Add, Ty::V128, {accum[k], part});
+                        accum[k]->mem = Ty::I32;
+                    }
+                }
+            for (int k = 0; k < 4; ++k) sub.store(Ty::V128, sub.offset(ptr[0], 16 * k), accum[k]);
+        }
+        Inst* bump = sub.offset(off, 64);
+        add_operand(off, bump);
+        sub.branch(sub.cmp(Op::Ult, bump, sub.constant(Ty::I64, 1024)), b, b == clear ? wide : tail);
+    }
+    wide->preds.push_back(wide);
+}
+
+// Compare corresponding bytes in the first two 64-bit loads. A repeated
+// byte suggests frequent updates to the same counters. This is only a
+// scheduling hint. Both loops count the entire input from the beginning.
+inline Inst* prefer_banks(IRBuilder& init, Inst* src, Inst*& narrow) {
+    Inst* a = init.load(Ty::I64, Ty::I64, src);
+    Inst* b = init.load(Ty::I64, Ty::I64, init.offset(src, 8));
+    a->set_align(1);
+    b->set_align(1);
+    Inst* diff = init.make(Op::Xor, Ty::I64, {a, b});
+    Inst* dec = init.make(Op::Sub, Ty::I64, {diff, init.constant(Ty::I64, 0x0101010101010101LL)});
+    Inst* inv = init.make(Op::Xor, Ty::I64, {diff, init.constant(Ty::I64, -1)});
+    Inst* bits = init.make(Op::And, Ty::I64, {inv, dec});
+    Inst* high = init.make(Op::And, Ty::I64, {bits, init.constant(Ty::I64, i64(0x8080808080808080ULL))});
+    Inst* zero = init.constant(Ty::I64, 0);
+    // Small alphabets also tend to share the high bits of each byte.
+    Inst* upper = init.make(Op::And, Ty::I64, {diff, init.constant(Ty::I64, i64(0xc0c0c0c0c0c0c0c0ULL))});
+    narrow = init.cmp(Op::Eq, upper, zero);
+    return init.cmp(Op::Ne, high, zero);
+}
+
 inline void widen(Function& f, const Plan& p) {
     const auto& c = p.c;
-    int step = p.taps ? 4 * groups : batch;
-    Block *setup = f.new_block(), *wide = f.new_block(), *tail = f.new_block();
+    int step = p.taps ? 4 * groups : a64_cortex_a76 ? 32 : 8;
+    Block *setup = f.new_block(), *tail = f.new_block();
     c.pre->take_last();
-    IRBuilder ib(f, c.pre), init(f, setup), loop(f, wide), rest(f, tail);
+    IRBuilder ib(f, c.pre), init(f, setup), rest(f, tail);
     Inst* limit = ib.make(Op::And, Ty::I32, {c.bound, ib.constant(Ty::I32, -step)});
     // Avoid the bank setup and merge on small inputs.
     Inst* safe = ib.cmp(Op::Uge, c.bound, ib.constant(Ty::I32, p.taps ? step : 512));
@@ -100,63 +189,66 @@ inline void widen(Function& f, const Plan& p) {
     ib.end(safe, setup, c.body);
     setup->preds = {c.pre};
 
-    Inst* i = loop.make(Op::Phi, Ty::I32, {init.constant(Ty::I32, 0)});
-    Inst* delta = bytes(loop, i);
-    Inst* base = plus(loop, p.src, delta);
-    // Build the fast path only after proving disjoint ranges. Keep all
-    // scalar instructions for overlapping buffers and the final remainder.
-    Block* done = p.taps ? tail : f.new_block();
-    Inst* bins[banks];
-    if (p.taps) {
-        vectors(p, init, loop, base, plus(loop, p.dst, delta));
-        init.branch(nullptr, wide);
-    } else {
-        bins[0] = p.dst;
-        Inst* slot = IRBuilder(f).at_index(f.blocks[0], 0).make(Op::Alloca, Ty::I64);
-        slot->imm = 1024 * (banks - 1);
-        slot->set_align(16);
-        for (int j = 1; j < banks; ++j) bins[j] = init.offset(slot, 1024 * (j - 1));
-        increments(loop, base, bins);
-    }
-    // Both paths share the scalar tail and the same original exit.
-    Inst* next = loop.make(Op::Add, Ty::I32, {i, loop.constant(Ty::I32, step)});
-    add_operand(i, next);
-    loop.end(loop.cmp(Op::Ult, next, limit), wide, done);
-    done->preds = {wide};
+    // Only inspect input after proving disjoint ranges and enough data.
+    Inst* next = limit;
     if (!p.taps) {
-        Inst* zero = splat(init, init.constant(Ty::I32, 0));
-        Inst* start = init.constant(Ty::I64, 0);
-        Block* clear = f.new_block();
-        init.branch(nullptr, clear);
-        for (Block* b : {clear, done}) {
-            IRBuilder sub(f, b);
-            Inst* off = sub.make(Op::Phi, Ty::I64, {start});
-            Inst* ptr[banks];
-            for (int j = b == clear ? 1 : 0; j < banks; ++j) ptr[j] = plus(sub, bins[j], off);
-            if (b == clear) {
-                for (int j = 1; j < banks; ++j)
-                    for (int k = 0; k < 64; k += 16) sub.store(Ty::V128, sub.offset(ptr[j], k), zero);
-            } else {
-                // Keep adjacent vectors together for paired Q loads/stores.
-                Inst* accum[4];
-                for (int j = 0; j < banks; ++j)
-                    for (int k = 0; k < 4; ++k) {
-                        Inst* part = sub.load(Ty::V128, Ty::V128, sub.offset(ptr[j], 16 * k));
-                        if (!j)
-                            accum[k] = part;
-                        else {
-                            accum[k] = sub.make(Op::Add, Ty::V128, {accum[k], part});
-                            accum[k]->mem = Ty::I32;
-                        }
-                    }
-                for (int k = 0; k < 4; ++k) sub.store(Ty::V128, sub.offset(ptr[0], 16 * k), accum[k]);
+        Inst* slot = IRBuilder(f).at_index(f.blocks[0], 0).make(Op::Alloca, Ty::I64);
+        slot->imm = 3 * 1024;
+        slot->set_align(16);
+        if (a64_cortex_a76) {
+            Block *dense = f.new_block(), *spread = f.new_block();
+            Inst* narrow;
+            Block *choose = f.new_block(), *medium = f.new_block();
+            init.branch(prefer_banks(init, p.src, narrow), dense, choose);
+            IRBuilder select(f, choose), two(f, medium);
+            select.branch(narrow, medium, spread);
+            IRBuilder four(f, dense), direct(f, spread);
+            // The direct loop skips scratch setup and reduction. All
+            // three loops share the scalar tail and a common limit.
+            histogram<1, 32>(f, p, direct, tail, limit, slot);
+            histogram<2, 16>(f, p, two, tail, limit, slot);
+            histogram<4, 8>(f, p, four, tail, limit, slot);
+        } else
+            histogram<4, 8>(f, p, init, tail, limit, slot);
+    } else {
+        Block* wide = f.new_block();
+        IRBuilder loop(f, wide);
+        Inst* i = loop.make(Op::Phi, Ty::I32, {init.constant(Ty::I32, 0)});
+        Inst* delta = bytes(loop, i);
+        Inst* base = plus(loop, p.src, delta);
+        vectors(p, init, loop, base, plus(loop, p.dst, delta));
+        // Only inspect coefficients after both range guards. For even
+        // groups of four weights, equal mirrored pairs halve the number
+        // of vector products. The sum and product both wrap modulo 2^32.
+        if (a64_cortex_a76 && p.taps % 8 == 0) {
+            Block* folded = f.new_block();
+            Inst* symmetric = nullptr;
+            for (int k = 0; k < p.taps / 2; ++k) {
+                auto coeff = [&](int j) {
+                    Inst* v = init.load(Ty::I32, Ty::I32, init.offset(p.weights, 4 * j));
+                    v->set_align(1);
+                    return v;
+                };
+                Inst* eq = init.cmp(Op::Eq, coeff(k), coeff(p.taps - k - 1));
+                symmetric = symmetric ? init.make(Op::And, Ty::I32, {symmetric, eq}) : eq;
             }
-            Inst* bump = sub.offset(off, 64);
-            add_operand(off, bump);
-            sub.branch(sub.cmp(Op::Ult, bump, sub.constant(Ty::I64, 1024)), b, b == clear ? wide : tail);
-        }
+            IRBuilder fast(f, folded);
+            Inst* j = fast.make(Op::Phi, Ty::I32, {init.constant(Ty::I32, 0)});
+            Inst* off = bytes(fast, j);
+            vectors(p, init, fast, plus(fast, p.src, off), plus(fast, p.dst, off), true);
+            init.branch(symmetric, folded, wide);
+            Inst* advance = fast.make(Op::Add, Ty::I32, {j, fast.constant(Ty::I32, step)});
+            add_operand(j, advance);
+            fast.branch(fast.cmp(Op::Ult, advance, limit), folded, tail);
+        } else
+            init.branch(nullptr, wide);
+        Inst* advance = loop.make(Op::Add, Ty::I32, {i, loop.constant(Ty::I32, step)});
+        add_operand(i, advance);
+        loop.end(loop.cmp(Op::Ult, advance, limit), wide, tail);
+        tail->preds.push_back(wide);
+        wide->preds.push_back(wide);
+        if (!a64_cortex_a76) next = advance;
     }
-    wide->preds.push_back(wide);
     rest.branch(rest.cmp(Op::Ult, next, c.bound), c.body, c.exit);
     add_operand(c.iv, next);
     compute_rpo(f);

@@ -124,6 +124,10 @@ inline constexpr bool target_has_mulh = per_arch(true, true, false);
 inline constexpr bool target_has_base_index_disp = per_arch(true, false, false);
 inline bool a64_lse = target_os_macos;
 inline bool a64_dotprod = target_os_macos;
+inline bool a64_crc = target_os_macos;
+inline bool a64_cortex_a76 = false;
+// CPU tuning is independent of the platform ABI and optional instructions.
+inline bool a64_tuned() { return target_os_macos || a64_cortex_a76; }
 inline constexpr bool target_has_fma = per_arch(true, true, false);
 inline constexpr bool target_fma_is_baseline = per_arch(false, true, false);
 inline constexpr bool target_popcnt_is_baseline = per_arch(false, true, true);

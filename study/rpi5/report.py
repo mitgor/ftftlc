@@ -1,0 +1,407 @@
+"""Recompute the Pi 5 report from the sustained measurements."""
+
+import argparse
+import csv
+from io import StringIO
+import json
+from pathlib import Path
+from statistics import geometric_mean, median, quantiles
+
+RESULTS = Path(__file__).parent / "results"
+NAMES = dict(
+    decimal="Decimal",
+    histogram="Histogram",
+    fir="FIR",
+    heapsort="Heapsort",
+    gzip="Gzip",
+    composite="Composite",
+    structural="JSON scan",
+    varints="Varints",
+    lookup="Lookup",
+    fluid="Fluid",
+    q8="Q8 dot",
+    sobel="Sobel",
+    sad="Block SAD",
+    nginx_hash="NGINX hash",
+    nginx_escape="NGINX escape",
+)
+COMPILERS = dict(ftftlc="FTFTLC", ftlc="FTLC", clang="Clang", gcc="GCC")
+
+
+def load(path, names, labels, perf=True):
+    data = json.loads(path.read_text())
+    assert data["cpu"].startswith("Raspberry Pi 5 Model B")
+    assert data["flags"] == ["-O3", "-mcpu=cortex-a76"] and not data["smoke"]
+    assert set(data["results"]) == set(data["workers"]) == set(names)
+    assert set(data["compilers"]) == set(data["binaries"]) == set(labels)
+    assert bool(data.get("counters")) == perf
+    for name, items in data["results"].items():
+        assert set(items) == set(labels)
+        for label, item in items.items():
+            assert data["binaries"][label][data["workers"][name]]
+            assert 0 <= item["max_error"] <= (1e-6 if name == "fluid" else 0)
+            assert len(item["samples"]) == 10
+            for sample in item["samples"]:
+                assert sample["repeats"] > 0 and sample["cpu_ns"] >= 2_000_000_000
+                if perf:
+                    assert sample["cycles"] > 0 and sample["instructions"] > 0
+    return data
+
+
+def per_call(item, key="cpu_ns"):
+    return [s[key] / s["repeats"] for s in item["samples"]]
+
+
+def medians(data, out):
+    times = {}
+    for name in NAMES:
+        times[name] = {}
+        for label in COMPILERS:
+            item = data["results"][name][label]
+            samples = per_call(item)
+            q1, _, q3 = quantiles(samples, method="inclusive")
+            us = times[name][label] = median(samples) / 1000
+            counts = [median(per_call(item, k)) for k in ("cycles", "instructions")]
+            out.writerow(
+                [
+                    name,
+                    label,
+                    f"{us:.6f}",
+                    f"{(q3 - q1) / 1000:.6f}",
+                    *(f"{v:.2f}" for v in counts),
+                ]
+            )
+    return times
+
+
+def check_control(suite, paired, names):
+    assert (paired["cpu"], paired["os"]) == (suite["cpu"], suite["os"])
+    for path, digest in paired["sources"].items():
+        assert suite["sources"][path] == digest, path
+    assert paired["compilers"]["ftftlc"] == suite["compilers"]["ftftlc"]
+    for name in names:
+        worker = suite["workers"][name]
+        assert worker == paired["workers"][name]
+        assert (
+            paired["binaries"]["ftftlc"][worker] == suite["binaries"]["ftftlc"][worker]
+        )
+        assert (
+            paired["binaries"]["previous"][worker]
+            != suite["binaries"]["ftftlc"][worker]
+        )
+
+
+def heap_comparison(suite, paired):
+    before = load(RESULTS / "heap-before.json", ["heapsort"], COMPILERS, perf=False)
+    assert (before["cpu"], before["os"]) == (suite["cpu"], suite["os"])
+    for path, digest in before["sources"].items():
+        # The original baseline predates optional PMU support.
+        if path not in ("benchmarks/standard.py", "benchmarks/native10/run.py"):
+            assert suite["sources"][path] == digest, path
+    for label in ("ftlc", "clang", "gcc"):
+        assert before["compilers"][label] == suite["compilers"][label]
+        assert before["binaries"][label]["native"] == suite["binaries"][label]["native"]
+    assert paired["compilers"]["previous"] == before["compilers"]["ftftlc"]
+    assert (
+        paired["binaries"]["previous"]["native"]
+        == before["binaries"]["ftftlc"]["native"]
+    )
+
+    heap = paired["results"]["heapsort"]
+    changes = []
+    for key, title, scale in (
+        ("cpu_ns", "CPU time (µs)", 1000),
+        ("cycles", "User cycles", 1),
+        ("instructions", "Retired user instructions", 1),
+    ):
+        old, new = (
+            median(per_call(heap[k], key)) / scale for k in ("previous", "ftftlc")
+        )
+        changes.append(
+            f"| {title} | {old:,.2f} | {new:,.2f} | {100 * (new / old - 1):+.1f}% |"
+        )
+    start = before["results"]["heapsort"]
+    return f"""## Heapsort experiment
+
+In the [initial four-way run](heap-before.json), FTFTLC took {median(per_call(start['ftftlc'])) / 1000:.2f} µs and upstream FTLC took {median(per_call(start['ftlc'])) / 1000:.2f} µs.
+The [A76 change](../../../src/arch/selected_load.h) separates the two-child descent from the guarded tail and computes both possible next indices alongside the loads.
+The kernel and its input stayed unchanged.
+
+A [separate two-worker run](control.json) compared the exact pre-change and optimized executables concurrently. These medians are from that comparison alone.
+
+| Per call | Before | After | Change |
+|---|---:|---:|---:|
+{chr(10).join(changes)}"""
+
+
+RUNS = {
+    RESULTS: ["heapsort"],
+    RESULTS / "four": ["fir", "varints", "fluid", "sad"],
+    RESULTS / "lookup": ["lookup", "histogram", "sad"],
+    RESULTS / "blend": ["heapsort", "composite", "varints", "fluid"],
+    RESULTS / "latest": ["lookup", "histogram", "heapsort", "sad"],
+}
+
+
+def tuned_comparison(paired, names):
+    changes = []
+    separated = 0
+    for name in names:
+        items = paired["results"][name]
+        separated += max(per_call(items["ftftlc"])) < min(per_call(items["previous"]))
+        values = [NAMES[name]]
+        for key in ("cpu_ns", "cycles", "instructions"):
+            old, new = (median(per_call(items[k], key)) for k in ("previous", "ftftlc"))
+            if key == "cpu_ns":
+                values.append(f"{old / 1000:.4f} → {new / 1000:.4f}")
+            else:
+                values.append(f"{old:,.1f} → {new:,.1f}")
+            delta = round(100 * (new / old - 1), 1)
+            values.append(f"{delta:+.1f}%" if delta else "0.0%")
+        changes.append("| " + " | ".join(values) + " |")
+    if "composite" in names:
+        section = "heapsort-composite-varints-and-fluid"
+        previous = (
+            "[Earlier lookup, histogram and SAD experiment](../lookup/summary.md)"
+        )
+    elif "lookup" in names and "heapsort" in names:
+        section = "lookup-recovery-and-loop-scheduling"
+        previous = "[Earlier suite and lookup regression](../blend/summary.md)"
+    elif "lookup" in names:
+        section = "lookup-histogram-and-sad"
+        previous = (
+            "[Earlier FIR, varints, fluid and SAD experiment](../four/summary.md)"
+        )
+    else:
+        section = "four-workload-follow-up"
+        previous = "[Earlier suite and heapsort experiment](../summary.md)"
+    return f"""## Effect of the Cortex-A76 optimizations
+
+The [two-worker comparison](control.json) ran the starting checkout and optimized build together on the same board. Each entry is a median per call over ten samples. The four-way table above comes from a separate run. Both runs used identical optimized workers, inputs and reference outputs.
+On {separated} of {len(names)} workloads, every optimized sample took less CPU time per call than every baseline sample.
+
+| Workload | CPU µs | Change | User cycles | Change | Instructions | Change |
+|---|---:|---:|---:|---:|---:|---:|
+{chr(10).join(changes)}
+
+[Code generation and safeguards](../../README.md#{section}) · {previous}"""
+
+
+def counter_trials(path, names):
+    note = (
+        "These repeat the tuning trials after the sustained run. Short samples are sensitive to changes in branch prediction."
+        if "lookup" in names
+        else "These trials helped select the schedules and are separate from the sustained comparisons above."
+    )
+    with path.open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == len(names) * 2 * 8
+    table = []
+    for name in names:
+        values = [NAMES[name]]
+        for key in ("cycles", "instructions", "branch_misses", "cache_misses"):
+            pair = []
+            for label in ("previous", "ftftlc"):
+                samples = [
+                    r for r in rows if r["workload"] == name and r["compiler"] == label
+                ]
+                assert sorted(int(r["sample"]) for r in samples) == list(range(1, 9))
+                pair.append(median(float(r[key]) for r in samples))
+            values.append(f"{pair[0]:,.2f} → {pair[1]:,.2f}")
+        table.append("| " + " | ".join(values) + " |")
+    return f"""## Hardware counters during tuning
+
+These [short trials](probes.csv) ran the same two executables in alternating order for eight rounds of about 40 ms per worker. Each cell gives median user events per call before and after tuning. Linux perf counted all four events together. {note}
+
+| Workload | Cycles | Instructions | Branch misses | Cache misses |
+|---|---:|---:|---:|---:|
+{chr(10).join(table)}"""
+
+
+def histogram_trials(path, latest=False):
+    with path.open() as stream:
+        rows = list(csv.DictReader(stream))
+    bins = (256, 128, 64, 32, 16, 8, 4, 2, 1) if latest else (256, 64, 16, 4, 2, 1)
+    schedules = ("previous", "ftftlc") if latest else ("previous", "two", "adaptive")
+    columns = (
+        ("Starting checkout", "Optimized")
+        if latest
+        else ("Previous four arrays", "Always two arrays", "Adaptive")
+    )
+    assert len(rows) == len(bins) * len(schedules) * 8
+    table = []
+    for n in bins:
+        cycles = []
+        for schedule in schedules:
+            samples = [
+                r
+                for r in rows
+                if int(r["active_bins"]) == n and r["schedule"] == schedule
+            ]
+            assert sorted(int(r["sample"]) for r in samples) == list(range(1, 9))
+            cycles.append(median(float(r["cycles"]) for r in samples))
+        table.append(f"| {n} | " + " | ".join(f"{c:,.0f}" for c in cycles) + " |")
+    note = "All three schedules" if latest else "Both schedules"
+    return f"""## Histogram sensitivity to repeated values
+
+These [short trials](histogram.csv) restrict each input byte to its low bits to vary the number of active bins. The 256-bin row uses the standard input. Each cell gives median user cycles per call across eight rounds with rotating execution order. These samples are separate from the sustained comparisons.
+
+| Active bins | {" | ".join(columns)} |
+|---:|{"---:|" * len(columns)}
+{chr(10).join(table)}
+
+The adaptive loop samples the first 16 bytes. It can choose a slower schedule if the start of the buffer is unrepresentative. {note} count every byte."""
+
+
+def render(directory):
+    follow_up = directory != RESULTS
+    suite = load(directory / "final.json", NAMES, COMPILERS)
+    names = RUNS[directory]
+    paired = load(directory / "control.json", names, ["ftftlc", "previous"])
+    check_control(suite, paired, names)
+    comparison = (
+        tuned_comparison(paired, names) if follow_up else heap_comparison(suite, paired)
+    )
+    if directory == RESULTS / "latest":
+        regression = load(RESULTS / "blend/final.json", NAMES, COMPILERS)
+        earlier = load(RESULTS / "lookup/final.json", NAMES, COMPILERS)
+        recovery = load(directory / "recovery.json", ["lookup"], ["ftftlc", "previous"])
+        check_control(suite, recovery, ["lookup"])
+        assert suite["sources"] == regression["sources"] == earlier["sources"]
+        assert (
+            recovery["binaries"]["previous"]["native"]
+            == earlier["binaries"]["ftftlc"]["native"]
+        )
+        for worker in paired["binaries"]["previous"]:
+            assert (
+                paired["binaries"]["previous"][worker]
+                == regression["binaries"]["ftftlc"][worker]
+            )
+        values = recovery["results"]["lookup"]
+        old, new = (median(per_call(values[k])) / 1000 for k in ("previous", "ftftlc"))
+        historical, start, current = (
+            median(per_call(run["results"]["lookup"]["ftftlc"])) / 1000
+            for run in (earlier, regression, suite)
+        )
+        comparison += f"""
+
+## Lookup against the earlier worker
+
+The [additional paired run](recovery.json) compared this build directly with the worker from [before the regression](../lookup/summary.md). The earlier binary matched by SHA-256. Median CPU time went from {old:.4f} to {new:.4f} µs per call ({100 * (new / old - 1):+.1f}%). The starting checkout in the table above matches the [subsequent build](../blend/summary.md#lookup-regression). The two comparisons ran separately.
+
+Across the three independent four-compiler runs, lookup took {historical:.4f}, {start:.4f} and {current:.4f} µs, respectively. The latest median was {100 * (current / historical - 1):+.1f}% relative to the first and {100 * (current / start - 1):+.1f}% relative to the second. These runs differ in system load and timing. Use the paired results above for the direct comparisons."""
+        comparison += "\n\n" + counter_trials(directory / "probes.csv", names)
+        comparison += "\n\n" + histogram_trials(
+            directory / "histogram.csv", latest=True
+        )
+    if directory == RESULTS / "lookup":
+        trial = load(directory / "two-bank-control.json", names, ["ftftlc", "previous"])
+        for key in ("cpu", "os", "flags", "sources", "workers"):
+            assert trial[key] == paired[key]
+        for key in ("compilers", "binaries"):
+            assert trial[key]["previous"] == paired[key]["previous"]
+        comparison += "\n\n" + histogram_trials(directory / "histogram.csv")
+    if "composite" in names:
+        comparison += "\n\n" + counter_trials(directory / "probes.csv", names)
+        lookup = load(directory / "lookup.json", ["lookup"], ["ftftlc", "previous"])
+        check_control(suite, lookup, ["lookup"])
+        for key in ("compilers", "binaries"):
+            assert lookup[key] == paired[key]
+        old, new = (
+            median(per_call(lookup["results"]["lookup"][label])) / 1000
+            for label in ("previous", "ftftlc")
+        )
+        comparison += f"""
+
+## Lookup regression
+
+The [additional paired run](lookup.json) measured {old:.4f} µs per call before tuning and {new:.4f} µs after ({100 * (new / old - 1):+.1f}%). The lookup instructions were byte-identical but moved within the native executable. This comparison cannot isolate the effect of code placement."""
+        prior = json.loads((RESULTS / "lookup/final.json").read_text())
+        assert prior["sources"] == suite["sources"]
+        assert (
+            prior["binaries"]["ftftlc"]["native"]
+            == paired["binaries"]["previous"]["native"]
+        )
+    root = "../../../.." if follow_up else "../../.."
+    nice = 19 if follow_up else 12
+    csv_file = StringIO()
+    out = csv.writer(csv_file, lineterminator="\n")
+    out.writerow(
+        [
+            "workload",
+            "compiler",
+            "median_cpu_us",
+            "iqr_cpu_us",
+            "median_user_cycles",
+            "median_user_instructions",
+        ]
+    )
+    times = medians(suite, out)
+    rows, ratios = [], []
+    separated = 0
+    for name, values in times.items():
+        items = suite["results"][name]
+        fastest_sample = min(min(per_call(items[k])) for k in ("ftlc", "clang", "gcc"))
+        separated += max(per_call(items["ftftlc"])) < fastest_sample
+        best = min(("ftlc", "clang", "gcc"), key=values.get)
+        ratio = values[best] / values["ftftlc"]
+        ratios.append(ratio)
+        cells = [f"{values[k]:.4f}" for k in COMPILERS]
+        cells.append(f"{COMPILERS[best]} ({ratio:.2f}×)")
+        rows.append("| " + NAMES[name] + " | " + " | ".join(cells) + " |")
+    speeds = []
+    for label in ("ftlc", "clang", "gcc"):
+        speed = geometric_mean(v[label] / v["ftftlc"] for v in times.values())
+        speeds.append(f"{speed:.2f}× against {COMPILERS[label]}")
+    with (directory / "thermal.csv").open() as stream:
+        readings = list(csv.DictReader(stream))
+    temp = [int(r["temp_mC"]) / 1000 for r in readings]
+    clock = [int(r["arm_hz"]) / 1e9 for r in readings]
+    flags = sum(int(r["throttle"], 16) != 0 for r in readings)
+    versions = "\n".join(
+        f"* {title} reported `{suite['compilers'][key]['version']}`."
+        for key, title in COMPILERS.items()
+    )
+    md = f"""# Raspberry Pi 5 compiler measurements
+
+FTFTLC had the lowest median CPU time on **{sum(r > 1 for r in ratios)} of 15** workloads.
+The geometric mean speedup was **{geometric_mean(ratios):.2f}×** against the fastest other compiler on each workload.
+Against individual compilers the geometric means were {", ".join(speeds)}.
+On {separated} of 15 workloads, even the slowest FTFTLC sample took less CPU time per call than the fastest competing sample.
+
+Times are median process CPU microseconds per call. Lower is better. The last column divides the fastest competing time by FTFTLC time using unrounded medians.
+
+| Workload | FTFTLC | FTLC | Clang | GCC | Fastest rival / FTFTLC |
+|---|---:|---:|---:|---:|---:|
+{chr(10).join(rows)}
+
+[CPU time, interquartile range and hardware counts per call](medians.csv) · [All 600 samples and hashes](final.json)
+
+{comparison}
+
+## Measurement conditions
+
+* {suite['cpu']}, four Cortex-A76 cores, 16 KiB pages, Debian 12, `{suite['os']}`.
+* All compilers received `{" ".join(suite["flags"])}`. Each compiler chose its own code generation and runtime.
+{versions}
+* [Standard suite]({root}/benchmarks/README.md#standard-native-suite) with resident workers, one per compiler, started in rotating order. All workers ran at nice +{nice} without affinity alongside existing services. Contention and shared caches can affect close results.
+* Each worker warmed up for three CPU seconds, then recorded ten samples of at least two CPU seconds each. Each batch checked the return sum. Reference checks covered the output before and after timing.
+* User cycles and retired instructions came from a per-worker Linux perf group. The runner rejects multiplexed counts. CPU time includes system time. Samples contain repeated calls on the same input.
+* [Board readings](thermal.csv) every five seconds during the four-way run from {readings[0]['utc']} to {readings[-1]['utc']}. The ondemand governor was unchanged. The clock read {min(clock):.6f}–{max(clock):.6f} GHz and the temperature ranged from {min(temp):.1f} to {max(temp):.1f} °C. Of {len(readings)} readings, {flags} had nonzero throttle flags.
+"""
+    return {"summary.md": md, "medians.csv": csv_file.getvalue()}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--write", action="store_true")
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("Enable assertions to verify measurements")
+    for directory in RUNS:
+        for filename, text in render(directory).items():
+            path = directory / filename
+            if args.write:
+                path.write_text(text)
+            elif path.read_text() != text:
+                raise SystemExit(f"Out of date: {path}")

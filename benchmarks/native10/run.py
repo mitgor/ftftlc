@@ -2,6 +2,7 @@
 
 import argparse
 import concurrent.futures
+from contextlib import nullcontext
 import ctypes as ct
 import hashlib
 import json
@@ -72,7 +73,7 @@ def counters(p):
     return (*data, time.perf_counter_ns())
 
 
-def measure(name, label):
+def measure(name, label, counter_group=None):
     cwd = D / ("job-" + label)
     cwd.mkdir(exist_ok=True)
     (cwd / "input.bin").write_bytes((F / (name + ".bin")).read_bytes())
@@ -96,13 +97,13 @@ def measure(name, label):
 
             def interval(seconds):
                 nonlocal repeats
-                start = counters(p)
+                start = read()
                 count = 0
                 while True:
                     assert batch(repeats) == (total * repeats) & 0xFFFFFFFF
                     count += repeats
                     cpu, inst, cycles, perf, wall = [
-                        x - y for x, y in zip(counters(p), start)
+                        x - y for x, y in zip(read(), start)
                     ]
                     repeats = max(
                         2,
@@ -122,12 +123,14 @@ def measure(name, label):
                             wall_ns=wall,
                         )
 
-            repeats = 16
-            interval(0.03 if args.smoke else 3)
-            rows = [
-                interval(0.04 if args.smoke else 2)
-                for _ in range(1 if args.smoke else 10)
-            ]
+            group = counter_group(p.pid) if counter_group else nullcontext(lambda: counters(p))
+            with group as read:
+                repeats = 16
+                interval(0.03 if args.smoke else 3)
+                rows = [
+                    interval(0.04 if args.smoke else 2)
+                    for _ in range(1 if args.smoke else 10)
+                ]
             assert check() == (total, error)
             p.stdin.write(b"0\n")
             p.stdin.flush()

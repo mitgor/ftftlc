@@ -247,6 +247,7 @@ struct alignas(64) Block {
     bool cold = false;
     bool dispatch : 1 = false;
     bool hint_cold : 1 = false;
+    bool align_loop32 : 1 = false;
     bool vector_loop : 1 = false;
     bool in_handler : 1 = false;
     bool lane_rest : 1 = false;

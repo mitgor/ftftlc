@@ -24,30 +24,65 @@ struct Decoder : ByteFields::Stream {
         Inst* c = start.make(Op::Phi, Ty::I32, {zero});
         Inst* ptr = start.make(Op::Add, Ty::I64, {src, start.make(Op::ZExt, Ty::I64, {i})});
         IRBuilder store(f, put);
-        Inst* bits = store.make(Op::Phi, Ty::I32);
+        Inst* bits = a64_cortex_a76 ? nullptr : store.make(Op::Phi, Ty::I32);
         Inst* next = store.make(Op::Phi, Ty::I32);
+        Inst* inc = a64_cortex_a76 ? store.make(Op::Phi, Ty::I32) : nullptr;
+        auto emit_word = [&](IRBuilder& out, Inst* value) {
+            Inst* index = out.make(Op::ZExt, Ty::I64, {c});
+            Inst* off = out.make(Op::Shl, Ty::I64, {index, out.constant(Ty::I32, 2)});
+            out.store(Ty::I32, out.make(Op::Add, Ty::I64, {dst, off}), value)->set_align(1);
+            return out.make(Op::Add, Ty::I32, {c, out.constant(Ty::I32, 1)});
+        };
         Inst* acc = nullptr;
         for (int j = 0; j < 5; ++j) {
             IRBuilder ib(f, lanes[j]);
             Inst* x = ib.load(Ty::I32, Ty::I8, ib.offset(ptr, j));
-            Inst* data = ib.make(Op::And, Ty::I32, {x, ib.constant(Ty::I32, 127)});
-            if (j) {
-                Inst* part = ib.make(Op::Shl, Ty::I32, {data, ib.constant(Ty::I32, 7 * j)});
-                acc = ib.make(Op::Or, Ty::I32, {acc, part});
-            } else
-                acc = data;
-            add_operand(bits, acc);
-            add_operand(next, ib.make(Op::Add, Ty::I32, {i, ib.constant(Ty::I32, j + 1)}));
+            auto append = [&](IRBuilder& out, Inst* data) {
+                if (!j) return data;
+                Inst* part = out.make(Op::Shl, Ty::I32, {data, out.constant(Ty::I32, 7 * j)});
+                return out.make(Op::Or, Ty::I32, {acc, part});
+            };
+            auto masked = [&](IRBuilder& out) {
+                return append(out, out.make(Op::And, Ty::I32, {x, out.constant(Ty::I32, 127)}));
+            };
+            auto advance = [&](IRBuilder& out) {
+                return out.make(Op::Add, Ty::I32, {i, out.constant(Ty::I32, j + 1)});
+            };
             Inst* high = ib.make(Op::And, Ty::I32, {x, ib.constant(Ty::I32, 128)});
-            ib.branch(ib.cmp(Op::Ne, high, zero), j == 4 ? fallback : lanes[j + 1], put);
+            Block* cont = j == 4 ? fallback : lanes[j + 1];
+            if (a64_cortex_a76) {
+                // Let continuations fall through. A terminating byte is
+                // already below 128, so ORR can shift it directly into
+                // the result without masking its payload first.
+                Block* hit = f.new_block();
+                IRBuilder finish(f, hit);
+                Inst* done = emit_word(finish, append(finish, x));
+                Inst* pos1 = advance(finish);
+                finish.branch(finish.cmp(Op::Ult, pos1, limit), loop, put);
+                add_operand(i, pos1);
+                add_operand(c, done);
+                add_operand(inc, done);
+                add_operand(next, pos1);
+                ib.branch(ib.cmp(Op::Eq, high, zero), hit, cont);
+                if (j < 4) {
+                    IRBuilder more(f, cont);
+                    acc = masked(more);
+                }
+            } else {
+                acc = masked(ib);
+                add_operand(bits, acc);
+                add_operand(next, advance(ib));
+                ib.branch(ib.cmp(Op::Ne, high, zero), cont, put);
+            }
         }
-        Inst* index = store.make(Op::ZExt, Ty::I64, {c});
-        Inst* off = store.make(Op::Shl, Ty::I64, {index, store.constant(Ty::I64, 2)});
-        store.store(Ty::I32, store.make(Op::Add, Ty::I64, {dst, off}), bits)->set_align(1);
-        Inst* inc = store.make(Op::Add, Ty::I32, {c, store.constant(Ty::I32, 1)});
-        store.branch(store.cmp(Op::Ult, next, limit), loop, tail);
-        add_operand(i, next);
-        add_operand(c, inc);
+        if (a64_cortex_a76)
+            store.branch(nullptr, tail);
+        else {
+            inc = emit_word(store, bits);
+            store.branch(store.cmp(Op::Ult, next, limit), loop, tail);
+            add_operand(i, next);
+            add_operand(c, inc);
+        }
         IRBuilder rest(f, tail);
         rest.branch(rest.cmp(Op::Ult, next, n), fallback, exit);
         add_operand(exit->insts.front(), inc);

@@ -3702,7 +3702,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 for (u32 k = 0; k < f.lane; ++k) a_.ins(vaddlp(k, d, d));
                 return;
             case NeonForm::PairSums: return a_.ins(vmisc(true, f.uns, f.lane, 2, d, x));
-            case NeonForm::Across: return a_.ins(f.word | x << 5 | d);
+            case NeonForm::Unary: return a_.ins(f.word | x << 5 | d);
             case NeonForm::FromInt: return a_.ins(vfmisc(vscvtf | u32{f.uns} << 29, f.lane == 3, d, x));
             case NeonForm::ToInt: {
                 a_.ins(vmovi_for(0x4F0000004F000000, FS2));
@@ -4149,6 +4149,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
         for (Block* b : f_.blocks) {
             if (forwards(b)) continue;
             lse_held_ = false;
+            // Keep padding outside the back edge and all branch targets.
+            if (b->align_loop32)
+                while (a_.pos() % 32) a_.ins(nop());
             block_pos_[b->id] = block_start_ = a_.pos();
             enter_flags(b);
             last_.at = SIZE_MAX;
@@ -4245,9 +4248,29 @@ void loop_while_above_64(A64Asm& a, usize loop) {
     a.ins(b_cond(HI, i64(loop) - i64(a.pos())));
 }
 
-void emit_block_copy(A64Asm& a, bool overlap) {
+void emit_block_copy(A64Asm& a, bool overlap, bool tune_a76) {
     auto ld = [&](u32 q, u32 base, i32 off) { a.ins(ldstp_q(true, 2, q, q + 1, base, off)); };
     auto st = [&](u32 q, u32 base, i32 off) { a.ins(ldstp_q(false, 2, q, q + 1, base, off)); };
+    // The aligned copy loop carries 64 bytes in q20..q23. On Cortex-A76
+    // interleave three cache lines of non-writeback pairs per pointer
+    // update. Leave 1..192 bytes of loop count to the existing finish.
+    auto bulk = [&](u32 src, u32 dst, int direction) {
+        if (!tune_a76) return;
+        a.ins(cmp_imm(1, 2, 192));
+        FwdBranch small = fwd_branch(a, b_cond(LS, 0));
+        usize start = a.pos();
+        for (int off = 32; off <= 192; off += 32) {
+            u32 q = off % 64 ? 20 : 22;
+            st(q, dst, direction * off);
+            ld(q, src, direction * off);
+        }
+        for (u32 base : {src, dst})
+            a.ins(direction > 0 ? add_imm(1, base, base, 192) : sub_imm(1, base, base, 192));
+        a.ins(sub_imm(1, 2, 2, 192));
+        a.ins(cmp_imm(1, 2, 192));
+        a.ins(b_cond(HI, i64(start) - i64(a.pos())));
+        small.bind();
+    };
     auto ends = [&](u32 size) {
         bool fp = size == 4;
         u32 r = fp ? 16 : 4;
@@ -4318,6 +4341,7 @@ void emit_block_copy(A64Asm& a, bool overlap) {
     a.ins(sub_imm(1, 3, 3, 16));
     a.ins(subs_imm(1, 2, 2, 144));
     FwdBranch tail = fwd_branch(a, b_cond(LS, 0));
+    bulk(1, 3, 1);
     usize loop = a.pos();
     st(20, 3, 32);
     ld(20, 1, 32);
@@ -4345,6 +4369,7 @@ void emit_block_copy(A64Asm& a, bool overlap) {
     a.ins(ldst_unscaled(4, 0, true, 24, 5, -16));
     a.ins(subs_imm(1, 2, 2, 128));
     FwdBranch head = fwd_branch(a, b_cond(LS, 0));
+    bulk(4, 3, -1);
     loop = a.pos();
     st(20, 3, -32);
     ld(20, 4, -32);
@@ -4508,7 +4533,7 @@ bool emit_handwritten(Function* f, const Module& m, FuncCode& out) {
     }
     if (f->params.size() == 3 && (n == "memcpy" || n == "memset" || n == "memmove")) {
         if (n == "memset") emit_memset(a);
-        else emit_block_copy(a, n == "memmove");
+        else emit_block_copy(a, n == "memmove", a64_cortex_a76 && !m.optimize_size);
         return true;
     }
     if (n == "__ftl_vdso_call") {
@@ -4580,10 +4605,10 @@ bool emit_handwritten(Function* f, const Module& m, FuncCode& out) {
 void generate(Function* f, const Module& m, FuncCode& out, bool optimized, bool keep_fp) {
     codegen_fn = f->name.c_str();
     if (emit_handwritten(f, m, out)) return;
-    if constexpr (target_os_macos) {
-        if (optimized) {
-            BitWindow::lower(*f);
-            IeeeCrc::lower(*f);
+    if (optimized) {
+        if (a64_tuned()) BitWindow::lower(*f);
+        if (a64_crc) IeeeCrc::lower(*f);
+        if (a64_tuned()) {
 #ifdef FTL_A64_SELECT_TABLES
             SelectTable::lower(*f, out.select_table);
 #endif

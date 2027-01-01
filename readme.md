@@ -1,8 +1,14 @@
 # FTFTLC
 
-**Faster Than Faster Than Light** is an experimental C23 and C++23 compiler fork of [FTLC 0.5.9](https://github.com/rysana-os/ftlc/tree/299d60406e75694077feeba827a2e2b1acdf859a). Its Apple Silicon, Windows x64 and 32-bit code generation paths optimize packed data, variable-length fields, bounded byte comparisons and CRC loops.
+**Faster Than Faster Than Light** is an experimental C23 and C++23 compiler fork of [FTLC 0.5.9](https://github.com/rysana-os/ftlc/tree/299d60406e75694077feeba827a2e2b1acdf859a). Its Raspberry Pi 5, Apple Silicon, Windows x64 and 32-bit code generation paths optimize packed data, variable-length fields, bounded byte comparisons and CRC loops.
 
 [Download 0.2](https://github.com/mitgor/ftftlc/releases/tag/v0.2.0) · [Build](#build) · [Benchmark methods](benchmarks/README.md) · [Native results CSV](study/windows/results/native.csv) · [Cross-platform results](benchmarks/extended/results/suite.csv) · [Platform guides](#documentation)
+
+## Raspberry Pi 5
+
+On the Pi running 64-bit Linux, on Apple Silicon macOS or on Linux x86-64, run `sh build.sh --rpi5` and then `build/ftftlc-rpi5 -O3 hello.c -o hello`. Run the resulting ARM64 Linux executable on the Pi. The [Cortex-A76 guide](study/rpi5/README.md) covers the native driver, NEON scheduling, feature overrides and all 15 correctness checks.
+
+On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC recorded the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. The geometric mean speedup was **1.79×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload. In a separate [paired comparison](study/rpi5/README.md#lookup-recovery-and-loop-scheduling), the latest changes reduced median CPU time by 7.4% for lookup, 2.4% for histogram, 5.0% for heapsort and 2.6% for block SAD. [Lookup also ran 1.4% faster](study/rpi5/results/latest/summary.md#lookup-against-the-earlier-worker) in a direct comparison with the worker from before the [previous regression](study/rpi5/results/blend/summary.md#lookup-regression).
 
 ## Standard native benchmarks
 

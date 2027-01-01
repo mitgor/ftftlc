@@ -26,6 +26,8 @@ python3 benchmarks/standard.py
 python3 benchmarks/standard.py --names q8 sobel sad nginx_hash nginx_escape
 ```
 
+On [Raspberry Pi 5](../study/rpi5/README.md) with 64-bit Linux, use `sh benchmarks/run.sh --native --rpi5 --smoke --labels ftftlc gcc` to check all 15 workloads with `-O3 -mcpu=cortex-a76`. For the [four-compiler comparison](../study/rpi5/results/latest/summary.md), run `python3 benchmarks/standard.py --rpi5 --perf`. Omit `--perf` if Linux disallows hardware counters. The option measures user cycles and retired instructions per worker and rejects multiplexed samples.
+
 The standard run writes `build/standard/run.json` and `build/standard/summary.md`. A smoke run only writes `smoke.json` as its report. Use `--labels ftftlc clang` to select compilers or `--previous PATH` to add a control. The four default compilers are FTFTLC, FTLC, Clang and GCC at `-O3`. On Linux run `sh build-linux.sh` and `python3 study/prepare.py` before invoking the Python runner. On Windows follow the [native toolchain and fixture setup](native10/reproduce.md#windows-x64). The timing table uses process CPU time on each host. Linux lacks the Apple hardware counts and Windows records process cycle units separately.
 
 The [Q8 follow-up](apple/q8-loads/README.md#reproduce) adds a separate four-compiler run at 1, 2, 3, 31, 255 and 256 blocks. Use `python3 benchmarks/apple/batch_report.py --q8-loads` to verify its archived samples and all 15 standard results.

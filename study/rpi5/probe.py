@@ -1,0 +1,135 @@
+"""Short alternating PMU trials. Run after the paired comparison in README.md."""
+
+from contextlib import ExitStack, contextmanager
+import csv
+import ctypes
+import os
+from pathlib import Path
+import platform
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path("build/standard")
+LABELS = ("previous", "ftftlc")
+EVENTS = ("cycles", "instructions", "branch_misses", "cache_misses")
+
+
+@contextmanager
+def counters(pid):
+    # ARM64 Linux perf_event_open. Read all four user events in one group.
+    libc = ctypes.CDLL(None, use_errno=True)
+    clock = ctypes.c_int()
+    err = libc.clock_getcpuclockid(pid, ctypes.byref(clock))
+    if err:
+        raise OSError(err, os.strerror(err))
+    leader = -1
+    with ExitStack() as stack:
+        for event in (0, 1, 5, 3):
+            fmt = 8 | 1 | 2  # PERF_FORMAT_GROUP, time enabled and running
+            flags = (1 << 5) | (1 << 6)  # exclude kernel and hypervisor
+            attr = struct.pack("<II5Q16x", 0, 64, event, 0, 0, fmt, flags)
+            fd = libc.syscall(241, attr, pid, -1, leader, 8)
+            if fd < 0:
+                err = ctypes.get_errno()
+                raise OSError(err, "perf_event_open: " + os.strerror(err))
+            stack.callback(os.close, fd)
+            if leader == -1:
+                leader = fd
+
+        def read():
+            size, enabled, running, *values = struct.unpack("<7Q", os.read(leader, 56))
+            if size != len(EVENTS) or enabled != running:
+                raise RuntimeError("Incomplete or multiplexed PMU group")
+            return (time.clock_gettime_ns(clock.value), *values)
+
+        yield read
+
+
+@contextmanager
+def worker(path, data, expected):
+    with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+        out = Path(folder) / "output.bin"
+        (Path(folder) / "input.bin").write_bytes(data)
+        with subprocess.Popen(
+            [path.resolve()], cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        ) as proc:
+            count = len(expected) // 4
+
+            def batch(n):
+                proc.stdin.write(f"{n}\n".encode())
+                proc.stdin.flush()
+                if int(proc.stdout.readline()) != (n * count) & 0xFFFFFFFF:
+                    raise ValueError(f"{path} returned the wrong sum")
+
+            def verify():
+                out.unlink(missing_ok=True)
+                batch(1)
+                if out.read_bytes()[: len(expected)] != expected:
+                    raise ValueError(f"{path} produced incorrect output")
+
+            verify()
+            with counters(proc.pid) as read:
+
+                def interval(n):
+                    before = read()
+                    batch(n)
+                    return [(v - u) / n for u, v in zip(before, read())]
+
+                repeats = max(2, round(40_000_000 / interval(2048)[0]))
+
+                def measure():
+                    interval(max(10, repeats // 10))
+                    return interval(repeats)
+
+                yield measure
+            verify()
+            proc.stdin.close()
+            if proc.wait():
+                raise RuntimeError(f"{path} exited with an error")
+
+
+def trial(name, bins=None):
+    data = (ROOT / "fixtures" / (name + ".bin")).read_bytes()
+    expected = (ROOT / "fixtures" / (name + ".ref")).read_bytes()
+    if bins is not None:
+        # Keep the header and 16 coefficient words, change only the input.
+        body = bytes(x % bins for x in data[8:-64])
+        data = data[:8] + body + data[-64:]
+        expected = struct.pack("<256I", *(body.count(i) for i in range(256)))
+    folder = ROOT / ("c" if name == "sad" else "native")
+    rows = {label: [] for label in LABELS}
+    with ExitStack() as stack:
+        measure = {
+            label: stack.enter_context(worker(folder / label, data, expected))
+            for label in LABELS
+        }
+        for i in range(8):
+            for label in LABELS[::-1] if i % 2 else LABELS:
+                rows[label].append(measure[label]())
+    for label, samples in rows.items():
+        for i, sample in enumerate(samples, 1):
+            yield [bins or name, label, i, *(f"{v:.6f}" for v in sample)]
+
+
+def main():
+    if sys.platform != "linux" or platform.machine() != "aarch64":
+        raise SystemExit("Run on 64-bit ARM Linux")
+    dest = Path("build/rpi5-probes")
+    dest.mkdir(exist_ok=True)
+    with (dest / "probes.csv").open("w") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(["workload", "compiler", "sample", "cpu_ns", *EVENTS])
+        for name in ("lookup", "histogram", "heapsort", "sad"):
+            writer.writerows(trial(name))
+    with (dest / "histogram.csv").open("w") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(["active_bins", "schedule", "sample", "cpu_ns", *EVENTS])
+        for bins in (256, 128, 64, 32, 16, 8, 4, 2, 1):
+            writer.writerows(trial("histogram", bins))
+
+
+if __name__ == "__main__":
+    main()

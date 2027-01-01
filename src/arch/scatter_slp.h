@@ -284,6 +284,140 @@ struct Builder {
     }
 };
 
+#ifdef FTL_ARCH_A64
+// A row's boundary tests are invariant across its cells. When all are
+// false, a second copy of the loop can skip the per-store selections.
+// Keep the original loop for the rows that need boundary handling.
+inline void interior_rows(const Module& m, Function& f, Block* h) {
+    Block *pre = h->preds[0], *exit = h->succs[1];
+    if (h->in_handler || exit->count_leading(Op::Phi)) return;
+    for (Block* b : f.blocks)
+        if (b != h)
+            for (Inst* v : b->insts)
+                for (Inst* op : v->ops)
+                    if (op->block == h) return;
+    Vec<Inst*> choices, flags;
+    for (Inst* v : h->insts) {
+        if (v->op != Op::Select || v->ty != Ty::I64) continue;
+        Inst* cond = v->ops[0];
+        if (cond->ty != Ty::I32 || cond->block == h || !is_int_compare(cond->op)) continue;
+        choices.push_back(v);
+        if (!contains(flags, cond)) flags.push_back(cond);
+    }
+    if (choices.size() < 4 || flags.size() > 8) return;
+    Vec<Block*> map(f.blocks.size(), nullptr);
+    ValueMap vm(usize(f.next_id));
+    clone_region(f, {h}, map, vm);
+    Block* hot = map[h->id];
+    pre->take_last();
+    IRBuilder route(f, pre);
+    Inst* any = flags.front();
+    for (usize j = 1; j < flags.size(); ++j) any = route.make(Op::Or, Ty::I32, {any, flags[j]});
+    route.end(any, h, hot);
+    exit->preds.push_back(hot);
+    Replacer repl(f);
+    for (Inst* v : choices) repl.set(vm.get(v), vm.get(v->ops[2]));
+    repl.apply(f);
+
+    // Split (row + column) * stride into a loop invariant and a
+    // column term shared by neighboring stores, modulo 2^64.
+    Vec<Inst*> products;
+    for (Inst* v : hot->insts)
+        if (v->op == Op::Mul && v->ty == Ty::I64 && v->ops[1]->is_const() &&
+            v->ops[0]->op == Op::Add && v->ops[0]->ops[0]->block != hot)
+            products.push_back(v);
+    Replacer split(f);
+    for (Inst* v : products) {
+        auto ir = IRBuilder(f).before(v);
+        Inst* row = ir.make(Op::Mul, Ty::I64, {v->ops[0]->ops[0], v->ops[1]});
+        Inst* col = ir.make(Op::Mul, Ty::I64, {v->ops[0]->ops[1], v->ops[1]});
+        split.set(v, ir.make(Op::Add, Ty::I64, {row, col}));
+    }
+    split.apply(f);
+    f.cfg_changed();
+    compute_rpo(f);
+    compute_dominators(f);
+    eliminate_dead_code(f);
+    local_value_numbering(m, f);
+    hoist_loop_invariants(m, f);
+    eliminate_dead_code(f);
+}
+
+// Start the next cell's reduction and divides before scattering this
+// cell's results. Region::planes proved the input words are invariant
+// across every store in the row, including wrapped neighbors.
+inline void pipeline_cells(const Module& m, Function& f, const Region& r) {
+    Block* h = r.head;
+    if (rounding_math || r.width < 8 || !std::has_single_bit(u64(r.width)) ||
+        h->preds.size() != 2 || h->preds[1] != h || h->preds[0]->succs.size() != 1 ||
+        h->succs.size() != 2 || h->succs[0] != h || h->count_leading(Op::Phi) != 1 ||
+        h->insts.front() != r.iv || !r.iv->ops[0]->is_const(0) ||
+        !rhs(r.iv->ops[1], Op::Add, 1) || r.iv->ops[1]->ops[0] != r.iv)
+        return;
+    Inst* cmp = h->terminator()->ops[0];
+    if (!rhs(cmp, Op::Slt, r.width) || cmp->ops[0] != r.iv->ops[1]) return;
+    // Only pipeline a straight-line prefix of original plane loads and
+    // plain arithmetic, ending at the last scalar divide before a store.
+    usize end = 0, store = 0;
+    for (usize k = 1; k < h->insts.size(); ++k) {
+        Inst* v = h->insts[k];
+        if (v->op == Op::Store) {
+            store = k;
+            break;
+        }
+        if (v->op == Op::FDiv && v->ty == Ty::F32) end = k;
+    }
+    if (!end || end > 64 || !store) return;
+    Vec<Inst*> prefix;
+    for (usize k = 1; k <= end; ++k) {
+        Inst* v = h->insts[k];
+        if (v->op == Op::Load) {
+            if (!contains(r.loads, v)) return;
+        } else if (v->op != Op::Add && v->op != Op::Mul && v->op != Op::Shl && v->op != Op::Trunc &&
+                   v->op != Op::FAdd && v->op != Op::FSub && v->op != Op::FDiv)
+            return;
+        prefix.push_back(v);
+    }
+    for (Block* b : f.blocks)
+        if (b != h)
+            for (Inst* v : b->insts)
+                for (Inst* op : v->ops)
+                    if (op->block == h && contains(prefix, op)) return;
+
+    // Seed with column zero. On the final iteration wrap to that same
+    // valid cell instead of speculatively loading beyond the row.
+    ValueMap initial, ahead, carry;
+    auto setup = IRBuilder(f).before_terminator(h->preds[0]);
+    Vec<Inst*> seq;
+    auto next = IRBuilder(f).collect(h, seq);
+    initial.set(r.iv, r.iv->ops[0]);
+    Inst* col = next.make(Op::Add, Ty::I64, {r.iv, next.constant(Ty::I64, 1)});
+    ahead.set(r.iv, next.make(Op::And, Ty::I64, {col, next.constant(Ty::I64, r.width - 1)}));
+    auto phis = IRBuilder(f).after_phis(h);
+    for (Inst* v : prefix) {
+        auto copy = [&](IRBuilder& ir, ValueMap& map) {
+            Inst* c = clone_inst(f, v);
+            for (Inst* op : v->ops) c->ops.push_back(map.get(op));
+            map.set(v, c);
+            return ir.put(c);
+        };
+        Inst *a = copy(setup, initial), *b = copy(next, ahead);
+        carry.set(v, phis.make(Op::Phi, v->ty, {a, b}));
+    }
+    // Leave the final vector operations independent of the next cell's
+    // divide. Avoid extending the live ranges across the entire cell.
+    usize at = store > end + 6 ? store - 6 : end + 1;
+    h->insert_range(at + prefix.size(), seq.begin(), seq.end());
+    for (usize k = h->index_of(prefix.back()) + 1; k < h->insts.size(); ++k) {
+        Inst* v = h->insts[k];
+        for (usize j = 0; j < v->ops.size(); ++j)
+            if (Inst* incoming = carry.find(v->ops[j])) set_operand(v, j, incoming);
+    }
+    eliminate_dead_code(f);
+    interior_rows(m, f, h);
+}
+#endif
+
 inline void lower(const Module& m, Function& f) {
     for (Block* h : f.blocks) {
         Region r{};
@@ -327,6 +461,21 @@ inline void lower(const Module& m, Function& f) {
             set_operand(store, 1, lane);
         }
         eliminate_dead_code(f);
+#ifdef FTL_ARCH_A64
+        if (a64_cortex_a76) {
+            // The address diamonds contain only pure operations. Give
+            // if-conversion room to share the wrapped index arithmetic.
+            for (Block* b = h; b != r.latch; b = b->succs[0]->succs[0])
+                b->terminator()->unpredictable = true;
+            if_convert(f, true);
+            simplify_cfg(f);
+            simplify(f);
+            local_value_numbering(m, f);
+            hoist_loop_invariants(m, f);
+            eliminate_dead_code(f);
+            if (contains(f.blocks, h)) pipeline_cells(m, f, r);
+        }
+#endif
         if (verify_enabled()) verify_dominance(f, "scatter SLP");
         return;
     }

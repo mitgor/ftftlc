@@ -1,0 +1,148 @@
+// MIT License, see LICENSE
+// Differential checks against the same source compiled by GCC at -O0.
+#include <stdio.h>
+#include "../../benchmarks/suite/kernels.c"
+#include "../../benchmarks/extended/operations.c"
+#include "../../benchmarks/native10/fluid.c"
+
+static U short_filter(U *p, U n, U *out, U *w) {
+    for (U i = 0; i < n; ++i) {
+        U sum = 0;
+        for (U j = 0; j < 8; ++j) sum += p[i + j] * w[j];
+        out[i] = sum;
+    }
+    return n;
+}
+
+typedef U (*kernel)(U *, U, U *, U *);
+static kernel volatile filters[] = {short_filter, fir};
+static kernel volatile decode = varints, channel = fluid;
+static kernel volatile count_bytes = histogram;
+static kernel volatile blend = composite;
+
+// All three start in a 32-slot table. Only the first can compute
+// successive offsets directly from the original five-bit index.
+#define PROBE(name, mask)                                              \
+    static U name(U *p, U n, U *out, U *unused) {                      \
+        for (U i = 0; i < n; ++i) {                                   \
+            U key = p[64 + i], slot = (key * 2654435761u) >> 27;      \
+            while (p[2 * slot] && p[2 * slot] != key)                 \
+                slot = (slot + 1) & mask;                             \
+            out[i] = p[2 * slot + 1];                                 \
+        }                                                             \
+        return n;                                                     \
+    }
+
+PROBE(full, 31)
+PROBE(narrow, 7)
+PROBE(sparse, 23)
+static kernel volatile probes[] = {full, narrow, sparse};
+static U seed = 193, src[2304], out[2305];
+static U random_word(void) {
+    seed = seed * 1664525u + 1013904223u;
+    return seed;
+}
+
+static int emit(U n) {
+    return n > 2304 || out[n] != 0xdecafbad || fwrite(out, sizeof(U), n, stdout) != n;
+}
+
+int main(void) {
+    // All bits may participate in wraparound. Mutate each reflected
+    // coefficient in turn to exercise the general vector path as well.
+    for (U which = 0; which < 2; ++which) {
+        U taps = which ? 16 : 8, weights[16];
+        for (U n = 0; n <= 97; ++n) {
+            for (U i = 0; i < n + taps - 1; ++i) src[i] = random_word();
+            for (U i = 0; i < taps / 2; ++i) weights[i] = weights[taps - 1 - i] = random_word();
+            for (U k = 0; k <= taps / 2; ++k) {
+                if (k) weights[k - 1] ^= 1;
+                out[n] = 0xdecafbad;
+                if (filters[which](src, n, out, weights) != n || emit(n)) return 1;
+                if (k) weights[k - 1] ^= 1;
+            }
+        }
+    }
+
+    // End the input at every possible byte, including incomplete values
+    // and a five-byte value with no terminator at the very end.
+    unsigned char *p = (unsigned char *)src;
+    U size = 0;
+    for (U i = 0; i < 80; ++i) {
+        for (U j = 0; j <= i % 5; ++j)
+            p[size++] = (random_word() >> 25) | (j < i % 5 ? 128 : 0);
+    }
+    for (U j = 0; j < 5; ++j) p[size++] = 255;
+    for (U n = 0; n <= size; ++n) {
+        U count = 0;
+        for (U i = 0; i < n; ++i) count += p[i] < 128;
+        out[count] = 0xdecafbad;
+        if (decode(src, n, out, NULL) != count || emit(count)) return 2;
+    }
+
+    // Compare every float bit, including both boundary rows, after
+    // even and odd numbers of plane exchanges.
+    float lattice_input[2304];
+    for (U t = 0; t <= 12; ++t) {
+        for (U i = 0; i < 2304; ++i) {
+            U lane = i % 9;
+            U weight = !lane ? 16 : lane == 1 || lane == 2 || lane == 5 || lane == 6 ? 4 : 1;
+            lattice_input[i] = weight * (1.f + (random_word() >> 24) / 8192.f) / 36.f;
+        }
+        memcpy(src, lattice_input, sizeof src);
+        out[2304] = 0xdecafbad;
+        if (channel(src, t, out, NULL) != 2304 || emit(2304)) return 3;
+    }
+
+    // Include empty keys, hits, and collisions that wrap after more
+    // than one unrolled group. Empty slots have distinct payloads.
+    for (U i = 0; i < 32; ++i) {
+        src[2 * i] = i % 16 ? 1 : 0;
+        src[2 * i + 1] = 100 + i;
+    }
+    for (U i = 0; i < 256; ++i) src[64 + i] = i;
+    for (U i = 0; i < 3; ++i) {
+        out[256] = 0xdecafbad;
+        if (probes[i](src, 256, out, NULL) != 256 || emit(256)) return 4;
+    }
+
+    // A query can alias a preceding result. The next iteration must
+    // see that store, even when the probe sequence crosses slot zero.
+    for (U n = 0; n <= 256; ++n) {
+        for (U i = 0; i <= n; ++i) src[64 + i] = random_word();
+        if (probes[0](src, n, src + 65, NULL) != n || fwrite(src + 64, sizeof(U), n + 1, stdout) != n + 1) return 8;
+    }
+
+    // Exercise every remainder for both schedules. Change the
+    // distribution after sampling so a poor prediction is tested too.
+    for (U mode = 0; mode < 4; ++mode) {
+        for (U i = 0; i < 576; ++i) {
+            U dense = i < 4 ? mode & 1 : mode >> 1;
+            src[i] = dense ? 0xfefefefe : (i < 4 ? 0x01020304u * (i + 1) * 31 : random_word());
+        }
+        for (U n = 511; n <= 576; ++n) {
+            out[256] = 0xdecafbad;
+            if (count_bytes(src, n, out, NULL) != 256 || emit(256)) return 5;
+            if (mode == 3 && out[254] != 4 * n) return 5;
+        }
+    }
+
+    // Enumerate all 256^3 combinations of alpha and two channel values.
+    // The green channel reverses the weights and blue stays saturated.
+    out[256] = 0xdecafbad;
+    for (U a = 0; a < 256; ++a) {
+        for (U x = 0; x < 256; ++x) {
+            for (U y = 0; y < 256; ++y) {
+                src[y] = (a << 24) | 0xff0000 | (y << 8) | x;
+                src[256 + y] = 0xff0000 | (x << 8) | y;
+            }
+            if (blend(src, 256, out, NULL) != 256 || out[256] != 0xdecafbad) return 6;
+            for (U y = 0; y < 256; ++y) {
+                U red = (a * x + (255 - a) * y + 127) / 255;
+                U green = (a * y + (255 - a) * x + 127) / 255;
+                if (out[y] != (0xffff0000 | (green << 8) | red)) return 7;
+            }
+        }
+    }
+    return 0;
+}

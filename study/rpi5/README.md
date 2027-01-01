@@ -1,0 +1,159 @@
+# Raspberry Pi 5 on 64-bit Linux
+
+The [BCM2712](https://www.raspberrypi.com/products/raspberry-pi-5/) has four Cortex-A76 cores, 512 KiB of L2 per core and a shared 2 MiB L3. This port builds Linux user programs. It uses the existing little-endian AArch64 Linux ABI and runtime, including unsigned plain `char`, static ELF or `-pie`, and the page size supplied by the kernel. The [ARM64 Linux limitations](../../docs/targets/a64-linux.md) still apply, including limited inline assembly and no `<arm_neon.h>`.
+
+## Build and run
+
+Run these commands from the checkout root on 64-bit Raspberry Pi OS, another ARM64 or x86-64 Linux host, or Apple Silicon macOS.
+
+```sh
+sh build.sh --rpi5
+printf '#include <stdio.h>\nint main(void) { puts("Hello, Pi 5"); }\n' > build/hello.c
+build/ftftlc-rpi5 -O3 build/hello.c -o build/hello
+```
+
+The compiler runs on the machine that built it. Run `./build/hello` on the Pi, copying the executable there first when cross-compiling. This build has its own output directory for generated files and leaves the normal driver and ILP32 exporter in place.
+
+On ARM64 Linux the regular driver can also select the profile.
+
+```sh
+sh build-linux.sh
+build/ftftlc -O3 -mcpu=rpi5 study/rpi5/runtime.c -o build/check
+./build/check
+```
+
+Use the CPU option at both compilation and link time. FTFTLC defers machine code generation until the final link.
+
+| Option | Selection |
+|---|---|
+| `-mcpu=rpi5` or `-mcpu=cortex-a76` | Cortex-A76 tuning, NEON dot products, IEEE CRC32 and direct LSE atomics |
+| `-mcpu=native` on ARM64 Linux | Read [Linux hardware capabilities](https://docs.kernel.org/arch/arm64/elf_hwcaps.html) for each extension. Select the A76 schedule when Linux permits a CPU ID read and MIDR identifies Cortex-A76. |
+| `-march=armv8-a` | Portable default of the regular Linux driver. Atomics select LSE or load-exclusive/store-exclusive at runtime. |
+| `-mcpu=rpi5+nodotprod+nocrc+nolse` | Keep A76 tuning, disable dot products and CRC, and restore runtime atomic dispatch |
+
+The last CPU or architecture option sets the base. Append `+dotprod`, `+crc`, `+lse` or their negative forms in order. The Linux driver defines `__ARM_FEATURE_DOTPROD`, `__ARM_FEATURE_CRC32` and `__ARM_FEATURE_ATOMICS` when those instructions are guaranteed. An explicit Pi target assumes all three features unless overridden. Use the portable profile for older boards.
+
+## Code generation
+
+The [Arm Cortex-A76 Software Optimization Guide](https://documentation-service.arm.com/static/61c1f57d2183326f217720de) describes two 128-bit load paths, two vector pipelines, two-cycle dot products and 64-byte cache lines. The schedules below use those properties without assuming aligned user buffers.
+
+* For independent 32-byte products, the [byte-window pass](../../src/arch/a64/byte_windows.h) reads two blocks per plane in ascending pairs and alternates the two `SDOT` or `UDOT` destinations. Pairwise adds form four outputs per vector store.
+* For 256-byte block sums of absolute differences, the loop interleaves four independent results. Eight `UABD` operations precede eight `UDOT` operations. The overlap and length guards preserve scalar behavior for unsafe ranges and tails.
+* The [runtime copy loops](../../src/arch/a64/codegen.cpp) interleave six load/store pairs per 192 bytes using fixed offsets, with separate forward and backward paths for `memmove`. The existing short loop handles the remainder. Size optimization omits this extra unrolling.
+* In [binary heap descent](../../src/arch/selected_load.h), the A76 loop checks that both children exist before loading the pair. While the loads are outstanding, it forms both possible next left indices, `2 * left + 1` and `2 * left + 3`. One comparison selects the value, index and next left index. When the pair check fails, equality with the reduced bound identifies a final single child.
+* At `-O3` the profile also enables guarded FIR and histogram transformations, shared image differences, packed fields, byte tables, quoted scans and radix loops. The histogram can require 3 KiB of extra stack. Recognized reflected IEEE updates can use `CRC32X` on 64-bit chunks.
+
+### Heapsort on Cortex-A76
+
+The [initial run](results/heap-before.json) put the fork behind upstream FTLC on heapsort. In the previous inner loop, the next pair of loads depended on selecting the child index and then shifting and incrementing it. On the board, branching on the larger child made the loop slower in exploratory tests. The selected implementation keeps the comparison branchless and moves the index arithmetic earlier.
+
+This was the two-child loop in the first experiment with the [standard worker](../../benchmarks/native10/worker.c), with local labels for branch destinations. `x2` and `x14` point to the heap and one word past its base. On entry `w13` holds the left index and `w8` holds the bound minus one.
+
+```asm
+pair:
+    ldr    w7, [x2, w13, uxtw #2]
+    lsl    w6, w13, #1
+    add    w5, w6, #3
+    ldr    w4, [x14, w13, uxtw #2]
+    cmp    w7, w4
+    csinc  w6, w5, w6, lo    // next left index
+    cinc   w5, w13, lo       // winning child index
+    csel   w13, w4, w7, lo   // winning value
+    cmp    w13, w12
+    b.ls   done
+    str    w13, [x2, w11, uxtw #2]
+    cmp    w6, w8
+    mov    x11, x5
+    mov    x13, x6
+    b.lo   pair
+```
+
+The entry test already proves `left < bound`, so subtracting one from the unsigned bound is safe. The loop continues only if the next left index is below that reduced bound. Otherwise the original bound decides between a single child and completion. The native worker executable grew by 64 bytes.
+
+### Four-workload follow-up
+
+The [Pi 5 rerun](results/four/summary.md) compares all 15 workloads. A [separate comparison](results/four/control.json) measures these changes against the starting checkout. Both runs used the original benchmark sources. Each optimization is enabled by the Cortex-A76 profile.
+
+During tuning, [short probes](results/four/probes.csv) recorded seven batches of roughly 40 ms per worker, running the previous build and then the optimized build in each round. Each row gives per-call process CPU nanoseconds and user-mode Linux perf counts for cycles, instructions, branch misses and cache misses. The binaries matched the sustained two-worker comparison by SHA-256. Fluid went from 144 to 10 median branch misses per call. Varints stayed at about 33, which favored reducing work on each decoded value. The sustained tables exclude these short probes.
+
+* **[FIR](../../src/arch/a64/word_loops.h)** checks mirrored weights after proving the destination is disjoint from both input ranges. Equal pairs let the compiler add their samples before multiplying. The distributive law holds modulo 2³² even for full-width data. The 8- and 16-tap paths group taps by lane to reuse overlapping windows. On the symmetric 16-tap fixture, cycles fell 48% with nearly unchanged instruction count. Asymmetric coefficients keep the general vector loop.
+* **[Varints](../../src/arch/base128.h)** places a store and loop test at each terminating byte. Continuations skip the index update for shorter values. The loop issues each byte load only after checking the previous continuation flag. The scalar recurrence handles the last few bytes and long continuations. Instructions fell 18.3%.
+* **[Fluid](../../src/arch/scatter_slp.h)** converts the branches selecting destination addresses to conditional selects and shares the wrapped indices. Reducing branch misses alone saved about 3% in short trials. The loop now starts the next cell's reduction and divisions before the current stores. The compiler requires disjoint input and output planes, a fixed power-of-two row width and ordinary floating-point mode. The last lookahead wraps to column zero. The arithmetic order within a cell stays unchanged. Cycles fell 19.9% despite 5.3% more instructions.
+* **[Block SAD](../../src/arch/a64/byte_windows.h)** keeps four adjacent differences together. On the 256-byte path a single dot-product accumulator saved a zero initialization and a merge per block. The board measured 64 fewer instructions per 32 blocks and 3.1% fewer cycles.
+
+### Lookup, histogram and SAD
+
+The [paired measurements](results/lookup/control.json) compare the starting checkout with the tuned compiler. Rebuilding the measured tree with just these three changes removed reproduced both baseline worker binaries byte for byte. The benchmark sources and fixtures stayed unchanged.
+
+The [short trials](results/lookup/probes.csv) ran the two builds in alternating order for eight rounds of about 40 ms per worker. Each row gives process CPU nanoseconds and grouped user-mode hardware counts per call. The trials used the same worker binaries as the paired measurements. The [sustained report](results/lookup/summary.md) uses separate, longer samples.
+
+* **[Lookup](../../src/arch/a64/record.h)** computes the next five byte offsets from one origin, so each addition can proceed without waiting for the preceding mask. For a table with ten index bits, retry `j` uses `((hash >> 19) + 8*j) & 0x1ff8`. The low three bits cannot carry into the index when adding a multiple of eight. Each access still follows the preceding key and empty-slot checks. Narrower or noncontiguous masks retain the original recurrence. Branch misses varied widely in short trials. The sustained comparison showed 13.7% fewer cycles with the same instruction count. CPU time fell 13.8%, compared with 9.0% in the [earlier two-array build](results/lookup/two-bank-control.json). The lookup instructions were identical but moved within the executable when the histogram changed. The measurements do not isolate the effect of code placement.
+* **[Histogram](../../src/arch/a64/word_loops.h)** compares the first eight bytes with the next eight after checking length and overlap. A match at any corresponding position suggests that a few bins may receive many updates. In that case four arrays reduce dependencies between successive increments. Otherwise two arrays and a 16-word loop reduce clearing, merging and loop overhead. Both paths use the same 3 KiB stack allocation and scalar tail. On the standard input the adaptive version saved 1,335 instructions and 5.2% of cycles per call. Inputs shorter than 512 words and overlapping ranges keep the scalar loop.
+* **[Block SAD](../../src/arch/a64/byte_windows.h)** takes 32 bytes from each plane of four independent 256-byte blocks. Eight vector differences feed four dot-product accumulators in the same order twice, separating consecutive updates to each result. The instruction count stayed at 1,655 per call and cycles fell from 604 to 583. Existing range checks and scalar tails still apply.
+
+A fixed two-array loop looked good on the standard histogram, but cost 46,128 cycles per call on a one-bin input compared with 28,795 previously. The adaptive loop took 28,198 cycles there. The [six input distributions](results/lookup/summary.md#histogram-sensitivity-to-repeated-values) use the same 4,096 words with progressively fewer low bits retained in each byte. The sample is a heuristic and may mispredict if the data changes within a buffer.
+
+### Heapsort, composite, varints and fluid
+
+The [paired run](results/blend/control.json) used a fresh build of the starting checkout. Its worker matched the [previous suite](results/lookup/final.json) byte for byte. The benchmark sources, inputs and reference outputs stayed unchanged. The [counter trials](results/blend/summary.md#hardware-counters-during-tuning) also measured branch and cache misses in short alternating runs. After the suite began, additional prefetch and span-tracking edits landed in the local working tree. Rebuilding the updated sources produced identical binaries for all 15 workloads.
+
+* **[Heapsort](../../src/arch/selected_load.h)** issues both child loads together, then forms the two candidate indices. Selecting the winning child with `CINC` before `CSINC` lets the latter reuse the left-index register. This removes one register move per successful descent. Unrolling the descent increased branch misses in short trials. The selected schedule keeps a single loop with the original bounds checks. Retired instructions fell 5.2% and cycles fell 2.4%.
+* **[Composite](../../src/arch/rgba.h)** processes 16 disjoint pixels per iteration. `TBL` copies each pixel's alpha into all four byte lanes. `UMULL` and `UMLAL` form the two weighted products and sum them in 16 bits. For a sum `t` from 0 to 65,025, `URSHR` computes `(t + 128) >> 8`. Adding that correction to `t` with `RADDHN` and `RADDHN2` reproduces the original rounding and packs the channels. Short inputs, overlaps and tails keep the scalar path. The sustained run used 53.9% fewer cycles.
+* **[Varints](../../src/arch/base128.h)** places successive byte loads on the fall-through path. The decoder branches to an output store when the continuation bit is clear. The terminating byte needs no mask and can be shifted directly into the result with `ORR`. No byte is read across an unchecked continuation. The existing recurrence handles tails and long continuations. Cycles fell 20.2%.
+* **[Fluid](../../src/arch/scatter_slp.h)** tests the row's boundary conditions once. When all are false the inner loop omits the address selections, factors out row offsets and shares column indices across stores. Boundary rows keep the checked address expressions. Scheduling the next cell's reduction before the last vector operations overlaps independent arithmetic while preserving each cell's floating-point order. The extra loop increases code size. Instructions fell 25.3% and cycles fell 4.7%.
+
+### Lookup recovery and loop scheduling
+
+[Paired timings](results/latest/control.json) compare the four changes below against the checkout that showed the [lookup regression](results/blend/summary.md#lookup-regression). The [second lookup comparison](results/latest/recovery.json) uses the pre-regression worker, verified by SHA-256. The benchmark programs, inputs and reference outputs stayed unchanged. Different placements of the same instructions produced different timings during tuning, so each comparison uses the final, linked workers.
+
+* **[Lookup](../../src/arch/a64/record.h)** carries the 32-bit query index starting at the array offset and uses a post-indexed store for each output. The entry guard proves a positive count. Comparing the incremented index with the offset plus the count works even when either addition wraps. The compiler checks the uses of the old index before changing it. It keeps every probe behind the preceding mismatch test. For a full mask and a matched query loop, the [backend](../../src/arch/a64/codegen.cpp) aligns the loop to 32 bytes and emits ten retries per group. In the native worker the instructions from the query load through the first mismatch branch fit in that span. Shorter groups and unaligned loops varied with branch misses. The sustained comparison saved 2,092 instructions per call. Median CPU time fell from 8.9954 to 8.3293 µs. The separate comparison against the older worker measured 8.4388 and 8.3243 µs, a small difference.
+* **[Histogram](../../src/arch/a64/word_loops.h)** samples the first two eight-byte words after the length and alias checks. Matching bytes at corresponding positions select four counter arrays. If all corresponding pairs agree in their high two bits, two arrays handle the narrower distribution. Otherwise the loop updates the destination directly in 32-word batches. It visits two bytes at a time from successive registers and skips scratch clearing and merging. Each path handles the same input and shares the scalar tail. The [nine distributions](results/latest/summary.md#histogram-sensitivity-to-repeated-values) show the sensitivity to repeated values. This sample can misclassify data.
+* **[Heapsort](../../src/arch/selected_load.h)** puts the single-child block out of line. When the loop exits, the next index is already at least the bound minus one. Equality is the only case where a child remains. The A76 code reuses the flags from the pair check and avoids a second comparison. It still checks for a right child before loading it.
+* **[Block SAD](../../src/arch/a64/byte_windows.h)** groups eight results for 256-byte blocks when distinct global arrays have space. Each set of four reductions starts the first two differences after the third block's loads. Eight differences feed the four accumulators twice. This shortens the live ranges of the input vectors. Larger displacements require more single loads, so instructions increased from 1,655 to 1,895 per call even as cycles fell. Up to seven blocks can remain for the original tail. Other buffers retain the four-block threshold.
+
+The native worker grew from 29,824 to 32,000 bytes and the C compute worker from 22,208 to 23,296 bytes. The C++ worker was unchanged. These are sizes of the complete executables.
+
+## Verification and measurement
+
+Use ARM64 Linux with the three extensions, GCC and G++, binutils, Git and Python 3.10 or later. The fixture preparation fetches the pinned IR960 checkout.
+
+```sh
+sh build-linux.sh
+python3 study/prepare.py
+sh study/rpi5/check.sh
+python3 benchmarks/standard.py --rpi5 --smoke --labels ftftlc gcc
+```
+
+The [checks](check.sh) compare output against GCC at three optimization levels, inspect instructions and feature overrides, exercise overlapping copies and [1,025 heap lengths](heap.c) next to a protected page, and compare gzip streams with CRC enabled and disabled. The [kernel tests](kernels.c) cover full-width FIR inputs, broken coefficient symmetry, truncated varints, bitwise fluid results for 0 through 12 steps, three lookup masks, overlapping queries and results, changes in histogram distribution across all tail lengths and all 16,777,216 combinations of source, destination and alpha for an eight-bit channel. The [SAD test](sad.c) covers 0 through 32 blocks and checks for writes past the result. The [standard suite](../../benchmarks/README.md#standard-native-suite) verifies all 15 workloads and records the requested flags and available board model in `build/standard/smoke.json`.
+
+An additional [wraparound test](lookup_wrap.c) needs room for a 16 GiB virtual mapping. It touches just two pages and leaves the gap inaccessible. The query subscript crosses zero on the fifth iteration. The cases also include zero queries and a final comparison limit of zero.
+
+```sh
+gcc -O0 study/rpi5/lookup_wrap.c -o build/wrap-ref
+build/ftftlc -mcpu=rpi5 -O3 study/rpi5/lookup_wrap.c -o build/wrap-test
+build/wrap-ref > build/wrap.expected
+build/wrap-test > build/wrap.actual
+cmp build/wrap.expected build/wrap.actual
+```
+
+## Measurements on the board
+
+The [latest four-compiler report](results/latest/summary.md) includes the [raw samples](results/latest/final.json), [per-call hardware counts](results/latest/medians.csv) and controlled comparisons for lookup, histogram, heapsort and SAD. Earlier runs cover [heapsort, composite, varints and fluid](results/blend/summary.md), [lookup, histogram and SAD](results/lookup/summary.md), [FIR, varints, fluid and SAD](results/four/summary.md) and [heapsort](results/summary.md). Run `python3 study/rpi5/report.py` to validate all five sets of saved measurements and check the tables. Use `--write` to regenerate the tables.
+
+To repeat the experiment, put Clang and GCC on the path alongside their C++ frontends. The standard Linux build already supplies the pinned upstream FTLC driver. Save the original FTFTLC driver as `build/before` before rebuilding with the optimization if a comparison is desired.
+
+```sh
+# Optional two-worker comparison with the saved driver
+nice -n 19 python3 benchmarks/standard.py --rpi5 --perf --names lookup histogram heapsort sad \
+    --labels ftftlc --previous build/before
+cp build/standard/run.json build/control.json
+# Optional short alternating trials with the two sets of worker binaries
+nice -n 19 python3 study/rpi5/probe.py
+# Full four-compiler run
+nice -n 19 python3 benchmarks/standard.py --rpi5 --perf
+cp build/standard/run.json build/final.json
+```
+
+The [probe runner](probe.py) writes `probes.csv` and `histogram.csv` under `build/rpi5-probes`. It expects the paired comparison's `previous` and `ftftlc` executables in the `native` and `c` worker directories. The historical lookup check used a separate saved pre-regression compiler with `--names lookup --labels ftftlc --previous PATH`. Run the short trials before changing either worker.
+
+Each sustained invocation replaces `build/standard/run.json` and `build/standard/summary.md`. The optional [Linux perf group](../../benchmarks/rpi5_perf.py) needs permission to count user events for child processes. If unavailable, omit `--perf` for CPU timing alone. Record load, clock and throttle conditions on the board when comparing runs.

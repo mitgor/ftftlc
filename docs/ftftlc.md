@@ -28,6 +28,10 @@ The [Windows script](../build-windows.ps1) produces the native driver `build/ftf
 
 To test a build without a sample program, compile [the edge cases](../study/windows/verify.c) at `-O3` in place of `hello.c` and run the output. The [native study](../study/windows/README.md) details the Windows and Apple optimizations.
 
+## Raspberry Pi 5
+
+Build the [Pi 5 driver](../study/rpi5/README.md) with `sh build.sh --rpi5` on any of the three Unix hosts above. The compiler runs on the build host and targets 64-bit Linux on Cortex-A76. Use `build/ftftlc-rpi5 -O3 hello.c -o hello`. The usual Linux ARM64 driver also supports `build/ftftlc -O3 -mcpu=rpi5 hello.c -o hello`. These options require a source build.
+
 ## Native compiler
 
 Build from source for the [Windows byte-loop optimizations](../study/windows/packed.md) added after 0.2. At `-O3`, eligible loops use AVX2 for paired derivatives, signed byte dot products and absolute differences. The compiler can also group translated polynomial updates in fours and expand constant bitmap tests to byte lookups. A guarded path packs one- or three-byte output sequences into a table when the source and destination ranges are disjoint. For 32-byte signed dot products the Windows executable checks for AVX-VNNI at startup and selects a `VPDPBUSD` loop when available. It keeps an exact AVX2 path, including for inputs of −128. Use `-mno-avxvnni` to omit the optional path. The [Q8 comparison](../study/windows/results/summary.md#windows-q8-instruction-sets) measures both paths on the same CPU.

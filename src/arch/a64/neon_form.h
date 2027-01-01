@@ -9,7 +9,7 @@ namespace Ftl::IR {
 struct NeonForm {
     enum Kind : u8 {
         None, Bin, Flip, Shr, Sar, Shl, ShiftVar, ShiftNeg, MulHigh, MulEven, Madd, Pack, Abs, Extend, Narrow, Bytes,
-        Align, Shuffle, ShuffleTwo, FromInt, ToInt, DupLane, Reverse, SwapBytes, CountBits, Across, LeftBytes, RightBytes, PairSums, Insert, Blend, Accumulate
+        Align, Shuffle, ShuffleTwo, FromInt, ToInt, DupLane, Reverse, SwapBytes, CountBits, Unary, LeftBytes, RightBytes, PairSums, Insert, Blend, Accumulate
     } kind = None;
     u8 lane = 0;
     u8 to = 0;
@@ -29,7 +29,11 @@ struct NeonForm {
         if (kind == 1) return {F::Accumulate, u8(size), 0, false, neon_same(u, size, opc)};
         if (kind == 3) {
             if (enc == neon_byte_dot(u)) return {F::Accumulate, 2, 0, u != 0, 0x4e809400u | u << 29};
-            if (enc == neon_sum_words) return {F::Across, 2, 0, false, 0x4eb1b800u}; // ADDV Sd, Vn.4S
+            if (enc == neon_umull(u)) return {F::Bin, 1, 0, true, 0x2e20c000u | u << 30};
+            if (enc == neon_umlal(u)) return {F::Accumulate, 1, 0, true, 0x2e208000u | u << 30};
+            if (enc == neon_urshr8) return {F::Unary, 1, 0, true, 0x6f182400u};
+            if (enc == neon_raddhn(u)) return {u ? F::Accumulate : F::Bin, 0, 0, false, 0x2e204000u | u << 30};
+            if (enc == neon_sum_words) return {F::Unary, 2, 0, false, 0x4eb1b800u}; // ADDV Sd, Vn.4S
             if (opc == 0) return {F::Extend, u8(size), u8(size + 1), u != 0, 0, true};
             if (opc == 2) return {F::SwapBytes, u8(size)};
             if (opc == 7) return {F::FromInt, u8(size), 0, u != 0};
@@ -48,7 +52,7 @@ struct NeonForm {
             if (opc > 16 && opc < 24) return {F::Bin, u8(size), 0, false, neon_permute(size, opc - 16)};
             if (opc == 6) return {F::PairSums, u8(size), 0, u != 0};
             if (opc == 3) return {F::CountBits, u8(size)};
-            if (opc == 4 || opc == 5) return {F::Across, u8(size), 0, u != 0, 0x4E30A800u | u << 29 | size << 22 | (opc - 4) << 16};
+            if (opc == 4 || opc == 5) return {F::Unary, u8(size), 0, u != 0, 0x4E30A800u | u << 29 | size << 22 | (opc - 4) << 16};
             return {F::Bin, u8(size), 0, false, neon_permute(size, 1)};
         }
         return {F::Accumulate, u8(size), 1, false, 0x4E200800u | u << 29 | size << 22 | opc << 12};
