@@ -25,12 +25,15 @@ inline Inst* record_key(Block* pred, Inst* base, Inst* slot) {
     return nullptr;
 }
 
-// A longer retry sequence saves range checks on dense tables. Keep
+// A longer retry sequence saves range checks on dense A76 tables. Keep
 // the shorter group when the final wrap region would exceed a quarter
 // of the table, or when records cannot be read as a single doubleword.
 constexpr int long_span = 36;
 inline bool wide_probes(u32 mask) { return a64_cortex_a76 && mask + 1 >= 4 * long_span; }
-inline int query_group(u32 mask, bool packed) { return packed && wide_probes(mask) ? 32 : 16; }
+// Group sizes must be powers of two for the tail mask.
+inline int query_group(u32 mask, bool packed) {
+    return target_os_macos || (packed && wide_probes(mask)) ? 32 : 16;
+}
 
 // A short group of consecutive queries can share one loop test. Each
 // copy still reads its key after the preceding payload store. This also
@@ -205,11 +208,11 @@ inline Inst* load_pair(Function& f, Inst* key, Inst* index) {
     return full;
 }
 
-// The A76 can issue loads at constant offsets from a single record
+// AArch64 can issue loads at constant offsets from a single record
 // address. Prove the whole run is in range, but keep the original
 // termination test before every subsequent load. Near the end of the
 // table the masked loop takes one step and checks for room again.
-constexpr int short_span = 18;
+constexpr int short_span = target_os_macos ? 6 : 18;
 inline Block* linear_probes(Function& f, Block* entry, Block* loop, Block* end, Inst* base, u32 mask,
                             Inst* origin, Inst* slot, Inst* next, Inst* pair, Inst* selected) {
     const int probe_span = wide_probes(mask) ? long_span : short_span;
@@ -362,11 +365,10 @@ inline void lower(Function& f) {
             }
         }
         Block* guard = nullptr;
-        if (a64_cortex_a76 && pair && mask >= short_span) {
+        if (pair && mask >= short_span) {
             guard = linear_probes(f, entry, loop, end, base, mask, origin, byte, next, pair, selected);
         } else {
-            // Keep 32 unrolled Apple retries, spread over twice as many
-            // independent branch sites. Long probe chains still loop.
+            // Small tables and unpaired loads retain masked retries.
             const int probes = grouped ? (a64_cortex_a76 ? 5 : 2) : streaming ? (a64_cortex_a76 ? 58 : 8) : 5;
             for (int j = 1; j < probes; ++j) {
                 Block* copy = f.new_block();

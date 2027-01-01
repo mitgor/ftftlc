@@ -690,7 +690,9 @@ def apple_release():
     subprocess.run([sys.executable, folder / "verify.py", "--groups"], check=True)
     subprocess.run([sys.executable, folder / "chart.py", "--wide"], check=True)
     subprocess.run([sys.executable, folder / "verify.py", "--wide"], check=True)
-    run = json.loads((ROOT / "study/apple_wide/run.json").read_text())
+    subprocess.run([sys.executable, folder / "chart.py", "--cursor"], check=True)
+    subprocess.run([sys.executable, folder / "verify.py", "--cursor"], check=True)
+    run = json.loads((ROOT / "study/apple_cursor/run.json").read_text())
     rows, comparisons = {}, []
     for name in [*ORDER, *COMPUTE]:
         rows[name] = {cc: native.summarize(run, name, cc) for cc in COMPILERS}
@@ -817,15 +819,15 @@ def main():
     lines = [
         "# Four compilers on two native hosts",
         "",
-        "[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_wide/run.json) · [Windows instruction traces](trace.json)",
+        "[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_cursor/run.json) · [Windows instruction traces](trace.json)",
         "",
         "All four compilers ran the same 15 workloads at plain `-O3` on a Ryzen 9 9950X3D with [this Windows x64 build](https://github.com/mitgor/ftftlc/commit/7baa5e22a988e63d74d10622f03ffa2091d632ec). One executable covers the original ten tasks. Two more cover the five C and C++ kernels. The [assembly study](../blend.md) explains the [separate comparison with PR #21](#windows-compositing-and-lookup). FTFTLC and FTLC require AVX2 and BMI2. Clang and GCC use their default targets. See the earlier [Zen 5](#windows-zen-5-comparison) and [Q8](#windows-q8-instruction-sets) runs for other flags.",
         "",
-        "The Mac results use the [Apple ARM64 update](https://github.com/mitgor/ftftlc/commit/ebb4856fc572233397c0f1375a5fed0f84f1cc8e). All 15 Apple tasks ran alongside the PR #20 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_wide/README.md) includes the raw batches, timing including migrations, and the control build.",
+        "The Mac results use the [Apple ARM64 update](https://github.com/mitgor/ftftlc/commit/aaa0db69bb30992143977b71328f510f0a3aca6f). All 15 Apple tasks ran alongside the PR #22 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_cursor/README.md) includes the raw batches, timing including migrations, and the control build.",
         "",
-        "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple comparisons and raw batches](../../apple_wide/results.md) · [Final Apple rebuild](../../apple_wide/rebuild.json)",
+        "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple comparisons and raw batches](../../apple_cursor/results.md) · [Final Apple rebuild](../../apple_cursor/rebuild.json)",
         "",
-        "The [0.4.0 Windows smoke build](release.json) matches the PR #21 native control and both current application workers. The [macOS release build](release-macos.json) supplies the PR #20 control for all 15 Apple workloads. Smoke timings are excluded.",
+        "The [0.4.0 Windows smoke build](release.json) matches the PR #21 native control and both current application workers. The [macOS release build](release-macos.json) remains the control for the [earlier Apple run](../../apple_wide/results.md). Smoke timings are excluded.",
         "",
         "Each result is a median per task at `-O3`. Bold marks the lowest unrounded median. Displayed values can tie after rounding. Small differences may reflect clock changes or scheduling. The charts use independent scales per workload and host.",
     ]
@@ -869,9 +871,9 @@ def main():
     lines += [
         "## Apple compiler change",
         "",
-        "The PR #20 and new FTFTLC workers ran on the same fixtures with FTLC, Clang and GCC. Negative changes indicate lower CPU time. The [Apple report](../../apple_wide/results.md) includes all batches, even those with core migrations. The five processes ran concurrently, so CPU frequency and shared resources can affect the measurements.",
+        "The PR #22 and new FTFTLC workers ran on the same fixtures with FTLC, Clang and GCC. Negative changes indicate lower CPU time. The [Apple report](../../apple_cursor/results.md) includes all batches, even those with core migrations. The five processes ran concurrently, so CPU frequency and shared resources can affect the measurements.",
         "",
-        "| Workload | PR #20 µs | New µs | Change | PR #20 cycles | New cycles | PR #20 instructions | New instructions |",
+        "| Workload | PR #22 µs | New µs | Change | PR #22 cycles | New cycles | PR #22 instructions | New instructions |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
         *controls,
         "",

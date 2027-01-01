@@ -1,14 +1,14 @@
 # Four compilers on two native hosts
 
-[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_wide/run.json) · [Windows instruction traces](trace.json)
+[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_cursor/run.json) · [Windows instruction traces](trace.json)
 
 All four compilers ran the same 15 workloads at plain `-O3` on a Ryzen 9 9950X3D with [this Windows x64 build](https://github.com/mitgor/ftftlc/commit/7baa5e22a988e63d74d10622f03ffa2091d632ec). One executable covers the original ten tasks. Two more cover the five C and C++ kernels. The [assembly study](../blend.md) explains the [separate comparison with PR #21](#windows-compositing-and-lookup). FTFTLC and FTLC require AVX2 and BMI2. Clang and GCC use their default targets. See the earlier [Zen 5](#windows-zen-5-comparison) and [Q8](#windows-q8-instruction-sets) runs for other flags.
 
-The Mac results use the [Apple ARM64 update](https://github.com/mitgor/ftftlc/commit/ebb4856fc572233397c0f1375a5fed0f84f1cc8e). All 15 Apple tasks ran alongside the PR #20 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_wide/README.md) includes the raw batches, timing including migrations, and the control build.
+The Mac results use the [Apple ARM64 update](https://github.com/mitgor/ftftlc/commit/aaa0db69bb30992143977b71328f510f0a3aca6f). All 15 Apple tasks ran alongside the PR #22 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_cursor/README.md) includes the raw batches, timing including migrations, and the control build.
 
-[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple comparisons and raw batches](../../apple_wide/results.md) · [Final Apple rebuild](../../apple_wide/rebuild.json)
+[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple comparisons and raw batches](../../apple_cursor/results.md) · [Final Apple rebuild](../../apple_cursor/rebuild.json)
 
-The [0.4.0 Windows smoke build](release.json) matches the PR #21 native control and both current application workers. The [macOS release build](release-macos.json) supplies the PR #20 control for all 15 Apple workloads. Smoke timings are excluded.
+The [0.4.0 Windows smoke build](release.json) matches the PR #21 native control and both current application workers. The [macOS release build](release-macos.json) remains the control for the [earlier Apple run](../../apple_wide/results.md). Smoke timings are excluded.
 
 Each result is a median per task at `-O3`. Bold marks the lowest unrounded median. Displayed values can tie after rounding. Small differences may reflect clock changes or scheduling. The charts use independent scales per workload and host.
 
@@ -40,21 +40,21 @@ Each result is a median per task at `-O3`. Bold marks the lowest unrounded media
 
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **11.698** | 12.600 | 14.587 | 14.974 |
-| FIR | **1.852** | 11.716 | 2.321 | 9.585 |
-| Fluid | **13.949** | 20.838 | 17.600 | 17.507 |
-| JSON scan | **4.110** | 14.499 | 14.014 | 16.778 |
-| Lookup | **3.234** | 4.573 | 4.336 | 5.296 |
-| Decimal | **2.930** | 6.188 | 7.631 | 8.260 |
-| Histogram | **3.433** | 4.108 | 3.795 | 3.891 |
-| Gzip | **62.738** | 185.904 | 163.868 | 152.454 |
-| Composite | **0.465** | 3.640 | 1.218 | 3.570 |
-| Varints | **3.591** | 6.090 | 4.196 | 4.903 |
-| Q8 dot | **0.1153** | 0.5328 | 0.1211 | 0.1205 |
-| Sobel | **0.6280** | 4.0423 | 3.8223 | 3.7456 |
-| Block SAD | **0.1255** | 0.1924 | 0.2881 | 0.1455 |
-| NGINX hash | **1.7240** | 4.3364 | 3.7407 | 4.0558 |
-| NGINX escape | **1.0891** | 4.5813 | 4.9846 | 5.3176 |
+| Heapsort | **11.885** | 12.795 | 14.844 | 15.306 |
+| FIR | **1.805** | 11.392 | 2.250 | 9.284 |
+| Fluid | **13.923** | 20.738 | 17.550 | 17.435 |
+| JSON scan | **4.022** | 14.074 | 13.677 | 16.336 |
+| Lookup | **3.076** | 4.545 | 4.306 | 5.282 |
+| Decimal | **2.696** | 5.625 | 6.949 | 7.563 |
+| Histogram | **3.244** | 3.868 | 3.563 | 3.653 |
+| Gzip | **65.502** | 193.438 | 171.145 | 159.085 |
+| Composite | **0.470** | 3.682 | 1.228 | 3.605 |
+| Varints | **3.636** | 6.194 | 4.253 | 4.980 |
+| Q8 dot | **0.1066** | 0.4899 | 0.1132 | 0.1116 |
+| Sobel | **0.6198** | 4.0065 | 3.7781 | 3.7080 |
+| Block SAD | **0.1244** | 0.1899 | 0.2852 | 0.1443 |
+| NGINX hash | **1.7983** | 4.4211 | 3.8191 | 4.1438 |
+| NGINX escape | **1.1247** | 4.7265 | 5.1386 | 5.4876 |
 
 
 ## Dynamic instructions
@@ -87,21 +87,21 @@ Windows uses separate DynamoRIO estimates. Apple uses process counters. Compare 
 
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **168,991** | 176,090 | 169,214 | 206,649 |
-| FIR | **26,850** | 249,047 | 37,818 | 232,701 |
-| Fluid | **310,017** | 415,309 | 341,212 | 337,051 |
-| JSON scan | **51,732** | 184,238 | 247,387 | 212,078 |
-| Lookup | **49,275** | 67,033 | 64,817 | 73,724 |
-| Decimal | **67,667** | 92,655 | 145,904 | 147,960 |
-| Histogram | **69,530** | 82,176 | 82,093 | 90,289 |
-| Gzip | **654,650** | 1,543,519 | 1,769,058 | 1,662,092 |
-| Composite | **6,342** | 67,657 | 18,998 | 67,649 |
-| Varints | **54,467** | 102,624 | 103,721 | 107,928 |
+| Heapsort | **168,968** | 176,072 | 169,184 | 206,623 |
+| FIR | **26,846** | 249,033 | 37,816 | 232,684 |
+| Fluid | **310,003** | 415,296 | 341,191 | 337,056 |
+| JSON scan | **51,728** | 184,212 | 247,375 | 212,067 |
+| Lookup | **44,710** | 67,032 | 64,809 | 73,716 |
+| Decimal | **67,664** | 92,645 | 145,893 | 147,951 |
+| Histogram | **69,525** | 82,171 | 82,087 | 90,284 |
+| Gzip | **654,619** | 1,543,352 | 1,768,978 | 1,661,988 |
+| Composite | **6,335** | 67,652 | 18,997 | 67,647 |
+| Varints | **54,466** | 102,620 | 103,718 | 107,926 |
 | Q8 dot | **1,274** | 10,005 | 2,832 | 2,836 |
-| Sobel | **10,514** | 100,760 | 100,782 | 92,696 |
+| Sobel | **10,514** | 100,758 | 100,779 | 92,691 |
 | Block SAD | **1,719** | 3,408 | 4,113 | 2,005 |
-| NGINX hash | **42,667** | 68,081 | 73,526 | 77,621 |
-| NGINX escape | **17,670** | 123,551 | 98,963 | 131,453 |
+| NGINX hash | **42,668** | 68,079 | 73,525 | 77,623 |
+| NGINX escape | **17,668** | 123,536 | 98,955 | 131,437 |
 
 
 ## Process cycles and Windows cycle units
@@ -132,21 +132,21 @@ Windows reports QueryProcessCycleTime units. They can track a fixed-rate clock. 
 
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **35,365** | 38,167 | 44,228 | 45,442 |
-| FIR | **5,461** | 34,508 | 6,820 | 28,053 |
-| Fluid | **40,788** | 60,892 | 51,554 | 51,068 |
-| JSON scan | **12,523** | 44,277 | 42,896 | 51,394 |
-| Lookup | **9,670** | 13,706 | 12,976 | 15,926 |
-| Decimal | **8,594** | 18,141 | 22,333 | 24,254 |
-| Histogram | **10,095** | 12,080 | 11,136 | 11,401 |
-| Gzip | **198,826** | 588,858 | 520,689 | 483,926 |
-| Composite | **1,428** | 11,198 | 3,741 | 10,992 |
-| Varints | **10,988** | 18,631 | 12,846 | 15,009 |
+| Heapsort | **35,416** | 38,165 | 44,197 | 45,523 |
+| FIR | **5,458** | 34,502 | 6,825 | 28,034 |
+| Fluid | **40,777** | 60,879 | 51,529 | 51,076 |
+| JSON scan | **12,523** | 44,048 | 42,588 | 51,120 |
+| Lookup | **9,230** | 13,696 | 12,969 | 15,903 |
+| Decimal | **8,606** | 18,089 | 22,304 | 24,267 |
+| Histogram | **10,130** | 12,079 | 11,131 | 11,407 |
+| Gzip | **198,942** | 588,966 | 520,039 | 481,875 |
+| Composite | **1,428** | 11,213 | 3,739 | 10,988 |
+| Varints | **10,898** | 18,635 | 12,800 | 14,973 |
 | Q8 dot | **347** | 1,602 | 363 | 362 |
-| Sobel | **1,780** | 11,492 | 10,854 | 10,633 |
+| Sobel | **1,780** | 11,507 | 10,851 | 10,631 |
 | Block SAD | **358** | 548 | 822 | 416 |
-| NGINX hash | **5,031** | 12,640 | 10,907 | 11,845 |
-| NGINX escape | **3,176** | 13,370 | 14,534 | 15,503 |
+| NGINX hash | **5,127** | 12,636 | 10,936 | 11,848 |
+| NGINX escape | **3,173** | 13,323 | 14,502 | 15,468 |
 
 ## Windows compositing and lookup
 
@@ -167,25 +167,25 @@ No workload exceeded the [repeat threshold](../repeat.py) of 5% relative median 
 
 ## Apple compiler change
 
-The PR #20 and new FTFTLC workers ran on the same fixtures with FTLC, Clang and GCC. Negative changes indicate lower CPU time. The [Apple report](../../apple_wide/results.md) includes all batches, even those with core migrations. The five processes ran concurrently, so CPU frequency and shared resources can affect the measurements.
+The PR #22 and new FTFTLC workers ran on the same fixtures with FTLC, Clang and GCC. Negative changes indicate lower CPU time. The [Apple report](../../apple_cursor/results.md) includes all batches, even those with core migrations. The five processes ran concurrently, so CPU frequency and shared resources can affect the measurements.
 
-| Workload | PR #20 µs | New µs | Change | PR #20 cycles | New cycles | PR #20 instructions | New instructions |
+| Workload | PR #22 µs | New µs | Change | PR #22 cycles | New cycles | PR #22 instructions | New instructions |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Heapsort | 11.6866 | 11.6980 | +0.10% | 35,443 | 35,365 | 168,996 | 168,991 |
-| FIR | 1.8589 | 1.8520 | -0.37% | 5,461 | 5,461 | 26,851 | 26,850 |
-| Fluid | 13.9394 | 13.9486 | +0.07% | 40,787 | 40,788 | 310,007 | 310,017 |
-| JSON scan | 4.1329 | 4.1102 | -0.55% | 12,574 | 12,523 | 51,732 | 51,732 |
-| Lookup | 3.3931 | 3.2339 | -4.69% | 10,111 | 9,670 | 51,380 | 49,275 |
-| Decimal | 2.9407 | 2.9299 | -0.37% | 8,600 | 8,594 | 67,667 | 67,667 |
-| Histogram | 3.4324 | 3.4325 | +0.00% | 10,074 | 10,095 | 69,528 | 69,530 |
-| Gzip | 62.9066 | 62.7384 | -0.27% | 198,969 | 198,826 | 654,641 | 654,650 |
-| Composite | 0.4645 | 0.4645 | -0.00% | 1,428 | 1,428 | 7,234 | 6,342 |
-| Varints | 3.5673 | 3.5915 | +0.68% | 10,921 | 10,988 | 54,469 | 54,467 |
-| Q8 dot | 0.1152 | 0.1153 | +0.11% | 347 | 347 | 1,275 | 1,274 |
-| Sobel | 0.6291 | 0.6280 | -0.18% | 1,780 | 1,780 | 10,514 | 10,514 |
-| Block SAD | 0.1257 | 0.1255 | -0.13% | 358 | 358 | 1,719 | 1,719 |
-| NGINX hash | 1.7496 | 1.7240 | -1.46% | 5,095 | 5,031 | 42,668 | 42,667 |
-| NGINX escape | 1.0901 | 1.0891 | -0.09% | 3,178 | 3,176 | 17,672 | 17,670 |
+| Heapsort | 11.8920 | 11.8851 | -0.06% | 35,448 | 35,416 | 168,974 | 168,968 |
+| FIR | 1.8057 | 1.8050 | -0.04% | 5,456 | 5,458 | 26,847 | 26,846 |
+| Fluid | 13.8972 | 13.9231 | +0.19% | 40,797 | 40,777 | 310,012 | 310,003 |
+| JSON scan | 4.0197 | 4.0219 | +0.05% | 12,565 | 12,523 | 51,727 | 51,728 |
+| Lookup | 3.2083 | 3.0759 | -4.13% | 9,660 | 9,230 | 49,270 | 44,710 |
+| Decimal | 2.7027 | 2.6960 | -0.25% | 8,605 | 8,606 | 67,664 | 67,664 |
+| Histogram | 3.2393 | 3.2437 | +0.14% | 10,123 | 10,130 | 69,524 | 69,525 |
+| Gzip | 65.3399 | 65.5022 | +0.25% | 198,269 | 198,942 | 654,570 | 654,619 |
+| Composite | 0.4710 | 0.4700 | -0.20% | 1,428 | 1,428 | 6,341 | 6,335 |
+| Varints | 3.6776 | 3.6361 | -1.13% | 11,050 | 10,898 | 54,466 | 54,466 |
+| Q8 dot | 0.1070 | 0.1066 | -0.39% | 347 | 347 | 1,274 | 1,274 |
+| Sobel | 0.6215 | 0.6198 | -0.27% | 1,780 | 1,780 | 10,514 | 10,514 |
+| Block SAD | 0.1242 | 0.1244 | +0.14% | 358 | 358 | 1,719 | 1,719 |
+| NGINX hash | 1.7789 | 1.7983 | +1.09% | 5,101 | 5,127 | 42,669 | 42,668 |
+| NGINX escape | 1.1277 | 1.1247 | -0.27% | 3,172 | 3,173 | 17,667 | 17,668 |
 
 ## Earlier Apple comparison with PR #6
 
