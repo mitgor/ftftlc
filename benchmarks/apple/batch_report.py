@@ -178,12 +178,12 @@ def length_rows(folder, data, *, cleanup=False):
     return lines
 
 
-def generation_rows(folder, data, archived):
+def generation_rows(folder, data, archived, baseline):
     folder = folder / "generations"
     extra = json.loads((folder / "run.json").read_text())
     labels = ("ftftlc", "previous", "before", "clang", "gcc")
     if archived:
-        old = json.loads((HERE / "q8-eight/run.json").read_text())
+        old = json.loads((HERE / baseline / "run.json").read_text())
         assert extra["binaries"]["before"] == old["binaries"]["previous"]["cpp"]
     for k in COMPILERS:
         assert extra["binaries"][k] == data["binaries"][k]["cpp"]
@@ -194,14 +194,16 @@ def generation_rows(folder, data, archived):
     }
     assert inputs == extra["inputs"]
     assert set(extra["results"]) == set(extra["batches"]) == set(inputs)
+    change = "streamed remainder" if baseline == "q8-31" else "fixed offsets"
+    description = "the streamed remainder" if baseline == "q8-31" else "the fixed-offset change"
     lines = [
         "",
         "## Three FTFTLC generations",
         "",
         "A [separate run](generations/run.json) includes the worker from before "
-        "the fixed-offset change. Each row uses ten synchronized samples per worker.",
+        f"{description}. Each row uses ten synchronized samples per worker.",
         "",
-        "| Blocks | Median per call | FTFTLC | Prior FTFTLC | Before fixed offsets | Clang | GCC |",
+        f"| Blocks | Median per call | FTFTLC | Prior FTFTLC | Before {change} | Clang | GCC |",
         "|---:|---|---:|---:|---:|---:|---:|",
     ]
     for n in GENERATIONS:
@@ -383,13 +385,48 @@ def check_dispatch(body, stack_reads):
     return body[entry:]
 
 
+def check_stream_entry(body):
+    code = [line.split() for line in body]
+    index = {int(row[0], 16): i for i, row in enumerate(code)}
+    end = next(i for i, row in enumerate(code) if row[1] == "b.ne")
+    start = index[int(code[end][-1], 16)]
+    branch = next(row for row in code if row[1] == "tbnz" and row[3] == "#0x4,")
+    odd = index[int(branch[-1], 16)]
+    assert code[odd - 1][1:] == ["b", code[end][-1]]
+    assert [row[1] for row in code[odd:start]] == ["ld1.16b", "mov", "mov", "b"]
+    mid = index[int(code[start - 1][-1], 16)]
+    assert code[mid - 1][1] == "st1.16b"
+    # Both entries supply the same four registers before the second half.
+    loads = [row for row in code[start:end] if row[1] == "ld1.16b"]
+    assert code[odd][1:] == loads[15][1:] and loads[15][-1] == "#64"
+    assert sum(row[1] == "ld1.16b" for row in code[start:mid]) == 17
+    assert code[mid] == loads[17]
+    bases = [row[-2] for row in loads]
+    b, a = bases[0], bases[-1]
+    assert b != a and bases == [b] + [b, a] * 15 + [a]
+    return start
+
+
 def check_wide(folder, data, focus):
     middle = focus == "q8-middle"
     ahead = focus == "q8-ahead"
     tail = focus == "q8-tail"
     eight = focus == "q8-eight"
     longest = focus == "q8-31"
-    if longest:
+    throughput = focus == "q8-throughput"
+    if throughput:
+        source = HERE / "q8-31"
+        prior = json.loads((source / "run.json").read_text())
+        assert data["sources"] == prior["sources"]
+        assert data["compilers"]["previous"]["sha256"] == (
+            "076316ce91473ee208e795b90409de29aa05f0960e6c81cc2b506e2c9a7956d6"
+        )
+        assert data["binaries"]["previous"]["cpp"] == (
+            "944a21062f929ae7b6d41bb90f0109f764728154131a9a7b8c73b747fe731250"
+        )
+        for worker in ("native", "c"):
+            assert data["binaries"]["ftftlc"][worker] == prior["binaries"]["ftftlc"][worker]
+    elif longest:
         source = HERE / "q8-eight"
         prior = json.loads((source / "run.json").read_text())
         assert data["sources"] == prior["sources"]
@@ -471,9 +508,14 @@ def check_wide(folder, data, focus):
         header, digest, *body = section.splitlines()
         assert header.startswith(f"; {label} |")
         assert digest == "; SHA-256 " + data["binaries"][label]["cpp"]
-        if (tail or eight or longest) and label == "ftftlc":
+        if (tail or eight or longest or throughput) and label == "ftftlc":
             body = check_dispatch(body, 0)
-            check_middle(body, early_exit=tail, fixed=eight or longest, longest=longest)
+            check_middle(
+                body, early_exit=tail, fixed=eight or longest or throughput,
+                longest=longest or throughput,
+            )
+            if throughput:
+                body = body[check_stream_entry(body) :]
         ops = [line.split()[1] for line in body if line.startswith("0")]
         if ahead and label == "ftftlc":
             check_ahead(body)
@@ -498,7 +540,7 @@ def check_wide(folder, data, focus):
             assert loop.count("ld1.16b") == 32 and loop.count("st1.16b") == 2
     assert counts == {
         "ftftlc": 1248,
-        "previous": 1248 if ahead or middle or tail or eight or longest else 1576,
+        "previous": 1248 if ahead or middle or tail or eight or longest or throughput else 1576,
         "clang": 2816,
         "gcc": 2816,
     }
@@ -509,6 +551,7 @@ def render(folder, archived, focus):
         "q8": ("Q8", "Q8 store scheduling"),
         "q8-loads": ("Q8", "Q8 loads and cleanup"),
         "q8-wide": ("Q8", "Q8 four-register transfers"),
+        "q8-throughput": ("Q8", "Q8 at 256 blocks"),
         "q8-31": ("Q8", "Q8 at 31 blocks"),
         "q8-eight": ("Q8", "Q8 fixed-offset loads"),
         "q8-tail": ("Q8", "Q8 eight- and 31-block paths"),
@@ -521,8 +564,8 @@ def render(folder, archived, focus):
     data = json.loads((folder / "run.json").read_text())
     check_inputs(data, archived, focus=focus)
     wide = focus == "q8-wide"
-    generations = focus == "q8-31"
-    cleanup = generations or focus in ("q8-middle", "q8-tail", "q8-eight")
+    generation_base = {"q8-31": "q8-eight", "q8-throughput": "q8-31"}.get(focus)
+    cleanup = generation_base is not None or focus in ("q8-middle", "q8-tail", "q8-eight")
     lengths = focus.startswith("q8-")
     if lengths:
         if archived and focus != "q8-loads":
@@ -607,8 +650,8 @@ def render(folder, archived, focus):
         extra.extend(length_rows(folder, data))
     if cleanup:
         extra.extend(length_rows(folder, data, cleanup=True))
-    if generations and (archived or (folder / "generations/run.json").exists()):
-        extra.extend(generation_rows(folder, data, archived))
+    if generation_base and (archived or (folder / "generations/run.json").exists()):
+        extra.extend(generation_rows(folder, data, archived, generation_base))
     if archived and wide:
         extra.extend(gzip_repeat(folder, rebuild))
     extra.extend(
@@ -644,6 +687,13 @@ if __name__ == "__main__":
         "--local", action="store_true", help="summarize the local batch run"
     )
     studies = add_studies(parser)
+    studies.add_argument(
+        "--q8-throughput",
+        action="store_const",
+        const="q8-throughput",
+        dest="focus",
+        help="check the 256-block Q8 study and three-generation comparison",
+    )
     studies.add_argument(
         "--q8-31",
         action="store_const",

@@ -18,15 +18,15 @@ The [standard suite](benchmarks/README.md#standard-native-suite) runs **15 workl
 
 ### Apple M4 Max Q8 after 0.3.0
 
-In the [latest Apple run](benchmarks/apple/q8-31/results.md), FTFTLC recorded lower median process CPU time, cycles and retired instructions than FTLC, Apple Clang and GCC on **all 15 workloads**. Performance cores retired 99.988% of the instructions in the selected samples. The [Q8 study](benchmarks/apple/q8-31/README.md) includes ten lengths and a [three-generation comparison](benchmarks/apple/q8-31/results.md#three-ftftlc-generations).
+In the [latest Apple run](benchmarks/apple/q8-throughput/results.md), FTFTLC recorded lower median process CPU time, cycles and retired instructions than FTLC, Apple Clang and GCC on **all 15 workloads**. Performance cores retired 99.965% of the instructions in the selected samples.
 
 | Q8 blocks | FTFTLC ns | Prior FTFTLC ns | Apple Clang ns | GCC ns |
 |---|---:|---:|---:|---:|
-| 8 | **4.225** | 4.244 | 4.347 | 4.471 |
-| 31 | **15.273** | 15.430 | 15.483 | 15.577 |
-| 256 (standard) | 97.59 | **96.46** | 103.35 | 102.08 |
+| 8 | 4.152 | 4.151 | 4.225 | 4.374 |
+| 31 | 15.032 | 15.031 | 15.261 | 15.374 |
+| 256 (standard) | **126.97** | 127.40 | 133.12 | 132.78 |
 
-At **31 blocks**, [streaming the longest remainder](benchmarks/apple/q8-31/README.md#the-31-block-path) removed 28 instructions per call. FTFTLC's CPU-time advantage widened from 0.34% to 1.36% over Clang and from 0.94% to 1.95% over GCC. Eight blocks held at 11.43 cycles. The unchanged 256-block loop kept its lead over both compilers. Its median CPU time rose 1.17% against the prior build in this run and fell 0.67% in the [continuous repeat](benchmarks/apple/q8-31/results.md#continuous-q8-control).
+At **256 blocks**, [carrying one load across the first store](benchmarks/apple/q8-throughput/README.md#the-32-block-loop) reduced median CPU time by 0.34% and cycles by 0.25% against prior main. The CPU-time lead grew from 4.30% to 4.62% over Clang and from 4.05% to 4.37% over GCC. The [three-generation repeat](benchmarks/apple/q8-throughput/results.md#three-ftftlc-generations) also showed a small gain at 256 blocks. The separate eight- and 31-block tests stayed within 0.03% of prior main and ahead of both compilers.
 
 The Apple comparison below uses the separate PR #17 compositing and lookup run.
 

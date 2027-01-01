@@ -503,13 +503,13 @@ struct Dots {
         add_operand(c.iv, index);
     }
 
-    // Stop lookahead at the last quartet of a full half or the
-    // three quartets preceding the final triple.
-    void stream_group(IRBuilder& ib, Inst*& a, Inst*& b, Inst* out, int count) const {
-        Inst *x[2][4], *results[4];
-        load_four(ib, a, x[0]);
+    // x[0] holds the first two blocks of the leading plane. Only
+    // look across a group boundary when the next group is guaranteed.
+    void stream_group(IRBuilder& ib, Inst*& a, Inst*& b, Inst* out, int count,
+                      Inst* x[2][4], bool more = false) const {
+        Inst* results[4];
         for (int i = 0; i < count; i += 4)
-            results[i / 4] = stream_dots(ib, a, b, x, i + 4 < count);
+            results[i / 4] = stream_dots(ib, a, b, x, more || i + 4 < count);
         for (int i = 0; i < count; i += 4)
             ib.store(Ty::V128, ib.offset(out, 4 * i), results[i / 4])->set_align(1);
     }
@@ -628,6 +628,7 @@ struct Dots {
         Inst* limit = plus(init, dst, bytes(init, end));
         Block* fallback = large || long_sad ? f.new_block() : c.body;
         Block* dispatch = stream ? f.new_block() : head;
+        Block* lead = stream ? f.new_block() : nullptr;
         Block* last = stream || halves ? f.new_block() : wide;
         Block* short_run = halves ? f.new_block() : fallback;
         if (stream) {
@@ -635,7 +636,7 @@ struct Dots {
             dispatch->preds = {head};
             IRBuilder choose(f, dispatch);
             Inst* odd = choose.make(Op::And, Ty::I32, {c.bound, choose.constant(Ty::I32, 16)});
-            choose.end(choose.cmp(Op::Eq, odd, choose.constant(Ty::I32, 0)), wide, last);
+            choose.end(choose.cmp(Op::Eq, odd, choose.constant(Ty::I32, 0)), wide, lead);
         } else init.end(safe, wide, short_run);
         wide->preds = {dispatch, last};
         Inst* a = loop.make(Op::Phi, Ty::I64, {src});
@@ -653,18 +654,27 @@ struct Dots {
         Inst* results[8];
         Inst *pa = a, *pb = b, *next = out;
         if (stream) {
-            // Enter the second half directly for odd multiples of 16.
-            // This leaves at most 15 blocks without duplicating any dots.
-            wide->stream_vectors = last->stream_vectors = true;
-            stream_group(loop, pa, pb, next, 16);
+            // Lead with the second plane so the odd entry can advance
+            // its cursor in one LD1 without overwriting the source base.
+            // Both paths supply the same pair to the last sixteen dots.
+            wide->stream_vectors = last->stream_vectors = lead->stream_vectors = true;
+            lead->preds = {dispatch};
+            IRBuilder pre(f, lead);
+            Inst *odd_b = second, *first[4], *x[2][4];
+            load_four(pre, odd_b, first);
+            load_four(loop, pb, x[0]);
+            stream_group(loop, pb, pa, next, 16, x, true);
             next = loop.offset(next, 64);
             loop.branch(nullptr, last);
-            last->preds = {dispatch, wide};
+            pre.branch(nullptr, last);
+            last->preds = {lead, wide};
             IRBuilder half(f, last);
+            for (int i = 0; i < 4; ++i)
+                x[0][i] = half.make(Op::Phi, Ty::V128, {first[i], x[0][i]});
+            pb = half.make(Op::Phi, Ty::I64, {odd_b, pb});
             pa = half.make(Op::Phi, Ty::I64, {src, pa});
-            pb = half.make(Op::Phi, Ty::I64, {second, pb});
             next = half.make(Op::Phi, Ty::I64, {dst, next});
-            stream_group(half, pa, pb, next, 16);
+            stream_group(half, pb, pa, next, 16, x);
             next = half.offset(next, 64);
         }
         Block* partial = halves ? f.new_block() : nullptr;
@@ -766,7 +776,9 @@ struct Dots {
                 Inst* rem = test.make(Op::And, Ty::I32, {c.bound, mask});
                 test.branch(test.cmp(Op::Eq, rem, mask), longest, fallback);
                 longest->stream_vectors = true;
-                stream_group(finish, pa, pb, next, 12);
+                Inst* x[2][4];
+                load_four(finish, pa, x[0]);
+                stream_group(finish, pa, pb, next, 12, x);
                 store_dots(finish, pa, pb, finish.offset(next, 48), 0, 3);
                 finish.branch(nullptr, c.exit);
                 stream_tail(f, fallback, end, limit);
