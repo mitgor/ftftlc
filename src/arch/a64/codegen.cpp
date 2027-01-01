@@ -235,6 +235,11 @@ class FuncGen : public FuncAlloc<FuncGen> {
     void def_hints(Inst* i, LiveInterval& iv, Block*, usize) {
         if ((i->op == Op::Copy || i->op == Op::Trunc || i->op == Op::ZExt) && !folded(i->ops[0]->id))
             iv.add_hint(i->ops[0]->id);
+        // A post-indexed LD1 can update the cursor in place only if
+        // the allocator reuses its register for the following advance.
+        if (i->block->stream_vectors && i->op == Op::Add && i->ty == Ty::I64 &&
+            i->ops[1]->is_const(64) && !folded(i->ops[0]->id))
+            iv.add_hint(i->ops[0]->id);
         if (calls(i)) iv.fixed_hint = i8(in_v(i->ty) ? V : 0);
         if ((i->op == Op::VToInt || i->op == Op::Splat) && in_v(i->ty) && in_v(i->ops[0]->ty) && !folded(i->ops[0]->id))
             iv.add_hint(i->ops[0]->id);

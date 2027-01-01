@@ -223,9 +223,20 @@ struct Dots {
         Inst* a = loop.make(Op::Phi, Ty::I64, {first});
         Inst* b = loop.make(Op::Phi, Ty::I64, {other});
         Inst* out = loop.make(Op::Phi, Ty::I64, {limit});
-        if (sad) loop.store(Ty::V128, out, sad_four(loop, a, b, 0, ones))->set_align(1);
-        else store_dots(loop, a, b, out, 0);
-        Inst *next_a = loop.offset(a, 4 * stride), *next_b = loop.offset(b, 4 * stride);
+        Inst *next_a = a, *next_b = b;
+        if (target_os_macos && !sad) {
+            // The same four-register loads work for one final quartet.
+            // Advance each input by 128 bytes and pass the updated cursors
+            // to the two-block cleanup, including on the loop back edge.
+            four->stream_vectors = true;
+            Inst* result = stream_dots(loop, next_a, next_b);
+            loop.store(Ty::V128, out, result)->set_align(1);
+        } else {
+            if (sad) loop.store(Ty::V128, out, sad_four(loop, a, b, 0, ones))->set_align(1);
+            else store_dots(loop, a, b, out, 0);
+            next_a = loop.offset(a, 4 * stride);
+            next_b = loop.offset(b, 4 * stride);
+        }
         add_operand(a, next_a);
         add_operand(b, next_b);
         Inst* next = loop.offset(out, 16);

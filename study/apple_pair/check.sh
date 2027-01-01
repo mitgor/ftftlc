@@ -21,8 +21,9 @@ for op in sdot udot; do
     test "$(grep -c "[[:space:]]$op[.]4s" "$d/dots.s")" -ge 78
 done
 # Two full loops, one for each signedness. Each consumes 2 KiB
-# and writes 128 bytes per trip, in 64-byte transfers.
-test "$(grep -c '[[:space:]]ld1[.]16b.*#64$' "$d/dots.s")" -eq 64
+# and writes 128 bytes per trip, in 64-byte transfers. Each quartet
+# cleanup adds four more 64-byte reads.
+test "$(grep -c '[[:space:]]ld1[.]16b.*#64$' "$d/dots.s")" -eq 72
 test "$(grep -c '[[:space:]]st1[.]16b.*#64$' "$d/dots.s")" -eq 4
 clang -O0 study/apple_pair/tagged.cpp -o "$d/ref"
 "$d/ref" > "$d/expected"

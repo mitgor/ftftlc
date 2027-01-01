@@ -182,13 +182,17 @@ struct Differences {
         Inst* after = init.make(Op::Add, Ty::I32, {start, init.constant(Ty::I32, 2 * w.count)});
         init.end(safe, wide, c.body);
         wide->preds = {c.pre};
-        // The last group may repeat pixels already written. The
-        // range tests above include the entire input halo and every store.
+        // Cover long rows in adjacent pairs of 16-pixel windows. Move the
+        // last pair back together so both halves can use paired loads.
+        // Overlapping groups recompute the same pixels under the alias guard.
+        const bool pair = target_os_macos && !avx && terms.size() <= 8 && w.count >= 32;
+        Inst* pending[12][2]{};
         for (i64 j = 0; j < w.count; j += step) {
-            i64 at = min(j, w.count - step);
-            auto load = [&](Inst* i) {
+            bool first = pair && j % 32 == 0 && j + step < w.count;
+            i64 at = min(j, w.count - (first ? 32 : step));
+            auto load = [&](Inst* i, i64 delta) {
                 auto [addr, off] = base_offset(i->ops[0]);
-                Inst* p = loop.offset(addr->ops[0], c.start->imm + at + off);
+                Inst* p = loop.offset(addr->ops[0], c.start->imm + at + off + delta);
                 Ty width = packed ? Ty::V256 : Ty::V128;
                 Inst* v = loop.load(width, width, p);
                 v->set_align(1);
@@ -202,7 +206,13 @@ struct Differences {
             Inst* delta[2][12]{};
             for (usize t = 0; t < terms.size(); ++t) {
                 if (!terms[t].load) continue;
-                Inst *x = load(terms[t].load), *y = load(terms[t].minus);
+                auto read = [&](Inst* i, int side) {
+                    Inst*& saved = pending[t][side];
+                    Inst* v = saved ? saved : load(i, 0);
+                    saved = first ? load(i, step) : nullptr;
+                    return v;
+                };
+                Inst *x = read(terms[t].load, 0), *y = read(terms[t].minus, 1);
                 for (int h = 0; h < halves; ++h) {
                     if constexpr (avx) {
                         if (packed) {
