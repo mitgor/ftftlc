@@ -61,7 +61,7 @@ for profile in rpi5 rpi5+nodotprod+nocrc+nolse; do
     echo "PASS $profile assembly, atomics, memory and CRC"
 done
 
-for src in study/rpi5/kernels.c study/rpi5/sad.c benchmarks/compute/edges.c benchmarks/compute/edges.cpp study/apple_neon/windows.c \
+for src in study/rpi5/kernels.c study/rpi5/sad.c study/rpi5/q8.cpp benchmarks/compute/edges.c benchmarks/compute/edges.cpp study/apple_neon/windows.c \
            study/windows/byte_variants.c study/word_loops/probes.c study/apple_probe/check.c benchmarks/native10/regress.c; do
     gcc -Ibuild -O0 -ffp-contract=off "$src" -o "$d/ref"
     "$d/ref" > "$d/expected"
@@ -69,6 +69,21 @@ for src in study/rpi5/kernels.c study/rpi5/sad.c benchmarks/compute/edges.c benc
         "$cc" -mcpu=rpi5 "$opt" -Ibuild "$src" -o "$d/test"
         "$d/test" > "$d/actual"
         cmp "$d/expected" "$d/actual"
+        # Check that the length sweeps actually exercise the large loops.
+        if [ "$opt" = -O3 ]; then
+            case "$src" in
+                study/rpi5/q8.cpp|study/rpi5/sad.c)
+                    "$cc" -mcpu=rpi5 "$opt" -g -Ibuild "$src" -o "$d/lengths"
+                    "$d/lengths" > "$d/actual"
+                    cmp "$d/expected" "$d/actual"
+                    objdump -d "$d/lengths" > "$d/lengths.s"
+                    ;;
+            esac
+            case "$src" in
+                study/rpi5/q8.cpp) test "$(grep -cw sdot "$d/lengths.s")" -ge 64 ;;
+                study/rpi5/sad.c) test "$(grep -cw udot "$d/lengths.s")" -ge 256 ;;
+            esac
+        fi
         if [ "$src" = study/rpi5/kernels.c ] && [ "$opt" = -O3 ]; then
             "$cc" -mcpu=rpi5 "$opt" -g -Ibuild "$src" -o "$d/blend"
             objdump -d "$d/blend" > "$d/blend.s"

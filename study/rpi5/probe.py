@@ -91,15 +91,22 @@ def worker(path, data, expected):
                 raise RuntimeError(f"{path} exited with an error")
 
 
-def trial(name, bins=None):
+def trial(name, bins=None, blocks=None):
     data = (ROOT / "fixtures" / (name + ".bin")).read_bytes()
     expected = (ROOT / "fixtures" / (name + ".ref")).read_bytes()
+    if blocks is not None:
+        # Keep both complete input planes, changing only the requested
+        # prefix of independent results and the matching reference.
+        if name not in ("sad", "q8") or not 1 <= blocks <= len(expected) // 4:
+            raise ValueError(f"Invalid block count {blocks} for {name}")
+        data = data[:4] + struct.pack("<I", blocks) + data[8:]
+        expected = expected[: 4 * blocks]
     if bins is not None:
         # Keep the header and 16 coefficient words, change only the input.
         body = bytes(x % bins for x in data[8:-64])
         data = data[:8] + body + data[-64:]
         expected = struct.pack("<256I", *(body.count(i) for i in range(256)))
-    folder = ROOT / ("c" if name == "sad" else "native")
+    folder = ROOT / {"q8": "cpp", "sad": "c"}.get(name, "native")
     rows = {label: [] for label in LABELS}
     with ExitStack() as stack:
         measure = {
@@ -114,6 +121,12 @@ def trial(name, bins=None):
             yield [bins or name, label, i, *(f"{v:.6f}" for v in sample)]
 
 
+LENGTHS = {
+    "sad": (1, 3, 4, 7, 8, 12, 15, 16, 17, 24, 31, 32),
+    "q8": (1, 2, 3, 4, 8, 15, 16, 17, 31, 32, 33, 64, 128, 255, 256),
+}
+
+
 def main():
     if sys.platform != "linux" or platform.machine() != "aarch64":
         raise SystemExit("Run on 64-bit ARM Linux")
@@ -122,13 +135,20 @@ def main():
     with (dest / "probes.csv").open("w") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(["workload", "compiler", "sample", "cpu_ns", *EVENTS])
-        for name in ("lookup", "histogram", "heapsort", "sad"):
+        for name in ("lookup", "histogram", "sad", "q8"):
             writer.writerows(trial(name))
     with (dest / "histogram.csv").open("w") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(["active_bins", "schedule", "sample", "cpu_ns", *EVENTS])
         for bins in (256, 128, 64, 32, 16, 8, 4, 2, 1):
             writer.writerows(trial("histogram", bins))
+    with (dest / "lengths.csv").open("w") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(["blocks", "workload", "compiler", "sample", "cpu_ns", *EVENTS])
+        for name, sizes in LENGTHS.items():
+            for n in sizes:
+                for row in trial(name, blocks=n):
+                    writer.writerow([n, *row])
 
 
 if __name__ == "__main__":

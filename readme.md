@@ -8,7 +8,7 @@
 
 On the Pi running 64-bit Linux, on Apple Silicon macOS or on Linux x86-64, run `sh build.sh --rpi5` and then `build/ftftlc-rpi5 -O3 hello.c -o hello`. Run the resulting ARM64 Linux executable on the Pi. The [Cortex-A76 guide](study/rpi5/README.md) covers the native driver, NEON scheduling, feature overrides and all 15 correctness checks.
 
-On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC recorded the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. The geometric mean speedup was **1.79×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload. In a separate [paired comparison](study/rpi5/README.md#lookup-recovery-and-loop-scheduling), the latest changes reduced median CPU time by 7.4% for lookup, 2.4% for histogram, 5.0% for heapsort and 2.6% for block SAD. [Lookup also ran 1.4% faster](study/rpi5/results/latest/summary.md#lookup-against-the-earlier-worker) in a direct comparison with the worker from before the [previous regression](study/rpi5/results/blend/summary.md#lookup-regression).
+On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC recorded the lowest median CPU time on 15 of 15 workloads at `-O3 -mcpu=cortex-a76`. The geometric mean speedup was **1.85×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload. In a separate [paired comparison](study/rpi5/results/latest/summary.md#effect-of-the-cortex-a76-optimizations) against `7744d4a`, [Cortex-A76 tuning](study/rpi5/README.md#lookup-histogram-sad-and-q8-dot) reduced median CPU time by 10.3% for lookup, 2.2% for histogram, 1.7% for block SAD and 2.0% for Q8 dot.
 
 ## Standard native benchmarks
 

@@ -106,6 +106,14 @@ int main(void) {
         if (probes[i](src, 256, out, NULL) != 256 || emit(256)) return 4;
     }
 
+    // One empty slot forces up to 31 probes, including a trip past
+    // the 20th retry. Exercise every possible starting hash position.
+    for (U empty = 0; empty < 32; ++empty) {
+        for (U j = 0; j < 32; ++j) src[2 * j] = j == empty ? 0 : 1;
+        out[256] = 0xdecafbad;
+        if (probes[0](src, 256, out, NULL) != 256 || emit(256)) return 9;
+    }
+
     // A query can alias a preceding result. The next iteration must
     // see that store, even when the probe sequence crosses slot zero.
     for (U n = 0; n <= 256; ++n) {
