@@ -51,7 +51,12 @@ def main():
         "--include-fifteen", action="store_true",
         help="also measure 15 blocks with --pairs or --before",
     )
+    parser.add_argument(
+        "--include-full", action="store_true", help="also rotate the full 256 blocks with --pairs",
+    )
     args = parser.parse_args()
+    if args.include_full and not args.pairs:
+        parser.error("--include-full requires --pairs")
     if args.include_fifteen and not (args.pairs or args.before):
         parser.error("--include-fifteen requires --pairs or --before")
     if not __debug__ or sys.platform != "darwin":
@@ -61,6 +66,8 @@ def main():
     dest = DEST
     if args.pairs:
         lengths = SHORT_STREAMS if args.include_fifteen else PAIRS
+        if args.include_full:
+            lengths = (*lengths, 256)
         dest = DEST / "pairs"
         dest.mkdir(exist_ok=True)
         output_name = "run.json"
