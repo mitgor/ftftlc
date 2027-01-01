@@ -2,7 +2,7 @@
 
 [Results](results/summary.md) · [CPU chart](results/cpu_us.svg) · [Instruction chart](results/instructions.svg) · [CSV](results/native.csv) · [Windows samples](results/windows.json) · [Instruction estimates](results/trace.json) · [Apple measurements](../apple_cursor/README.md)
 
-The [x64 assembly study](blend.md) explains how packing sets opaque alpha on AVX2 and AVX-512BW and when a lookup can load both words of a record at once. All 15 workloads ran at plain `-O3` on a Ryzen 9 9950X3D. A [separate comparison with PR #21](results/summary.md#windows-compositing-and-lookup) measures compositing and three table occupancies. The [clean rebuild](results/rebuild.json) verified the hashes of all three FTFTLC workers. Its short samples are excluded from the tables.
+The [x64 assembly study](blend.md) explains in-place compositing, how to combine a load and XOR, and how a single range test covers ten constant-offset probes. All 15 workloads ran at plain `-O3` on a Ryzen 9 9950X3D. A [separate comparison with PR #23](results/summary.md#windows-compositing-and-lookup) measures compositing and three table occupancies. The [clean rebuild](results/rebuild.json) verified the hashes of all three FTFTLC workers. Its short samples are excluded from the tables.
 
 The [PR #16 study](packed.md) covers Q8, Sobel and NGINX escaping. Its C and C++ worker hashes still match this run. The [AVX2 study](simd.md) describes the fallback used on processors without AVX-VNNI. The [original study](bytes.md) covers header hashing and block SAD.
 
@@ -183,7 +183,7 @@ Follow the [Apple build, timing and control steps](../apple_cursor/README.md#rep
 
 ### Windows
 
-Use the [measured compiler](https://github.com/mitgor/ftftlc/tree/7baa5e22a988e63d74d10622f03ffa2091d632ec) and the same generated `build/codec.c` and `build/native10/fixtures` as on macOS. Put the pinned upstream bootstrap at `ftlc.exe` in the scratch checkout and unpack the exact toolchains in the paths described above. The controller expects the new driver at the checkout root. To reproduce the two-worker control, first build [PR #21](https://github.com/mitgor/ftftlc/tree/f11a8a1) in a separate checkout with the same bootstrap. Save its driver here as `build/before21.exe`.
+Use the [measured compiler](https://github.com/mitgor/ftftlc/tree/a05e7218117b58be3cd05163fa088a5be9247306) and the same generated `build/codec.c` and `build/native10/fixtures` as on macOS. Put the pinned upstream bootstrap at `ftlc.exe` in the scratch checkout and unpack the exact toolchains in the paths described above. The controller expects the new driver at the checkout root. To reproduce the two-worker control, first build [PR #23](https://github.com/mitgor/ftftlc/tree/4fa42b2) in a separate checkout with the same bootstrap. Save its driver here as `build/before23.exe`.
 
 ```powershell
 ./build-windows.ps1 -Bootstrap ./ftlc.exe -Compile @('-O3','study/windows/verify.c','-o','build/verify.exe')
@@ -198,9 +198,11 @@ python study/cycles/measure.py --labels ftftlc ftlc clang gcc --names lookup dec
 python study/cycles/trace_windows.py
 python benchmarks/standard.py --names q8 sobel sad nginx_hash nginx_escape
 python study/windows/trace_compute.py
-./build/before21.exe -O3 -Ibuild benchmarks/native10/worker.c -o build/cycles/baseline.exe
+./build/before23.exe -O3 -Ibuild benchmarks/native10/worker.c -o build/cycles/baseline.exe
 python study/windows/blend_control.py
 python study/windows/repeat.py
+python study/windows/inplace.py
+python study/windows/heapsort_check.py
 foreach ($opt in '-O2','-O3','-Os') {
     ./build/ftftlc.exe $opt study/apple_extended/rgba.c -o build/rgba.exe
     ./build/rgba.exe
@@ -222,4 +224,4 @@ The [validation notes](blend.md#validation) give the expected hash for the binar
 
 ### Offline report
 
-Run `python3 study/windows/publish.py` to verify the committed results. To update the Windows results, copy `windows.json`, `trace.json`, `repeat.json` and `blend-control.json` from `build/cycles` and `compute-trace.json` from `build/standard` into `study/windows/results`. Save `build/standard/run.json` there as `compute.json` and the clean rebuild's `build/standard/smoke.json` as `rebuild.json`. The release smoke manifests are `release.json` for Windows and `release-macos.json` for macOS, each from `python3 benchmarks/standard.py --smoke --labels ftftlc` on the integrated branch. Refresh the [assembly excerpts](blend.asm) from the measured ten-task binaries, including the control. Preserve the earlier comparisons and their original manifests. Run `python3 study/windows/publish.py --write` to regenerate the charts, tables, CSV and root tables.
+Run `python3 study/windows/publish.py` to verify the committed results. To update the Windows results, copy `windows.json`, `trace.json`, `repeat.json`, `heapsort-check.json`, `inplace.json` and `blend-control.json` from `build/cycles` and `compute-trace.json` from `build/standard` into `study/windows/results`. Save `build/standard/run.json` there as `compute.json` and the clean rebuild's `build/standard/smoke.json` as `rebuild.json`. The release smoke manifests are `release.json` for Windows and `release-macos.json` for macOS, each from `python3 benchmarks/standard.py --smoke --labels ftftlc` on the integrated branch. Refresh the [assembly excerpts](blend.asm) from the measured ten-task binaries, including the control. Preserve the earlier comparisons and their original manifests. Run `python3 study/windows/publish.py --write` to regenerate the charts, tables, CSV and root tables.
