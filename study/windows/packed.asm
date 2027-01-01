@@ -1,105 +1,190 @@
 # CPU check at PE entry | ftftlc | kernels.cpp
-# SHA-256 4d26e01a074cd4bb7cf70ee8c6ab0cd64ae2d7ed83fc912e8f83c1c32d775e04
+# SHA-256 5ee059559ba813001705ca5a3c56e5b8624585eef9c06f13264329cfc4d9b8c6
 401000:  pushq         %rbx
 401001:  movl          $0x7, %eax
 401006:  movl          $0x0, %ecx
 40100b:  cpuid
 40100d:  cmpl          $0x1, %eax
-401010:  jb            0x40102c <.text+0x2c>
+401010:  jb            0x401091 <.text+0x91>
 401016:  movl          $0x7, %eax
 40101b:  movl          $0x1, %ecx
 401020:  cpuid
 401022:  andl          $0x10, %eax
-401025:  movl          %eax, 0x48224c
-40102c:  popq          %rbx
-40102d:  subq          $0x28, %rsp
+401025:  movl          %eax, %r8d
+401028:  je            0x401087 <.text+0x87>
+40102e:  movl          $0x7, %eax
+401033:  movl          $0x0, %ecx
+401038:  cpuid
+40103a:  andl          $0xc0010000, %ebx
+401040:  cmpl          $0xc0010000, %ebx
+401046:  jne           0x401087 <.text+0x87>
+40104c:  testl         $0x800, %ecx
+401052:  je            0x401087 <.text+0x87>
+401058:  movl          $0x1, %eax
+40105d:  cpuid
+40105f:  testl         $0x8000000, %ecx
+401065:  je            0x401087 <.text+0x87>
+40106b:  movl          $0x0, %ecx
+401070:  xgetbv
+401073:  andl          $0xe6, %eax
+401078:  cmpl          $0xe6, %eax
+40107d:  jne           0x401087 <.text+0x87>
+401083:  orl           $0x1, %r8d
+401087:  movl          %r8d, %eax
+40108a:  movl          %eax, 0x48224c
+401091:  popq          %rbx
 
-# Q8 dispatch, AVX2 fallback and VEX AVX-VNNI loop | ftftlc | kernels.cpp
-# SHA-256 4d26e01a074cd4bb7cf70ee8c6ab0cd64ae2d7ed83fc912e8f83c1c32d775e04
-401237:  cmpl          $0x0, 0x8100e(%rip)
-40123e:  je            0x401251 <.text+0x251>
-401240:  movl          $0x476200, %r9d
-401246:  movl          $0x47a200, %r10d
-40124c:  jmp           0x401347 <.text+0x347>
-401251:  movl          $0x476200, %r9d
-401257:  movl          $0x47a200, %r10d
-40125d:  vmovdqu       (%r9), %ymm3
-401262:  vmovdqu       0x2000(%r9), %ymm4
-40126b:  vpand         %ymm3, %ymm0, %ymm5
-40126f:  vpmaddubsw    %ymm4, %ymm5, %ymm5
-401274:  vpmaddwd      %ymm2, %ymm5, %ymm5
-401278:  vpand         %ymm1, %ymm3, %ymm3
-40127c:  vpmaddubsw    %ymm4, %ymm3, %ymm3
-401281:  vpmaddwd      %ymm2, %ymm3, %ymm3
-401285:  vpsubd        %ymm3, %ymm5, %ymm5
-401289:  vmovdqu       0x20(%r9), %ymm3
-40128f:  vmovdqu       0x2020(%r9), %ymm4
-401298:  vpand         %ymm3, %ymm0, %ymm6
-40129c:  vpmaddubsw    %ymm4, %ymm6, %ymm6
-4012a1:  vpmaddwd      %ymm2, %ymm6, %ymm6
-4012a5:  vpand         %ymm1, %ymm3, %ymm3
-4012a9:  vpmaddubsw    %ymm4, %ymm3, %ymm3
-4012ae:  vpmaddwd      %ymm2, %ymm3, %ymm3
-4012b2:  vpsubd        %ymm3, %ymm6, %ymm6
-4012b6:  vphaddd       %ymm6, %ymm5, %ymm3
-4012bb:  vmovdqu       0x40(%r9), %ymm4
-4012c1:  vmovdqu       0x2040(%r9), %ymm5
-4012ca:  vpand         %ymm4, %ymm0, %ymm6
-4012ce:  vpmaddubsw    %ymm5, %ymm6, %ymm6
-4012d3:  vpmaddwd      %ymm2, %ymm6, %ymm6
-4012d7:  vpand         %ymm1, %ymm4, %ymm4
-4012db:  vpmaddubsw    %ymm5, %ymm4, %ymm4
-4012e0:  vpmaddwd      %ymm2, %ymm4, %ymm4
-4012e4:  vpsubd        %ymm4, %ymm6, %ymm6
-4012e8:  vmovdqu       0x60(%r9), %ymm4
-4012ee:  vmovdqu       0x2060(%r9), %ymm5
-4012f7:  vpand         %ymm4, %ymm0, %ymm7
-4012fb:  vpmaddubsw    %ymm5, %ymm7, %ymm7
-401300:  vpmaddwd      %ymm2, %ymm7, %ymm7
-401304:  vpand         %ymm1, %ymm4, %ymm4
-401308:  vpmaddubsw    %ymm5, %ymm4, %ymm4
-40130d:  vpmaddwd      %ymm2, %ymm4, %ymm4
-401311:  vpsubd        %ymm4, %ymm7, %ymm7
-401315:  vphaddd       %ymm7, %ymm6, %ymm4
-40131a:  vphaddd       %ymm4, %ymm3, %ymm3
-40131f:  vextracti128  $0x1, %ymm3, %xmm4
-401325:  vpaddd        %xmm4, %xmm3, %xmm3
-401329:  vmovdqu       %xmm3, (%r10)
-40132e:  addq          $0x80, %r9
-401335:  addq          $0x10, %r10
-401339:  cmpq          %r8, %r10
-40133c:  jne           0x40125d <.text+0x25d>
-401342:  jmp           0x4013ec <.text+0x3ec>
-401347:  vmovdqu       0x2000(%r9), %ymm0
-401350:  vpxor         (%r9), %ymm1, %ymm2
-401355:  vpmaddubsw    %ymm0, %ymm1, %ymm4
-40135a:  vpmaddwd      %ymm3, %ymm4, %ymm4
-40135e:  vpdpbusd      %ymm0, %ymm2, %ymm4
-401363:  vmovdqu       0x2020(%r9), %ymm0
-40136c:  vpxor         0x20(%r9), %ymm1, %ymm2
-401372:  vpmaddubsw    %ymm0, %ymm1, %ymm5
-401377:  vpmaddwd      %ymm3, %ymm5, %ymm5
-40137b:  vpdpbusd      %ymm0, %ymm2, %ymm5
-401380:  vphaddd       %ymm5, %ymm4, %ymm0
-401385:  vmovdqu       0x2040(%r9), %ymm2
-40138e:  vpxor         0x40(%r9), %ymm1, %ymm4
-401394:  vpmaddubsw    %ymm2, %ymm1, %ymm5
-401399:  vpmaddwd      %ymm3, %ymm5, %ymm5
-40139d:  vpdpbusd      %ymm2, %ymm4, %ymm5
-4013a2:  vmovdqu       0x2060(%r9), %ymm2
-4013ab:  vpxor         0x60(%r9), %ymm1, %ymm4
-4013b1:  vpmaddubsw    %ymm2, %ymm1, %ymm6
-4013b6:  vpmaddwd      %ymm3, %ymm6, %ymm6
-4013ba:  vpdpbusd      %ymm2, %ymm4, %ymm6
-4013bf:  vphaddd       %ymm6, %ymm5, %ymm2
-4013c4:  vphaddd       %ymm2, %ymm0, %ymm0
-4013c9:  vextracti128  $0x1, %ymm0, %xmm2
-4013cf:  vpaddd        %xmm2, %xmm0, %xmm0
-4013d3:  vmovdqu       %xmm0, (%r10)
-4013d8:  addq          $0x80, %r9
-4013df:  addq          $0x10, %r10
-4013e3:  cmpq          %r8, %r10
-4013e6:  jne           0x401347 <.text+0x347>
+# Q8 dispatch and AVX2 fallback | ftftlc | kernels.cpp
+# SHA-256 5ee059559ba813001705ca5a3c56e5b8624585eef9c06f13264329cfc4d9b8c6
+401264:  testl         %edi, %edi
+401266:  je            0x401270 <.text+0x270>
+401268:  cmpl          $0x100, %edi
+40126e:  jbe           0x401277 <.text+0x277>
+401270:  xorl          %edi, %edi
+401272:  jmp           0x40156c <.text+0x56c>
+401277:  movl          0x80fce(%rip), %r9d
+40127e:  testl         %r9d, %r9d
+401281:  jne           0x40137d <.text+0x37d>
+401287:  movl          $0x476200, %r9d
+40128d:  movl          $0x47a200, %r10d
+401293:  vmovdqu       (%r9), %ymm3
+401298:  vmovdqu       0x2000(%r9), %ymm4
+4012a1:  vpand         %ymm3, %ymm0, %ymm5
+4012a5:  vpmaddubsw    %ymm4, %ymm5, %ymm5
+4012aa:  vpmaddwd      %ymm2, %ymm5, %ymm5
+4012ae:  vpand         %ymm1, %ymm3, %ymm3
+4012b2:  vpmaddubsw    %ymm4, %ymm3, %ymm3
+4012b7:  vpmaddwd      %ymm2, %ymm3, %ymm3
+4012bb:  vpsubd        %ymm3, %ymm5, %ymm5
+4012bf:  vmovdqu       0x20(%r9), %ymm3
+4012c5:  vmovdqu       0x2020(%r9), %ymm4
+4012ce:  vpand         %ymm3, %ymm0, %ymm6
+4012d2:  vpmaddubsw    %ymm4, %ymm6, %ymm6
+4012d7:  vpmaddwd      %ymm2, %ymm6, %ymm6
+4012db:  vpand         %ymm1, %ymm3, %ymm3
+4012df:  vpmaddubsw    %ymm4, %ymm3, %ymm3
+4012e4:  vpmaddwd      %ymm2, %ymm3, %ymm3
+4012e8:  vpsubd        %ymm3, %ymm6, %ymm6
+4012ec:  vphaddd       %ymm6, %ymm5, %ymm3
+4012f1:  vmovdqu       0x40(%r9), %ymm4
+4012f7:  vmovdqu       0x2040(%r9), %ymm5
+401300:  vpand         %ymm4, %ymm0, %ymm6
+401304:  vpmaddubsw    %ymm5, %ymm6, %ymm6
+401309:  vpmaddwd      %ymm2, %ymm6, %ymm6
+40130d:  vpand         %ymm1, %ymm4, %ymm4
+401311:  vpmaddubsw    %ymm5, %ymm4, %ymm4
+401316:  vpmaddwd      %ymm2, %ymm4, %ymm4
+40131a:  vpsubd        %ymm4, %ymm6, %ymm6
+40131e:  vmovdqu       0x60(%r9), %ymm4
+401324:  vmovdqu       0x2060(%r9), %ymm5
+40132d:  vpand         %ymm4, %ymm0, %ymm7
+401331:  vpmaddubsw    %ymm5, %ymm7, %ymm7
+401336:  vpmaddwd      %ymm2, %ymm7, %ymm7
+40133a:  vpand         %ymm1, %ymm4, %ymm4
+40133e:  vpmaddubsw    %ymm5, %ymm4, %ymm4
+401343:  vpmaddwd      %ymm2, %ymm4, %ymm4
+401347:  vpsubd        %ymm4, %ymm7, %ymm7
+40134b:  vphaddd       %ymm7, %ymm6, %ymm4
+401350:  vphaddd       %ymm4, %ymm3, %ymm3
+401355:  vextracti128  $0x1, %ymm3, %xmm4
+40135b:  vpaddd        %xmm4, %xmm3, %xmm3
+40135f:  vmovdqu       %xmm3, (%r10)
+401364:  addq          $0x80, %r9
+40136b:  addq          $0x10, %r10
+40136f:  cmpq          %r8, %r10
+401372:  jne           0x401293 <.text+0x293>
+401378:  jmp           0x401568 <.text+0x568>
+
+# Q8 width selection and AVX-VNNI loop | ftftlc | kernels.cpp
+# SHA-256 5ee059559ba813001705ca5a3c56e5b8624585eef9c06f13264329cfc4d9b8c6
+40137d:  andl          $0x1, %r9d
+401381:  movq          %rdi, %r10
+401384:  andl          $0x4, %r10d
+401388:  cmpl          %r10d, %r9d
+40138b:  jbe           0x40139e <.text+0x39e>
+40138d:  movl          $0x476200, %r9d
+401393:  movl          $0x47a200, %r10d
+401399:  jmp           0x401454 <.text+0x454>
+40139e:  movl          $0x476200, %r9d
+4013a4:  movl          $0x47a200, %r10d
+4013aa:  vmovdqu       0x2000(%r9), %ymm0
+4013b3:  vpxor         (%r9), %ymm1, %ymm2
+4013b8:  vpmaddubsw    %ymm0, %ymm1, %ymm4
+4013bd:  vpmaddwd      %ymm3, %ymm4, %ymm4
+4013c1:  vpdpbusd      %ymm0, %ymm2, %ymm4
+4013c6:  vmovdqu       0x2020(%r9), %ymm0
+4013cf:  vpxor         0x20(%r9), %ymm1, %ymm2
+4013d5:  vpmaddubsw    %ymm0, %ymm1, %ymm5
+4013da:  vpmaddwd      %ymm3, %ymm5, %ymm5
+4013de:  vpdpbusd      %ymm0, %ymm2, %ymm5
+4013e3:  vphaddd       %ymm5, %ymm4, %ymm0
+4013e8:  vmovdqu       0x2040(%r9), %ymm2
+4013f1:  vpxor         0x40(%r9), %ymm1, %ymm4
+4013f7:  vpmaddubsw    %ymm2, %ymm1, %ymm5
+4013fc:  vpmaddwd      %ymm3, %ymm5, %ymm5
+401400:  vpdpbusd      %ymm2, %ymm4, %ymm5
+401405:  vmovdqu       0x2060(%r9), %ymm2
+40140e:  vpxor         0x60(%r9), %ymm1, %ymm4
+401414:  vpmaddubsw    %ymm2, %ymm1, %ymm6
+401419:  vpmaddwd      %ymm3, %ymm6, %ymm6
+40141d:  vpdpbusd      %ymm2, %ymm4, %ymm6
+401422:  vphaddd       %ymm6, %ymm5, %ymm2
+401427:  vphaddd       %ymm2, %ymm0, %ymm0
+40142c:  vextracti128  $0x1, %ymm0, %xmm2
+401432:  vpaddd        %xmm2, %xmm0, %xmm0
+401436:  vmovdqu       %xmm0, (%r10)
+40143b:  addq          $0x80, %r9
+401442:  addq          $0x10, %r10
+401446:  cmpq          %r8, %r10
+401449:  jne           0x4013aa <.text+0x3aa>
+40144f:  jmp           0x401568 <.text+0x568>
+
+# Q8 paired AVX-512 VNNI loop | ftftlc | kernels.cpp
+# SHA-256 5ee059559ba813001705ca5a3c56e5b8624585eef9c06f13264329cfc4d9b8c6
+401454:  vpbroadcastd  %xmm1, %zmm16
+40145a:  vpternlogd    $0xff, %zmm17, %zmm17, %zmm17
+401461:  vmovdqu64     0x2000(%r9), %zmm26
+40146b:  vpxord        (%r9), %zmm16, %zmm22
+401471:  vpmaddubsw    %zmm26, %zmm16, %zmm18
+401477:  vpmaddwd      %zmm17, %zmm18, %zmm18
+40147d:  vpdpbusd      %zmm26, %zmm22, %zmm18
+401483:  vmovdqu64     0x2040(%r9), %zmm27
+40148d:  vpxord        0x40(%r9), %zmm16, %zmm23
+401494:  vpmaddubsw    %zmm27, %zmm16, %zmm19
+40149a:  vpmaddwd      %zmm17, %zmm19, %zmm19
+4014a0:  vpdpbusd      %zmm27, %zmm23, %zmm19
+4014a6:  vmovdqu64     0x2080(%r9), %zmm28
+4014b0:  vpxord        0x80(%r9), %zmm16, %zmm24
+4014b7:  vpmaddubsw    %zmm28, %zmm16, %zmm20
+4014bd:  vpmaddwd      %zmm17, %zmm20, %zmm20
+4014c3:  vpdpbusd      %zmm28, %zmm24, %zmm20
+4014c9:  vmovdqu64     0x20c0(%r9), %zmm29
+4014d3:  vpxord        0xc0(%r9), %zmm16, %zmm25
+4014da:  vpmaddubsw    %zmm29, %zmm16, %zmm21
+4014e0:  vpmaddwd      %zmm17, %zmm21, %zmm21
+4014e6:  vpdpbusd      %zmm29, %zmm25, %zmm21
+4014ec:  vshufps       $0x88, %zmm19, %zmm18, %zmm22
+4014f3:  vshufps       $0xdd, %zmm19, %zmm18, %zmm23
+4014fa:  vpaddd        %zmm23, %zmm22, %zmm18
+401500:  vshufps       $0x88, %zmm21, %zmm20, %zmm22
+401507:  vshufps       $0xdd, %zmm21, %zmm20, %zmm23
+40150e:  vpaddd        %zmm23, %zmm22, %zmm20
+401514:  vshufps       $0x88, %zmm20, %zmm18, %zmm22
+40151b:  vshufps       $0xdd, %zmm20, %zmm18, %zmm23
+401522:  vpaddd        %zmm23, %zmm22, %zmm18
+401528:  vextracti64x4 $0x1, %zmm18, %ymm19
+40152f:  vpunpckldq    %ymm19, %ymm18, %ymm20
+401535:  vpunpckhdq    %ymm19, %ymm18, %ymm21
+40153b:  vshufi32x4    $0x0, %ymm21, %ymm20, %ymm18
+401542:  vshufi32x4    $0x3, %ymm21, %ymm20, %ymm19
+401549:  vpaddd        %ymm19, %ymm18, %ymm0
+40154f:  vmovdqu       %ymm0, (%r10)
+401554:  addq          $0x100, %r9
+40155b:  addq          $0x20, %r10
+40155f:  cmpq          %r8, %r10
+401562:  jne           0x401454 <.text+0x454>
+401568:  cmpl          %esi, %edi
+40156a:  jae           0x4015de <.text+0x5de>
 
 # Q8 | ftlc | kernels.cpp
 # SHA-256 81c187fab9bc5503a4ff4d8e8c7106f9671c2261be7d619ea0d03fdb5f81c575
@@ -139,7 +224,7 @@
 40121c:  xorl          %esi, %esi
 
 # Q8 | clang | kernels.cpp
-# SHA-256 3d3401dd82edd37c6f1cfa3128e8efa98193b37875d8fa565536a2d37cf42345
+# SHA-256 f0d3155ca7c10e4748dc7a134c5477106ae7b2a489878de80da8310d1a57271f
 0000000140001520  <_ZL2q8PKhjPj>:
 140001520:  subq          $0x18, %rsp
 140001524:  movdqa        %xmm6, (%rsp)
@@ -260,248 +345,355 @@
 140001597:  retq
 
 # Sobel row guard and constants | ftftlc | kernels.cpp
-# SHA-256 4d26e01a074cd4bb7cf70ee8c6ab0cd64ae2d7ed83fc912e8f83c1c32d775e04
-409d55:  movq          %r14, %r9
-409d58:  movq          %r10, %rcx
-409d5b:  imull         %esi, %ecx
-409d5e:  addq          %rdi, %rcx
-409d61:  movq          %rcx, %rax
-409d64:  subq          %r8, %rax
-409d67:  leaq          (%rcx,%r8), %r11
-409d6b:  movl          %r9d, %ebx
-409d6e:  leaq          (%rdx,%rbx,4), %rbx
-409d72:  leaq          0x40(%r8,%r8), %r12
-409d77:  movq          %rbx, %r13
-409d7a:  subq          %rax, %r13
-409d7d:  addq          $0x1ef, %r12
-409d84:  addq          $0x1ef, %r13
-409d8b:  movq          $-0xfe00ff, %r14
-409d92:  vmovq         %r14, %xmm0
-409d97:  vpbroadcastd  %xmm0, %ymm0
-409d9c:  movq          $-0x1fd01fe, %r14
-409da3:  vmovq         %r14, %xmm1
-409da8:  vpbroadcastd  %xmm1, %ymm1
-409dad:  leal          0x7c(%r9), %r14d
-409db1:  cmpl          $-0x7c, %r9d
-409db5:  ja            0x409dc0 <.text+0x8dc0>
-409db7:  cmpq          %r12, %r13
-409dba:  jae           0x409e4f <.text+0x8e4f>
-409dc0:  movq          %rdi, (%rsp)
+# SHA-256 5ee059559ba813001705ca5a3c56e5b8624585eef9c06f13264329cfc4d9b8c6
+409ec7:  movl          %esi, %r8d
+409eca:  leaq          0x22f(%r8,%r8), %r9
+409ed2:  movq          $-0xfe00ff, %r11
+409ed9:  vmovq         %r11, %xmm0
+409ede:  vpbroadcastd  %xmm0, %ymm0
+409ee3:  movq          $-0x1fd01fe, %r11
+409eea:  vmovq         %r11, %xmm1
+409eef:  vpbroadcastd  %xmm1, %ymm1
+409ef4:  xorl          %r10d, %r10d
+409ef7:  movl          $0x1, %ecx
+409efc:  jmp           0x409f01 <.text+0x8f01>
+409efe:  movq          %r14, %r10
+409f01:  movq          %rcx, %rax
+409f04:  imull         %esi, %eax
+409f07:  addq          %rdi, %rax
+409f0a:  movq          %rax, %r11
+409f0d:  subq          %r8, %r11
+409f10:  leaq          (%rax,%r8), %rbx
+409f14:  movl          %r10d, %r12d
+409f17:  leaq          (%rdx,%r12,4), %r12
+409f1b:  movq          %r12, %r13
+409f1e:  subq          %r11, %r13
+409f21:  addq          $0x1ef, %r13
+409f28:  leal          0x7c(%r10), %r14d
+409f2c:  cmpl          $-0x7c, %r10d
+409f30:  ja            0x409f3b <.text+0x8f3b>
+409f32:  cmpq          %r9, %r13
+409f35:  jae           0x409fd6 <.text+0x8fd6>
 
 # Sobel vector path for one row | ftftlc | kernels.cpp
-# SHA-256 4d26e01a074cd4bb7cf70ee8c6ab0cd64ae2d7ed83fc912e8f83c1c32d775e04
-409e4f:  vmovdqu       0x2(%rax), %ymm2
-409e54:  vmovdqu       (%r11), %ymm3
-409e59:  vpunpcklbw    %ymm3, %ymm2, %ymm4
-409e5d:  vpmaddubsw    %ymm0, %ymm4, %ymm4
-409e62:  vpunpckhbw    %ymm3, %ymm2, %ymm2
-409e66:  vpmaddubsw    %ymm0, %ymm2, %ymm2
-409e6b:  vmovdqu       0x2(%r11), %ymm3
-409e71:  vmovdqu       (%rax), %ymm5
-409e75:  vpunpcklbw    %ymm5, %ymm3, %ymm6
-409e79:  vpmaddubsw    %ymm0, %ymm6, %ymm6
-409e7e:  vpunpckhbw    %ymm5, %ymm3, %ymm3
-409e82:  vpmaddubsw    %ymm0, %ymm3, %ymm3
-409e87:  vmovdqu       0x2(%rcx), %ymm5
-409e8c:  vmovdqu       (%rcx), %ymm7
-409e90:  vpunpcklbw    %ymm7, %ymm5, %ymm8
-409e94:  vpmaddubsw    %ymm1, %ymm8, %ymm8
-409e99:  vpunpckhbw    %ymm7, %ymm5, %ymm5
-409e9d:  vpmaddubsw    %ymm1, %ymm5, %ymm5
-409ea2:  vmovdqu       0x1(%r11), %ymm7
-409ea8:  vmovdqu       0x1(%rax), %ymm9
-409ead:  vpunpcklbw    %ymm9, %ymm7, %ymm10
-409eb2:  vpmaddubsw    %ymm1, %ymm10, %ymm10
-409eb7:  vpunpckhbw    %ymm9, %ymm7, %ymm7
-409ebc:  vpmaddubsw    %ymm1, %ymm7, %ymm7
-409ec1:  vpaddw        %ymm6, %ymm4, %ymm9
-409ec5:  vpaddw        %ymm8, %ymm9, %ymm9
-409eca:  vpaddw        %ymm10, %ymm6, %ymm6
-409ecf:  vpsubw        %ymm4, %ymm6, %ymm6
-409ed3:  vpunpcklwd    %ymm6, %ymm9, %ymm4
-409ed7:  vextracti128  $0x1, %ymm4, %xmm8
-409edd:  vpmovsxwd     %xmm8, %ymm8
-409ee2:  vmovdqu       %ymm8, 0x80(%rbx)
-409eea:  vpmovsxwd     %xmm4, %ymm4
-409eef:  vmovdqu       %ymm4, (%rbx)
-409ef3:  vpunpckhwd    %ymm6, %ymm9, %ymm4
-409ef7:  vextracti128  $0x1, %ymm4, %xmm6
-409efd:  vpmovsxwd     %xmm6, %ymm6
-409f02:  vmovdqu       %ymm6, 0xa0(%rbx)
-409f0a:  vpmovsxwd     %xmm4, %ymm4
-409f0f:  vmovdqu       %ymm4, 0x20(%rbx)
-409f14:  vpaddw        %ymm3, %ymm2, %ymm4
-409f18:  vpaddw        %ymm5, %ymm4, %ymm4
-409f1c:  vpaddw        %ymm7, %ymm3, %ymm3
-409f20:  vpsubw        %ymm2, %ymm3, %ymm3
-409f24:  vpunpcklwd    %ymm3, %ymm4, %ymm2
-409f28:  vextracti128  $0x1, %ymm2, %xmm5
-409f2e:  vpmovsxwd     %xmm5, %ymm5
-409f33:  vmovdqu       %ymm5, 0xc0(%rbx)
-409f3b:  vpmovsxwd     %xmm2, %ymm2
-409f40:  vmovdqu       %ymm2, 0x40(%rbx)
-409f45:  vpunpckhwd    %ymm3, %ymm4, %ymm2
-409f49:  vextracti128  $0x1, %ymm2, %xmm3
-409f4f:  vpmovsxwd     %xmm3, %ymm3
-409f54:  vmovdqu       %ymm3, 0xe0(%rbx)
-409f5c:  vpmovsxwd     %xmm2, %ymm2
-409f61:  vmovdqu       %ymm2, 0x60(%rbx)
-409f66:  vmovdqu       0x20(%rax), %ymm2
-409f6b:  vmovdqu       0x1e(%r11), %ymm3
-409f71:  vpunpcklbw    %ymm3, %ymm2, %ymm4
-409f75:  vpmaddubsw    %ymm0, %ymm4, %ymm4
-409f7a:  vpunpckhbw    %ymm3, %ymm2, %ymm2
-409f7e:  vpmaddubsw    %ymm0, %ymm2, %ymm2
-409f83:  vmovdqu       0x20(%r11), %ymm3
-409f89:  vmovdqu       0x1e(%rax), %ymm5
-409f8e:  vpunpcklbw    %ymm5, %ymm3, %ymm6
-409f92:  vpmaddubsw    %ymm0, %ymm6, %ymm6
-409f97:  vpunpckhbw    %ymm5, %ymm3, %ymm3
-409f9b:  vpmaddubsw    %ymm0, %ymm3, %ymm0
-409fa0:  vmovdqu       0x20(%rcx), %ymm3
-409fa5:  vmovdqu       0x1e(%rcx), %ymm5
-409faa:  vpunpcklbw    %ymm5, %ymm3, %ymm7
-409fae:  vpmaddubsw    %ymm1, %ymm7, %ymm7
-409fb3:  vpunpckhbw    %ymm5, %ymm3, %ymm3
-409fb7:  vpmaddubsw    %ymm1, %ymm3, %ymm3
-409fbc:  vmovdqu       0x1f(%r11), %ymm5
-409fc2:  vmovdqu       0x1f(%rax), %ymm8
-409fc7:  vpunpcklbw    %ymm8, %ymm5, %ymm9
-409fcc:  vpmaddubsw    %ymm1, %ymm9, %ymm9
-409fd1:  vpunpckhbw    %ymm8, %ymm5, %ymm5
-409fd6:  vpmaddubsw    %ymm1, %ymm5, %ymm1
-409fdb:  vpaddw        %ymm6, %ymm4, %ymm5
-409fdf:  vpaddw        %ymm7, %ymm5, %ymm5
-409fe3:  vpaddw        %ymm9, %ymm6, %ymm6
-409fe8:  vpsubw        %ymm4, %ymm6, %ymm6
-409fec:  vpunpcklwd    %ymm6, %ymm5, %ymm4
-409ff0:  vextracti128  $0x1, %ymm4, %xmm7
-409ff6:  vpmovsxwd     %xmm7, %ymm7
-409ffb:  vmovdqu       %ymm7, 0x170(%rbx)
-40a003:  vpmovsxwd     %xmm4, %ymm4
-40a008:  vmovdqu       %ymm4, 0xf0(%rbx)
-40a010:  vpunpckhwd    %ymm6, %ymm5, %ymm4
-40a014:  vextracti128  $0x1, %ymm4, %xmm5
-40a01a:  vpmovsxwd     %xmm5, %ymm5
-40a01f:  vmovdqu       %ymm5, 0x190(%rbx)
-40a027:  vpmovsxwd     %xmm4, %ymm4
-40a02c:  vmovdqu       %ymm4, 0x110(%rbx)
-40a034:  vpaddw        %ymm0, %ymm2, %ymm4
-40a038:  vpaddw        %ymm3, %ymm4, %ymm4
-40a03c:  vpaddw        %ymm1, %ymm0, %ymm0
-40a040:  vpsubw        %ymm2, %ymm0, %ymm0
-40a044:  vpunpcklwd    %ymm0, %ymm4, %ymm1
-40a048:  vextracti128  $0x1, %ymm1, %xmm2
-40a04e:  vpmovsxwd     %xmm2, %ymm2
-40a053:  vmovdqu       %ymm2, 0x1b0(%rbx)
-40a05b:  vpmovsxwd     %xmm1, %ymm1
-40a060:  vmovdqu       %ymm1, 0x130(%rbx)
-40a068:  vpunpckhwd    %ymm0, %ymm4, %ymm0
-40a06c:  vextracti128  $0x1, %ymm0, %xmm1
-40a072:  vpmovsxwd     %xmm1, %ymm1
-40a077:  vmovdqu       %ymm1, 0x1d0(%rbx)
-40a07f:  vpmovsxwd     %xmm0, %ymm0
-40a084:  vmovdqu       %ymm0, 0x150(%rbx)
-40a08c:  addl          $0x1, %r10d
-40a090:  cmpl          $0x3f, %r10d
-40a094:  jb            0x409d55 <.text+0x8d55>
+# SHA-256 5ee059559ba813001705ca5a3c56e5b8624585eef9c06f13264329cfc4d9b8c6
+409fd6:  vmovdqu       0x2(%r11), %ymm2
+409fdc:  vmovdqu       (%rbx), %ymm3
+409fe0:  vpunpcklbw    %ymm3, %ymm2, %ymm4
+409fe4:  vpmaddubsw    %ymm0, %ymm4, %ymm4
+409fe9:  vpunpckhbw    %ymm3, %ymm2, %ymm2
+409fed:  vpmaddubsw    %ymm0, %ymm2, %ymm2
+409ff2:  vmovdqu       0x2(%rbx), %ymm3
+409ff7:  vmovdqu       (%r11), %ymm5
+409ffc:  vpunpcklbw    %ymm5, %ymm3, %ymm6
+40a000:  vpmaddubsw    %ymm0, %ymm6, %ymm6
+40a005:  vpunpckhbw    %ymm5, %ymm3, %ymm3
+40a009:  vpmaddubsw    %ymm0, %ymm3, %ymm3
+40a00e:  vmovdqu       0x2(%rax), %ymm5
+40a013:  vmovdqu       (%rax), %ymm7
+40a017:  vpunpcklbw    %ymm7, %ymm5, %ymm8
+40a01b:  vpmaddubsw    %ymm1, %ymm8, %ymm8
+40a020:  vpunpckhbw    %ymm7, %ymm5, %ymm5
+40a024:  vpmaddubsw    %ymm1, %ymm5, %ymm5
+40a029:  vmovdqu       0x1(%rbx), %ymm7
+40a02e:  vmovdqu       0x1(%r11), %ymm9
+40a034:  vpunpcklbw    %ymm9, %ymm7, %ymm10
+40a039:  vpmaddubsw    %ymm1, %ymm10, %ymm10
+40a03e:  vpunpckhbw    %ymm9, %ymm7, %ymm7
+40a043:  vpmaddubsw    %ymm1, %ymm7, %ymm7
+40a048:  vpaddw        %ymm4, %ymm6, %ymm9
+40a04c:  vpaddw        %ymm8, %ymm9, %ymm9
+40a051:  vpsubw        %ymm4, %ymm6, %ymm6
+40a055:  vpaddw        %ymm10, %ymm6, %ymm6
+40a05a:  vpunpcklwd    %ymm6, %ymm9, %ymm4
+40a05e:  vextracti128  $0x1, %ymm4, %xmm8
+40a064:  vpmovsxwd     %xmm8, %ymm8
+40a069:  vmovdqu       %ymm8, 0x80(%r12)
+40a073:  vpmovsxwd     %xmm4, %ymm4
+40a078:  vmovdqu       %ymm4, (%r12)
+40a07e:  vpunpckhwd    %ymm6, %ymm9, %ymm4
+40a082:  vextracti128  $0x1, %ymm4, %xmm6
+40a088:  vpmovsxwd     %xmm6, %ymm6
+40a08d:  vmovdqu       %ymm6, 0xa0(%r12)
+40a097:  vpmovsxwd     %xmm4, %ymm4
+40a09c:  vmovdqu       %ymm4, 0x20(%r12)
+40a0a3:  vpaddw        %ymm2, %ymm3, %ymm4
+40a0a7:  vpaddw        %ymm5, %ymm4, %ymm4
+40a0ab:  vpsubw        %ymm2, %ymm3, %ymm3
+40a0af:  vpaddw        %ymm7, %ymm3, %ymm3
+40a0b3:  vpunpcklwd    %ymm3, %ymm4, %ymm2
+40a0b7:  vextracti128  $0x1, %ymm2, %xmm5
+40a0bd:  vpmovsxwd     %xmm5, %ymm5
+40a0c2:  vmovdqu       %ymm5, 0xc0(%r12)
+40a0cc:  vpmovsxwd     %xmm2, %ymm2
+40a0d1:  vmovdqu       %ymm2, 0x40(%r12)
+40a0d8:  vpunpckhwd    %ymm3, %ymm4, %ymm2
+40a0dc:  vextracti128  $0x1, %ymm2, %xmm3
+40a0e2:  vpmovsxwd     %xmm3, %ymm3
+40a0e7:  vmovdqu       %ymm3, 0xe0(%r12)
+40a0f1:  vpmovsxwd     %xmm2, %ymm2
+40a0f6:  vmovdqu       %ymm2, 0x60(%r12)
+40a0fd:  vmovdqu       0x20(%r11), %ymm2
+40a103:  vmovdqu       0x1e(%rbx), %ymm3
+40a108:  vpunpcklbw    %ymm3, %ymm2, %ymm4
+40a10c:  vpmaddubsw    %ymm0, %ymm4, %ymm4
+40a111:  vpunpckhbw    %ymm3, %ymm2, %ymm2
+40a115:  vpmaddubsw    %ymm0, %ymm2, %ymm2
+40a11a:  vmovdqu       0x20(%rbx), %ymm3
+40a11f:  vmovdqu       0x1e(%r11), %ymm5
+40a125:  vpunpcklbw    %ymm5, %ymm3, %ymm6
+40a129:  vpmaddubsw    %ymm0, %ymm6, %ymm6
+40a12e:  vpunpckhbw    %ymm5, %ymm3, %ymm3
+40a132:  vpmaddubsw    %ymm0, %ymm3, %ymm3
+40a137:  vmovdqu       0x20(%rax), %ymm5
+40a13c:  vmovdqu       0x1e(%rax), %ymm7
+40a141:  vpunpcklbw    %ymm7, %ymm5, %ymm8
+40a145:  vpmaddubsw    %ymm1, %ymm8, %ymm8
+40a14a:  vpunpckhbw    %ymm7, %ymm5, %ymm5
+40a14e:  vpmaddubsw    %ymm1, %ymm5, %ymm5
+40a153:  vmovdqu       0x1f(%rbx), %ymm7
+40a158:  vmovdqu       0x1f(%r11), %ymm9
+40a15e:  vpunpcklbw    %ymm9, %ymm7, %ymm10
+40a163:  vpmaddubsw    %ymm1, %ymm10, %ymm10
+40a168:  vpunpckhbw    %ymm9, %ymm7, %ymm7
+40a16d:  vpmaddubsw    %ymm1, %ymm7, %ymm7
+40a172:  vpaddw        %ymm4, %ymm6, %ymm9
+40a176:  vpaddw        %ymm8, %ymm9, %ymm9
+40a17b:  vpsubw        %ymm4, %ymm6, %ymm6
+40a17f:  vpaddw        %ymm10, %ymm6, %ymm6
+40a184:  vpunpcklwd    %ymm6, %ymm9, %ymm4
+40a188:  vextracti128  $0x1, %ymm4, %xmm8
+40a18e:  vpmovsxwd     %xmm8, %ymm8
+40a193:  vmovdqu       %ymm8, 0x170(%r12)
+40a19d:  vpmovsxwd     %xmm4, %ymm4
+40a1a2:  vmovdqu       %ymm4, 0xf0(%r12)
+40a1ac:  vpunpckhwd    %ymm6, %ymm9, %ymm4
+40a1b0:  vextracti128  $0x1, %ymm4, %xmm6
+40a1b6:  vpmovsxwd     %xmm6, %ymm6
+40a1bb:  vmovdqu       %ymm6, 0x190(%r12)
+40a1c5:  vpmovsxwd     %xmm4, %ymm4
+40a1ca:  vmovdqu       %ymm4, 0x110(%r12)
+40a1d4:  vpaddw        %ymm2, %ymm3, %ymm4
+40a1d8:  vpaddw        %ymm5, %ymm4, %ymm4
+40a1dc:  vpsubw        %ymm2, %ymm3, %ymm3
+40a1e0:  vpaddw        %ymm7, %ymm3, %ymm3
+40a1e4:  vpunpcklwd    %ymm3, %ymm4, %ymm2
+40a1e8:  vextracti128  $0x1, %ymm2, %xmm5
+40a1ee:  vpmovsxwd     %xmm5, %ymm5
+40a1f3:  vmovdqu       %ymm5, 0x1b0(%r12)
+40a1fd:  vpmovsxwd     %xmm2, %ymm2
+40a202:  vmovdqu       %ymm2, 0x130(%r12)
+40a20c:  vpunpckhwd    %ymm3, %ymm4, %ymm2
+40a210:  vextracti128  $0x1, %ymm2, %xmm3
+40a216:  vpmovsxwd     %xmm3, %ymm3
+40a21b:  vmovdqu       %ymm3, 0x1d0(%r12)
+40a225:  vpmovsxwd     %xmm2, %ymm2
+40a22a:  vmovdqu       %ymm2, 0x150(%r12)
+40a234:  addl          $0x1, %ecx
+40a237:  cmpl          $0x3f, %ecx
+40a23a:  jb            0x409efe <.text+0x8efe>
 
 # URI escape main loop | ftftlc | kernels.c
-# SHA-256 7d5aa7c1c1bbace448e6219c8055adaf49bae3c175131854ab74b0759a0d681b
-40a092:  movzbl        (%rcx), %r11d
-40a096:  movl          0x40f488(,%r11,4), %r11d
-40a09e:  movzbl        0x1(%rcx), %ebx
-40a0a2:  movl          0x40f488(,%rbx,4), %ebx
-40a0a9:  movzbl        0x2(%rcx), %r12d
-40a0ae:  movl          0x40f488(,%r12,4), %r12d
-40a0b6:  movzbl        0x3(%rcx), %r13d
-40a0bb:  movl          0x40f488(,%r13,4), %r13d
-40a0c3:  leal          (%r11,%rbx), %r14d
-40a0c7:  shrl          $0x18, %r14d
-40a0cb:  movl          %r11d, (%r8,%rax)
-40a0cf:  shrl          $0x18, %r11d
-40a0d3:  addl          %eax, %r11d
-40a0d6:  movl          %ebx, (%r8,%r11)
-40a0da:  addl          %r14d, %eax
-40a0dd:  leal          (%r12,%r13), %r11d
-40a0e1:  shrl          $0x18, %r11d
-40a0e5:  movl          %r12d, (%r8,%rax)
-40a0e9:  shrl          $0x18, %r12d
-40a0ed:  leal          (%rax,%r12), %ebx
-40a0f1:  movl          %r13d, (%r8,%rbx)
-40a0f5:  addl          %r11d, %eax
-40a0f8:  movzbl        0x4(%rcx), %r11d
-40a0fd:  movl          0x40f488(,%r11,4), %r11d
-40a105:  movzbl        0x5(%rcx), %ebx
-40a109:  movl          0x40f488(,%rbx,4), %ebx
-40a110:  movzbl        0x6(%rcx), %r12d
-40a115:  movl          0x40f488(,%r12,4), %r12d
-40a11d:  movzbl        0x7(%rcx), %r13d
-40a122:  movl          0x40f488(,%r13,4), %r13d
-40a12a:  leal          (%r11,%rbx), %r14d
-40a12e:  shrl          $0x18, %r14d
-40a132:  movl          %r11d, (%r8,%rax)
-40a136:  shrl          $0x18, %r11d
-40a13a:  addl          %eax, %r11d
-40a13d:  movl          %ebx, (%r8,%r11)
-40a141:  addl          %r14d, %eax
-40a144:  leal          (%r12,%r13), %r11d
-40a148:  shrl          $0x18, %r11d
-40a14c:  movl          %r12d, (%r8,%rax)
-40a150:  shrl          $0x18, %r12d
-40a154:  leal          (%rax,%r12), %ebx
-40a158:  movl          %r13d, (%r8,%rbx)
-40a15c:  addl          %r11d, %eax
-40a15f:  movzbl        0x8(%rcx), %r11d
-40a164:  movl          0x40f488(,%r11,4), %r11d
-40a16c:  movzbl        0x9(%rcx), %ebx
-40a170:  movl          0x40f488(,%rbx,4), %ebx
-40a177:  movzbl        0xa(%rcx), %r12d
-40a17c:  movl          0x40f488(,%r12,4), %r12d
-40a184:  movzbl        0xb(%rcx), %r13d
-40a189:  movl          0x40f488(,%r13,4), %r13d
-40a191:  leal          (%r11,%rbx), %r14d
-40a195:  shrl          $0x18, %r14d
-40a199:  movl          %r11d, (%r8,%rax)
-40a19d:  shrl          $0x18, %r11d
-40a1a1:  addl          %eax, %r11d
-40a1a4:  movl          %ebx, (%r8,%r11)
-40a1a8:  addl          %r14d, %eax
-40a1ab:  leal          (%r12,%r13), %r11d
-40a1af:  shrl          $0x18, %r11d
-40a1b3:  movl          %r12d, (%r8,%rax)
-40a1b7:  shrl          $0x18, %r12d
-40a1bb:  leal          (%rax,%r12), %ebx
-40a1bf:  movl          %r13d, (%r8,%rbx)
-40a1c3:  addl          %r11d, %eax
-40a1c6:  movzbl        0xc(%rcx), %r11d
-40a1cb:  movl          0x40f488(,%r11,4), %r11d
-40a1d3:  movzbl        0xd(%rcx), %ebx
-40a1d7:  movl          0x40f488(,%rbx,4), %ebx
-40a1de:  movzbl        0xe(%rcx), %r12d
-40a1e3:  movl          0x40f488(,%r12,4), %r12d
-40a1eb:  movzbl        0xf(%rcx), %r13d
-40a1f0:  movl          0x40f488(,%r13,4), %r13d
-40a1f8:  leal          (%r11,%rbx), %r14d
-40a1fc:  shrl          $0x18, %r14d
-40a200:  movl          %r11d, (%r8,%rax)
-40a204:  shrl          $0x18, %r11d
-40a208:  addl          %eax, %r11d
-40a20b:  movl          %ebx, (%r8,%r11)
-40a20f:  addl          %r14d, %eax
-40a212:  leal          (%r12,%r13), %r11d
-40a216:  shrl          $0x18, %r11d
-40a21a:  movl          %r12d, (%r8,%rax)
-40a21e:  shrl          $0x18, %r12d
-40a222:  leal          (%rax,%r12), %ebx
-40a226:  movl          %r13d, (%r8,%rbx)
-40a22a:  addl          %r11d, %eax
-40a22d:  addq          $0x10, %rcx
-40a231:  cmpq          %r10, %rcx
-40a234:  jne           0x40a092 <.text+0x9092>
+# SHA-256 0520f97121e76acd7cea991d2ddc474b3f2e8a11b1900e195eb6cde286e8a66f
+40a0a3:  movzbl        (%rcx), %r11d
+40a0a7:  movl          0x40f488(,%r11,4), %r11d
+40a0af:  movzbl        0x1(%rcx), %ebx
+40a0b3:  movl          0x40f488(,%rbx,4), %ebx
+40a0ba:  movzbl        0x2(%rcx), %r12d
+40a0bf:  movl          0x40f488(,%r12,4), %r12d
+40a0c7:  movzbl        0x3(%rcx), %r13d
+40a0cc:  movl          0x40f488(,%r13,4), %r13d
+40a0d4:  movzbl        0x4(%rcx), %r14d
+40a0d9:  movl          0x40f488(,%r14,4), %r14d
+40a0e1:  movzbl        0x5(%rcx), %r15d
+40a0e6:  movl          0x40f488(,%r15,4), %r15d
+40a0ee:  movzbl        0x6(%rcx), %ebp
+40a0f2:  movl          0x40f488(,%rbp,4), %ebp
+40a0f9:  movzbl        0x7(%rcx), %esi
+40a0fd:  movl          0x40f488(,%rsi,4), %esi
+40a104:  leal          (%r11,%rbx), %edx
+40a108:  shrq          $0x18, %rdx
+40a10c:  movl          %r11d, (%rax)
+40a10f:  shrq          $0x18, %r11
+40a113:  movl          %ebx, (%rax,%r11)
+40a117:  addq          %rdx, %rax
+40a11a:  leal          (%r12,%r13), %edx
+40a11e:  shrq          $0x18, %rdx
+40a122:  movl          %r12d, (%rax)
+40a125:  shrq          $0x18, %r12
+40a129:  movl          %r13d, (%rax,%r12)
+40a12d:  addq          %rdx, %rax
+40a130:  leal          (%r14,%r15), %edx
+40a134:  shrq          $0x18, %rdx
+40a138:  movl          %r14d, (%rax)
+40a13b:  shrq          $0x18, %r14
+40a13f:  movl          %r15d, (%rax,%r14)
+40a143:  addq          %rdx, %rax
+40a146:  leal          (%rbp,%rsi), %edx
+40a14a:  shrq          $0x18, %rdx
+40a14e:  movl          %ebp, (%rax)
+40a150:  shrq          $0x18, %rbp
+40a154:  movl          %esi, (%rax,%rbp)
+40a157:  addq          %rdx, %rax
+40a15a:  movzbl        0x8(%rcx), %esi
+40a15e:  movl          0x40f488(,%rsi,4), %esi
+40a165:  movzbl        0x9(%rcx), %edx
+40a169:  movl          0x40f488(,%rdx,4), %edx
+40a170:  movzbl        0xa(%rcx), %r11d
+40a175:  movl          0x40f488(,%r11,4), %r11d
+40a17d:  movzbl        0xb(%rcx), %ebx
+40a181:  movl          0x40f488(,%rbx,4), %ebx
+40a188:  movzbl        0xc(%rcx), %r12d
+40a18d:  movl          0x40f488(,%r12,4), %r12d
+40a195:  movzbl        0xd(%rcx), %r13d
+40a19a:  movl          0x40f488(,%r13,4), %r13d
+40a1a2:  movzbl        0xe(%rcx), %r14d
+40a1a7:  movl          0x40f488(,%r14,4), %r14d
+40a1af:  movzbl        0xf(%rcx), %r15d
+40a1b4:  movl          0x40f488(,%r15,4), %r15d
+40a1bc:  leal          (%rsi,%rdx), %ebp
+40a1bf:  shrq          $0x18, %rbp
+40a1c3:  movl          %esi, (%rax)
+40a1c5:  shrq          $0x18, %rsi
+40a1c9:  movl          %edx, (%rax,%rsi)
+40a1cc:  addq          %rbp, %rax
+40a1cf:  leal          (%r11,%rbx), %esi
+40a1d3:  shrq          $0x18, %rsi
+40a1d7:  movl          %r11d, (%rax)
+40a1da:  shrq          $0x18, %r11
+40a1de:  movl          %ebx, (%rax,%r11)
+40a1e2:  addq          %rsi, %rax
+40a1e5:  leal          (%r12,%r13), %esi
+40a1e9:  shrq          $0x18, %rsi
+40a1ed:  movl          %r12d, (%rax)
+40a1f0:  shrq          $0x18, %r12
+40a1f4:  movl          %r13d, (%rax,%r12)
+40a1f8:  addq          %rsi, %rax
+40a1fb:  leal          (%r14,%r15), %esi
+40a1ff:  shrq          $0x18, %rsi
+40a203:  movl          %r14d, (%rax)
+40a206:  shrq          $0x18, %r14
+40a20a:  movl          %r15d, (%rax,%r14)
+40a20e:  addq          %rsi, %rax
+40a211:  movzbl        0x10(%rcx), %esi
+40a215:  movl          0x40f488(,%rsi,4), %esi
+40a21c:  movzbl        0x11(%rcx), %edx
+40a220:  movl          0x40f488(,%rdx,4), %edx
+40a227:  movzbl        0x12(%rcx), %r11d
+40a22c:  movl          0x40f488(,%r11,4), %r11d
+40a234:  movzbl        0x13(%rcx), %ebx
+40a238:  movl          0x40f488(,%rbx,4), %ebx
+40a23f:  movzbl        0x14(%rcx), %r12d
+40a244:  movl          0x40f488(,%r12,4), %r12d
+40a24c:  movzbl        0x15(%rcx), %r13d
+40a251:  movl          0x40f488(,%r13,4), %r13d
+40a259:  movzbl        0x16(%rcx), %r14d
+40a25e:  movl          0x40f488(,%r14,4), %r14d
+40a266:  movzbl        0x17(%rcx), %r15d
+40a26b:  movl          0x40f488(,%r15,4), %r15d
+40a273:  leal          (%rsi,%rdx), %ebp
+40a276:  shrq          $0x18, %rbp
+40a27a:  movl          %esi, (%rax)
+40a27c:  shrq          $0x18, %rsi
+40a280:  movl          %edx, (%rax,%rsi)
+40a283:  addq          %rbp, %rax
+40a286:  leal          (%r11,%rbx), %esi
+40a28a:  shrq          $0x18, %rsi
+40a28e:  movl          %r11d, (%rax)
+40a291:  shrq          $0x18, %r11
+40a295:  movl          %ebx, (%rax,%r11)
+40a299:  addq          %rsi, %rax
+40a29c:  leal          (%r12,%r13), %esi
+40a2a0:  shrq          $0x18, %rsi
+40a2a4:  movl          %r12d, (%rax)
+40a2a7:  shrq          $0x18, %r12
+40a2ab:  movl          %r13d, (%rax,%r12)
+40a2af:  addq          %rsi, %rax
+40a2b2:  leal          (%r14,%r15), %esi
+40a2b6:  shrq          $0x18, %rsi
+40a2ba:  movl          %r14d, (%rax)
+40a2bd:  shrq          $0x18, %r14
+40a2c1:  movl          %r15d, (%rax,%r14)
+40a2c5:  addq          %rsi, %rax
+40a2c8:  movzbl        0x18(%rcx), %esi
+40a2cc:  movl          0x40f488(,%rsi,4), %esi
+40a2d3:  movzbl        0x19(%rcx), %edx
+40a2d7:  movl          0x40f488(,%rdx,4), %edx
+40a2de:  movzbl        0x1a(%rcx), %r11d
+40a2e3:  movl          0x40f488(,%r11,4), %r11d
+40a2eb:  movzbl        0x1b(%rcx), %ebx
+40a2ef:  movl          0x40f488(,%rbx,4), %ebx
+40a2f6:  movzbl        0x1c(%rcx), %r12d
+40a2fb:  movl          0x40f488(,%r12,4), %r12d
+40a303:  movzbl        0x1d(%rcx), %r13d
+40a308:  movl          0x40f488(,%r13,4), %r13d
+40a310:  movzbl        0x1e(%rcx), %r14d
+40a315:  movl          0x40f488(,%r14,4), %r14d
+40a31d:  movzbl        0x1f(%rcx), %r15d
+40a322:  movl          0x40f488(,%r15,4), %r15d
+40a32a:  leal          (%rsi,%rdx), %ebp
+40a32d:  shrq          $0x18, %rbp
+40a331:  movl          %esi, (%rax)
+40a333:  shrq          $0x18, %rsi
+40a337:  movl          %edx, (%rax,%rsi)
+40a33a:  addq          %rbp, %rax
+40a33d:  leal          (%r11,%rbx), %esi
+40a341:  shrq          $0x18, %rsi
+40a345:  movl          %r11d, (%rax)
+40a348:  shrq          $0x18, %r11
+40a34c:  movl          %ebx, (%rax,%r11)
+40a350:  addq          %rsi, %rax
+40a353:  leal          (%r12,%r13), %esi
+40a357:  shrq          $0x18, %rsi
+40a35b:  movl          %r12d, (%rax)
+40a35e:  shrq          $0x18, %r12
+40a362:  movl          %r13d, (%rax,%r12)
+40a366:  addq          %rsi, %rax
+40a369:  leal          (%r14,%r15), %esi
+40a36d:  shrq          $0x18, %rsi
+40a371:  movl          %r14d, (%rax)
+40a374:  shrq          $0x18, %r14
+40a378:  movl          %r15d, (%rax,%r14)
+40a37c:  addq          %rsi, %rax
+40a37f:  addq          $0x20, %rcx
+40a383:  cmpq          %r10, %rcx
+40a386:  jne           0x40a0a3 <.text+0x90a3>
+
+# Additional Q8 run | vex | -O3 -mno-avx512f
+# SHA-256 4caeb2c2d9175201082fbf5bfd911465cd96391a0bb176f0b1d2ba726deadfa1
+401347:  vmovdqu       0x2000(%r9), %ymm0
+401350:  vpxor         (%r9), %ymm1, %ymm2
+401355:  vpmaddubsw    %ymm0, %ymm1, %ymm4
+40135a:  vpmaddwd      %ymm3, %ymm4, %ymm4
+40135e:  vpdpbusd      %ymm0, %ymm2, %ymm4
+401363:  vmovdqu       0x2020(%r9), %ymm0
+40136c:  vpxor         0x20(%r9), %ymm1, %ymm2
+401372:  vpmaddubsw    %ymm0, %ymm1, %ymm5
+401377:  vpmaddwd      %ymm3, %ymm5, %ymm5
+40137b:  vpdpbusd      %ymm0, %ymm2, %ymm5
+401380:  vphaddd       %ymm5, %ymm4, %ymm0
+401385:  vmovdqu       0x2040(%r9), %ymm2
+40138e:  vpxor         0x40(%r9), %ymm1, %ymm4
+401394:  vpmaddubsw    %ymm2, %ymm1, %ymm5
+401399:  vpmaddwd      %ymm3, %ymm5, %ymm5
+40139d:  vpdpbusd      %ymm2, %ymm4, %ymm5
+4013a2:  vmovdqu       0x2060(%r9), %ymm2
+4013ab:  vpxor         0x60(%r9), %ymm1, %ymm4
+4013b1:  vpmaddubsw    %ymm2, %ymm1, %ymm6
+4013b6:  vpmaddwd      %ymm3, %ymm6, %ymm6
+4013ba:  vpdpbusd      %ymm2, %ymm4, %ymm6
+4013bf:  vphaddd       %ymm6, %ymm5, %ymm2
+4013c4:  vphaddd       %ymm2, %ymm0, %ymm0
+4013c9:  vextracti128  $0x1, %ymm0, %xmm2
+4013cf:  vpaddd        %xmm2, %xmm0, %xmm0
+4013d3:  vmovdqu       %xmm0, (%r10)
+4013d8:  addq          $0x80, %r9
+4013df:  addq          $0x10, %r10
+4013e3:  cmpq          %r8, %r10
+4013e6:  jne           0x401347 <.text+0x347>
 
 # Additional Q8 run | fallback | -O3 -mno-avxvnni
-# SHA-256 ab4b0a32cffbc0eb06bfd50144ab46d7364b5d8aafa88cf8378d8cfecde62939
+# SHA-256 99cbff4c2486a7aa306d6aa89ce1ed9228794e92cd18c521347985bf2064cd27
 401201:  vmovdqu       (%r9), %ymm3
 401206:  vmovdqu       0x2000(%r9), %ymm4
 40120f:  vpand         %ymm3, %ymm0, %ymm5
@@ -549,75 +741,73 @@
 4012dd:  cmpq          %r8, %r10
 4012e0:  jne           0x401201 <.text+0x201>
 
-# Additional Q8 run | clang | -O3 -mavx2 -mbmi2 -mavxvnni
-# SHA-256 c5325f09d4d8b1a2bcab3ee1af30b258d402d2e96016d9e164eba22bfbf2e709
+# Additional Q8 run | clang | -O3 -mavx2 -mbmi2 -mavxvnni -mavx512f -mavx512bw -mavx512vl -mavx512vnni
+# SHA-256 8abe619356e4deb8aa7b99079126e80b00d2a678d1d01aec43934956ccddb488
 0000000140001520  <_ZL2q8PKhjPj>:
 140001520:  leal          -0x101(%rdx), %r9d
 140001527:  xorl          %eax, %eax
 140001529:  cmpl          $0xffffff00, %r9d
-140001530:  jb            0x14000159a <_ZL2q8PKhjPj+0x7a>
+140001530:  jb            0x140001592 <_ZL2q8PKhjPj+0x72>
 140001532:  movl          %edx, %eax
 140001534:  shlq          $0x2, %rax
 140001538:  xorl          %r9d, %r9d
 14000153b:  nopl          (%rax,%rax)
-140001540:  vpmovsxbw     0x10(%rcx,%r9,8), %ymm0
-140001547:  vpmovsxbw     (%rcx,%r9,8), %ymm1
-14000154d:  vpmovsxbw     0x2010(%rcx,%r9,8), %ymm2
-140001557:  vpmovsxbw     0x2000(%rcx,%r9,8), %ymm3
-140001561:  vpmaddwd      %ymm0, %ymm2, %ymm0
-140001565:  vpmaddwd      %ymm1, %ymm3, %ymm1
-140001569:  vpaddd        %ymm0, %ymm1, %ymm0
-14000156d:  vextracti128  $0x1, %ymm0, %xmm1
-140001573:  vpaddd        %xmm1, %xmm0, %xmm0
-140001577:  vpshufd       $0xee, %xmm0, %xmm1
-14000157c:  vpaddd        %xmm1, %xmm0, %xmm0
-140001580:  vpshufd       $0x55, %xmm0, %xmm1
-140001585:  vpaddd        %xmm1, %xmm0, %xmm0
-140001589:  vmovd         %xmm0, (%r8,%r9)
-14000158f:  addq          $0x4, %r9
-140001593:  cmpq          %r9, %rax
-140001596:  jne           0x140001540 <_ZL2q8PKhjPj+0x20>
-140001598:  movl          %edx, %eax
-14000159a:  vzeroupper
-14000159d:  retq
+140001540:  vpmovsxbw     (%rcx,%r9,8), %zmm0
+140001547:  vpmovsxbw     0x2000(%rcx,%r9,8), %zmm1
+140001552:  vpmaddwd      %zmm0, %zmm1, %zmm0
+140001558:  vextracti64x4 $0x1, %zmm0, %ymm1
+14000155f:  vpaddd        %zmm1, %zmm0, %zmm0
+140001565:  vextracti128  $0x1, %ymm0, %xmm1
+14000156b:  vpaddd        %xmm1, %xmm0, %xmm0
+14000156f:  vpshufd       $0xee, %xmm0, %xmm1
+140001574:  vpaddd        %xmm1, %xmm0, %xmm0
+140001578:  vpshufd       $0x55, %xmm0, %xmm1
+14000157d:  vpaddd        %xmm1, %xmm0, %xmm0
+140001581:  vmovd         %xmm0, (%r8,%r9)
+140001587:  addq          $0x4, %r9
+14000158b:  cmpq          %r9, %rax
+14000158e:  jne           0x140001540 <_ZL2q8PKhjPj+0x20>
+140001590:  movl          %edx, %eax
+140001592:  vzeroupper
+140001595:  retq
 
-# Additional Q8 run | gcc | -O3 -mavx2 -mbmi2 -mavxvnni
-# SHA-256 76b35ea275d57fda3f9622035664eee1efc121674d60094958a4bee8e5978a19
+# Additional Q8 run | gcc | -O3 -mavx2 -mbmi2 -mavxvnni -mavx512f -mavx512bw -mavx512vl -mavx512vnni
+# SHA-256 b760bd28773bd56ffb298dca9737f65d6d72f8b824722832fde5cb4ae3fdeaf6
 0000000140001490  <_ZL2q8PKhjPj>:
 140001490:  leal          -0x1(%rdx), %eax
 140001493:  cmpl          $0xff, %eax
-140001498:  ja            0x140001527 <_ZL2q8PKhjPj+0x97>
+140001498:  ja            0x14000152a <_ZL2q8PKhjPj+0x9a>
 14000149e:  movl          %edx, %eax
 1400014a0:  shlq          $0x5, %rax
 1400014a4:  addq          %rcx, %rax
 1400014a7:  nopw          (%rax,%rax)
-1400014b0:  vmovdqu       0x2000(%rcx), %ymm1
-1400014b8:  vmovdqu       (%rcx), %ymm0
-1400014bc:  addq          $0x20, %rcx
-1400014c0:  addq          $0x4, %r8
-1400014c4:  vpmovsxbw     %xmm1, %ymm5
-1400014c9:  vextracti128  $0x1, %ymm1, %xmm1
-1400014cf:  vpmovsxbw     %xmm0, %ymm3
-1400014d4:  vpmovsxbw     %xmm1, %ymm2
-1400014d9:  vextracti128  $0x1, %ymm0, %xmm0
-1400014df:  vpxor         %xmm1, %xmm1, %xmm1
-1400014e3:  vpdpwssd      %ymm5, %ymm3, %ymm1
-1400014e8:  vpmovsxbw     %xmm0, %ymm0
-1400014ed:  vpxor         %xmm3, %xmm3, %xmm3
-1400014f1:  vpdpwssd      %ymm2, %ymm0, %ymm3
-1400014f6:  vpaddd        %ymm3, %ymm1, %ymm1
-1400014fa:  vextracti128  $0x1, %ymm1, %xmm0
-140001500:  vpaddd        %xmm1, %xmm0, %xmm0
-140001504:  vpsrldq       $0x8, %xmm0, %xmm1
-140001509:  vpaddd        %xmm1, %xmm0, %xmm0
-14000150d:  vpsrldq       $0x4, %xmm0, %xmm1
-140001512:  vpaddd        %xmm1, %xmm0, %xmm0
-140001516:  vmovd         %xmm0, -0x4(%r8)
-14000151c:  cmpq          %rcx, %rax
-14000151f:  jne           0x1400014b0 <_ZL2q8PKhjPj+0x20>
-140001521:  movl          %edx, %eax
-140001523:  vzeroupper
-140001526:  retq
-140001527:  xorl          %edx, %edx
-140001529:  movl          %edx, %eax
-14000152b:  retq
+1400014b0:  vmovdqu       (%rcx), %ymm0
+1400014b4:  addq          $0x20, %rcx
+1400014b8:  addq          $0x4, %r8
+1400014bc:  vmovdqu       0x1fe0(%rcx), %ymm1
+1400014c4:  vpmovsxbw     %xmm1, %ymm4
+1400014c9:  vextracti32x4 $0x1, %ymm1, %xmm1
+1400014d0:  vpmovsxbw     %xmm0, %ymm3
+1400014d5:  vpmovsxbw     %xmm1, %ymm2
+1400014da:  vextracti32x4 $0x1, %ymm0, %xmm0
+1400014e1:  vpxor         %xmm1, %xmm1, %xmm1
+1400014e5:  vpdpwssd      %ymm4, %ymm3, %ymm1
+1400014ea:  vpmovsxbw     %xmm0, %ymm0
+1400014ef:  vpxor         %xmm3, %xmm3, %xmm3
+1400014f3:  vpdpwssd      %ymm2, %ymm0, %ymm3
+1400014f8:  vpaddd        %ymm3, %ymm1, %ymm1
+1400014fc:  vextracti32x4 $0x1, %ymm1, %xmm0
+140001503:  vpaddd        %xmm1, %xmm0, %xmm0
+140001507:  vpsrldq       $0x8, %xmm0, %xmm1
+14000150c:  vpaddd        %xmm1, %xmm0, %xmm0
+140001510:  vpsrldq       $0x4, %xmm0, %xmm1
+140001515:  vpaddd        %xmm1, %xmm0, %xmm0
+140001519:  vmovd         %xmm0, -0x4(%r8)
+14000151f:  cmpq          %rcx, %rax
+140001522:  jne           0x1400014b0 <_ZL2q8PKhjPj+0x20>
+140001524:  movl          %edx, %eax
+140001526:  vzeroupper
+140001529:  retq
+14000152a:  xorl          %edx, %edx
+14000152c:  movl          %edx, %eax
+14000152e:  retq

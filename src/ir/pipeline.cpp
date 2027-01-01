@@ -26,9 +26,12 @@
 #endif
 #ifdef FTL_A64_UNROLL
 #include "arch/a64/word_loops.h"
+#include "arch/a64/split_bytes.h"
 #include "arch/a64/byte_windows.h"
 #include "arch/a64/crc32.h"
 #include "arch/a64/record.h"
+#include "arch/a64/lane_mask.h"
+#include "arch/a64/pair_sums.h"
 #endif
 #include "ir/alias.h"
 #include "ir/cfg.h"
@@ -434,7 +437,9 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             eliminate_dead_code(f);
             if_convert_rounds(2);
         }
-        if (GATED(loops, evaluate_constant_loops(f))) clean();
+        const bool small = m.optimize_size || (f.attrs & FnAttr::Cold);
+        const bool lane_masks = a64_cortex_a76 && m.lane_masks && level >= 3 && !small;
+        if (GATED(loops, evaluate_constant_loops(f, lane_masks))) clean();
         if (fold_ranged_checks(f)) clean();
         if (bool signs = false; fold_dominated_branches(f, !m.null_checks, &signs)) {
             if (signs) simplify(f);
@@ -471,12 +476,12 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         if (GATED(loops, remove_empty_counted_loops(f))) clean();
         if (target_has_vec128_int) canonicalize_constants(f);
         if (target_has_vec128_int && Facts::on) [[unlikely]] Facts::loops_seen(f);
-        const bool small = m.optimize_size || (f.attrs & FnAttr::Cold);
 #ifdef FTL_ARCH_X64
         if (loops && !small && level >= 3) Backend::ByteReduction::lower(m, f);
 #endif
 #ifdef FTL_A64_UNROLL
         if (a64_tuned() && loops && !small && level >= 3) Backend::WordLoops::lower(f, Backend::WordLoops::Kind::Histogram);
+        if (lane_masks && loops) Backend::SplitBytes::lower(f);
 #endif
         u64 isa = isa_of(m.isa, f);
         if (target_vector_bits
@@ -640,6 +645,8 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
 #ifdef FTL_ARCH_A64
 #ifdef FTL_A64_UNROLL
             if (a64_crc) Backend::IeeeCrc::prepare(m, f);
+            if (lane_masks) Backend::LaneMask::lower(m, f);
+            if (a64_cortex_a76) Backend::PairSums::lower(m, f);
 #endif
             if (a64_tuned()) {
 #ifdef FTL_A64_UNROLL

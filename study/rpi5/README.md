@@ -2,6 +2,16 @@
 
 The [BCM2712](https://www.raspberrypi.com/products/raspberry-pi-5/) has four Cortex-A76 cores, 512 KiB of L2 per core and a shared 2 MiB L3. This port builds Linux user programs. It uses the existing little-endian AArch64 Linux ABI and runtime, including unsigned plain `char`, static ELF or `-pie`, and the page size supplied by the kernel. The [ARM64 Linux limitations](../../docs/targets/a64-linux.md) still apply, including limited inline assembly and no `<arm_neon.h>`.
 
+## Offline ADS-B studies
+
+The [portable cached FIR](fir/independent.md) used 2.47% less median process
+CPU than the installed NEON library on 94 independent windows with exact
+FP32 output. Its paired dot products are enabled by the Cortex-A76 profile
+at `-O3`. [Stream1090](stream1090/independent.md) used 15.2% less CPU
+on a separate decoder replay and matched all 2,466 ordered payloads and
+timestamps. Add `-flane-masks` for the decoder's experimental bit extraction
+and I/Q conversion passes. Timing results cover individual processing stages.
+
 ## Build and run
 
 Run these commands from the checkout root on 64-bit Raspberry Pi OS, another ARM64 or x86-64 Linux host, or Apple Silicon macOS.

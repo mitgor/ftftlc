@@ -2,7 +2,7 @@
 
 [Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_pair/run.json) · [Windows instruction traces](trace.json)
 
-The first ten Windows tasks use the original worker, which was byte-identical across PR #9 and PR #10. The five additional tasks use separate C and C++ workers. All 15 Apple tasks ran alongside the PR #10 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_pair/README.md) includes the raw batches, timing including migrations, and the control build. All 15 Windows workloads were rerun on the Ryzen 9 9950X3D. The [x64 assembly study](../packed.md) explains the separate comparison with PR #9. FTFTLC selected AVX-VNNI at runtime for Q8 on this CPU. See the [Q8 comparison](#windows-q8-instruction-sets) for alternative target flags.
+The first ten Windows tasks use the original worker, which was byte-identical in PR #11 and the new build. The five additional tasks use separate C and C++ workers. All 15 Apple tasks ran alongside the PR #10 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_pair/README.md) includes the raw batches, timing including migrations, and the control build. All 15 Windows workloads were rerun on the Ryzen 9 9950X3D. The [x64 assembly study](../packed.md) explains the separate comparison with PR #11. FTFTLC selected AVX-512 VNNI at runtime for Q8 on this CPU. See the [Q8 comparison](#windows-q8-instruction-sets) for alternative target flags.
 
 [Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple comparisons and raw batches](../../apple_pair/results.md) · [Final Apple rebuild](../../apple_pair/rebuild.json)
 
@@ -16,21 +16,21 @@ Each result is a median per task at `-O3`. Bold marks the lowest unrounded media
 
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **4.601** | 15.619 | 11.063 | 4.810 |
-| FIR | **1.294** | 8.971 | 6.311 | 11.029 |
-| Fluid | **13.447** | 18.547 | 20.704 | 19.193 |
-| JSON scan | **3.013** | 9.687 | 7.283 | 7.072 |
-| Lookup | **1.995** | 2.581 | 2.353 | 2.525 |
-| Decimal | **1.904** | 6.248 | 4.971 | 5.697 |
-| Histogram | **2.221** | 3.071 | 2.588 | 2.587 |
-| Gzip | **70.557** | 130.324 | 119.422 | 106.109 |
-| Composite | **0.683** | 3.868 | 1.467 | 3.700 |
-| Varints | **2.106** | 4.078 | 3.311 | 5.140 |
-| Q8 dot | **0.1016** | 0.2356 | 0.4807 | 0.3390 |
-| Sobel | **0.2941** | 2.8998 | 2.9131 | 3.0308 |
-| Block SAD | **0.0477** | 0.0477 | 0.4279 | 0.0950 |
-| NGINX hash | **1.0880** | 2.9846 | 2.6322 | 2.7233 |
-| NGINX escape | **1.5488** | 2.6657 | 2.7702 | 3.1589 |
+| Heapsort | **4.584** | 15.621 | 11.051 | 4.798 |
+| FIR | **1.294** | 9.014 | 6.318 | 11.114 |
+| Fluid | **13.393** | 18.457 | 20.666 | 19.128 |
+| JSON scan | **3.004** | 9.693 | 7.252 | 7.048 |
+| Lookup | **1.999** | 2.589 | 2.357 | 2.522 |
+| Decimal | **1.900** | 6.230 | 4.954 | 5.682 |
+| Histogram | **2.211** | 3.056 | 2.573 | 2.576 |
+| Gzip | **70.550** | 130.280 | 119.325 | 106.596 |
+| Composite | **0.682** | 3.863 | 1.462 | 3.692 |
+| Varints | **2.105** | 4.081 | 3.304 | 5.138 |
+| Q8 dot | **0.0681** | 0.2374 | 0.4834 | 0.3408 |
+| Sobel | **0.2722** | 2.8926 | 2.9129 | 3.0342 |
+| Block SAD | **0.0475** | 0.0477 | 0.4351 | 0.0948 |
+| NGINX hash | **1.0892** | 2.9747 | 2.6314 | 2.7334 |
+| NGINX escape | **1.4809** | 2.6691 | 2.7669 | 3.1583 |
 
 ### macOS · Apple M4 Max
 
@@ -63,21 +63,21 @@ Windows uses separate DynamoRIO estimates. Apple uses process counters. Compare 
 
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **167,241** | 192,707 | 199,113 | 197,439 |
-| FIR | **21,001** | 285,619 | 174,541 | 383,549 |
-| Fluid | **354,996** | 420,273 | 513,665 | 439,027 |
-| JSON scan | **60,056** | 301,198 | 309,227 | 266,234 |
-| Lookup | **63,115** | 81,980 | 72,270 | 81,127 |
-| Decimal | **67,628** | 172,019 | 187,993 | 169,978 |
-| Histogram | **36,923** | 69,684 | 57,460 | 57,463 |
-| Gzip | **1,411,891** | 2,372,640 | 2,154,773 | 2,148,494 |
-| Composite | **16,445** | 100,370 | 34,889 | 94,245 |
-| Varints | **73,139** | 135,797 | 154,525 | 151,456 |
-| Q8 dot | **1,958** | 6,927 | 8,983 | 10,779 |
-| Sobel | **8,726** | 112,445 | 102,345 | 104,257 |
-| Block SAD | **845** | 1,489 | 11,731 | 2,390 |
-| NGINX hash | **44,402** | 87,976 | 83,264 | 91,059 |
-| NGINX escape | **46,797** | 119,539 | 119,538 | 139,882 |
+| Heapsort | **167,246** | 192,708 | 199,113 | 197,439 |
+| FIR | **20,995** | 285,617 | 174,541 | 383,549 |
+| Fluid | **354,992** | 420,270 | 513,665 | 439,027 |
+| JSON scan | **60,057** | 301,198 | 309,227 | 266,234 |
+| Lookup | **63,116** | 81,981 | 72,270 | 81,127 |
+| Decimal | **67,623** | 172,018 | 187,993 | 169,978 |
+| Histogram | **36,922** | 69,682 | 57,460 | 57,463 |
+| Gzip | **1,411,895** | 2,372,640 | 2,154,773 | 2,148,494 |
+| Composite | **16,446** | 100,370 | 34,889 | 94,245 |
+| Varints | **73,135** | 135,795 | 154,525 | 151,456 |
+| Q8 dot | **1,389** | 6,923 | 8,983 | 10,779 |
+| Sobel | **8,232** | 112,441 | 102,345 | 104,257 |
+| Block SAD | **839** | 1,483 | 11,731 | 2,390 |
+| NGINX hash | **44,402** | 87,983 | 83,264 | 91,059 |
+| NGINX escape | **42,149** | 119,540 | 119,538 | 139,882 |
 
 ### macOS · Apple M4 Max
 
@@ -108,21 +108,21 @@ Windows reports QueryProcessCycleTime units. They can track a fixed-rate clock. 
 
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **19,687** | 67,095 | 47,495 | 20,620 |
-| FIR | **5,550** | 38,396 | 27,112 | 47,346 |
-| Fluid | **57,580** | 79,570 | 88,909 | 82,390 |
-| JSON scan | **12,903** | 41,560 | 31,265 | 30,312 |
-| Lookup | **8,578** | 11,095 | 10,090 | 10,829 |
-| Decimal | **8,155** | 26,793 | 21,349 | 24,443 |
-| Histogram | **9,522** | 13,177 | 11,082 | 11,068 |
-| Gzip | **302,314** | 558,937 | 512,495 | 456,717 |
-| Composite | **2,928** | 16,614 | 6,296 | 15,823 |
-| Varints | **9,043** | 17,450 | 14,180 | 22,078 |
-| Q8 dot | **436** | 1,013 | 2,068 | 1,454 |
-| Sobel | **1,262** | 12,429 | 12,483 | 13,078 |
-| Block SAD | **204** | 205 | 1,843 | 407 |
-| NGINX hash | **4,676** | 12,794 | 11,263 | 11,688 |
-| NGINX escape | **6,644** | 11,445 | 11,852 | 13,544 |
+| Heapsort | **19,691** | 67,074 | 47,393 | 20,570 |
+| FIR | **5,577** | 38,651 | 27,215 | 47,509 |
+| Fluid | **57,451** | 79,398 | 88,555 | 82,223 |
+| JSON scan | **12,907** | 41,470 | 31,136 | 30,318 |
+| Lookup | **8,569** | 11,099 | 10,090 | 10,827 |
+| Decimal | **8,144** | 26,714 | 21,254 | 24,365 |
+| Histogram | **9,495** | 13,110 | 11,037 | 11,041 |
+| Gzip | **302,680** | 559,273 | 512,551 | 456,485 |
+| Composite | **2,927** | 16,566 | 6,295 | 15,801 |
+| Varints | **9,042** | 17,516 | 14,171 | 22,041 |
+| Q8 dot | **292** | 1,019 | 2,078 | 1,461 |
+| Sobel | **1,169** | 12,449 | 12,483 | 13,043 |
+| Block SAD | **204** | 205 | 1,871 | 407 |
+| NGINX hash | **4,690** | 12,798 | 11,274 | 11,690 |
+| NGINX escape | **6,344** | 11,437 | 11,888 | 13,538 |
 
 ### macOS · Apple M4 Max
 
@@ -187,71 +187,72 @@ In a [separate alternating Q8 test](../../apple_neon/pairs.json), the previous a
 
 ## Windows byte loops before and after
 
-In a [separate run](byte-control.json), the PR #9 and new FTFTLC workers ran together on the same fixtures. Each measured interval lasted at least two CPU seconds. The [instruction estimates](byte-control-trace.json) come from separate DynamoRIO runs on those binaries. See the [x64 assembly study](../packed.md) for each change.
+In a [separate run](byte-control.json), the PR #11 and new FTFTLC workers ran together on the same fixtures. Each measured interval lasted at least two CPU seconds. The [instruction estimates](byte-control-trace.json) come from separate DynamoRIO runs on those binaries. See the [x64 assembly study](../packed.md) for each change.
 
-| Workload | PR #9 µs | New µs | CPU time change | PR #9 instructions | New instructions |
+| Workload | PR #11 µs | New µs | CPU time change | PR #11 instructions | New instructions |
 |---|---:|---:|---:|---:|---:|
-| Q8 dot | 0.1323 | 0.1000 | -24.4% | 2,972 | 1,957 |
-| Sobel | 0.3480 | 0.2905 | -16.5% | 11,011 | 8,726 |
-| Block SAD | 0.0465 | 0.0465 | -0.0% | 829 | 843 |
-| NGINX hash | 1.0823 | 1.0828 | +0.0% | 44,413 | 44,403 |
-| NGINX escape | 1.5883 | 1.5111 | -4.9% | 49,258 | 46,794 |
+| Q8 dot | 0.1009 | 0.0672 | -33.4% | 1,948 | 1,393 |
+| Sobel | 0.2895 | 0.2688 | -7.2% | 8,658 | 8,226 |
+| Block SAD | 0.0464 | 0.0463 | -0.2% | 852 | 844 |
+| NGINX hash | 1.0835 | 1.0827 | -0.1% | 44,404 | 44,403 |
+| NGINX escape | 1.5082 | 1.4447 | -4.2% | 46,791 | 42,148 |
 
 We [repeated both NGINX tasks](nginx-repeat.json) on the same binaries to check how stable the timing differences were. MAD is the median absolute deviation relative to the median. Both runs are shown.
 
-| Workload | Run | PR #9 µs | MAD | New µs | MAD | CPU time change |
+| Workload | Run | PR #11 µs | MAD | New µs | MAD | CPU time change |
 |---|---|---:|---:|---:|---:|---:|
-| NGINX hash | First | 1.0823 | 0.3% | 1.0828 | 0.2% | +0.0% |
-| NGINX hash | Repeat | 1.0814 | 0.1% | 1.0788 | 0.5% | -0.2% |
-| NGINX escape | First | 1.5883 | 0.4% | 1.5111 | 0.4% | -4.9% |
-| NGINX escape | Repeat | 1.5910 | 0.2% | 1.5102 | 0.4% | -5.1% |
+| NGINX hash | First | 1.0835 | 0.2% | 1.0827 | 0.2% | -0.1% |
+| NGINX hash | Repeat | 1.0824 | 0.4% | 1.0835 | 0.6% | +0.1% |
+| NGINX escape | First | 1.5082 | 0.5% | 1.4447 | 0.3% | -4.2% |
+| NGINX escape | Repeat | 1.5083 | 0.7% | 1.4399 | 0.3% | -4.5% |
 
 ## Windows AVX2 comparison
 
 ![Default and AVX2 timings on Windows](avx2.svg)
 
-In a [second run](avx2.json), Clang and GCC used `-O3 -mavx2 -mbmi2`. FTFTLC and FTLC used the same executables as above. All four were timed again with the [same schedule](../avx2.py). FTFTLC still dispatched to AVX-VNNI for Q8. The next comparison tests Clang and GCC with AVX-VNNI enabled. See the [x64 assembly study](../packed.md) for the differences between the loops.
+In a [second run](avx2.json), Clang and GCC used `-O3 -mavx2 -mbmi2`. FTFTLC and FTLC used the same executables as above. All four were timed again with the [same schedule](../avx2.py). FTFTLC still dispatched to AVX-512 VNNI for Q8. The next comparison enables both widths of VNNI for Clang and GCC. See the [x64 assembly study](../packed.md) for the differences between the loops.
 
 ### Median CPU time in µs
 
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Q8 dot | **0.1016** | 0.2373 | 0.1950 | 0.2447 |
-| Sobel | **0.2941** | 2.8999 | 2.8718 | 3.0576 |
-| Block SAD | **0.0477** | 0.0479 | 0.1901 | 0.0478 |
-| NGINX hash | **1.0956** | 2.9816 | 2.6196 | 2.7253 |
-| NGINX escape | **1.5692** | 2.6694 | 2.7706 | 2.9863 |
+| Q8 dot | **0.0683** | 0.2390 | 0.1964 | 0.2460 |
+| Sobel | **0.2724** | 2.8998 | 2.8602 | 3.0470 |
+| Block SAD | **0.0475** | 0.0479 | 0.1904 | 0.0477 |
+| NGINX hash | **1.0902** | 2.9812 | 2.6231 | 2.7007 |
+| NGINX escape | **1.4929** | 2.6561 | 2.7583 | 2.9964 |
 
 ### Median absolute deviation as a percentage of CPU time
 
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Q8 dot | 0.49 | 0.34 | **0.11** | 0.28 |
-| Sobel | **0.20** | 0.42 | 0.36 | 0.26 |
-| Block SAD | **0.13** | 0.43 | 0.18 | 0.44 |
-| NGINX hash | 0.55 | **0.24** | 0.55 | 0.33 |
-| NGINX escape | **0.24** | 0.67 | 0.31 | 0.36 |
+| Q8 dot | 0.40 | 0.53 | **0.32** | 0.48 |
+| Sobel | 0.26 | 0.41 | **0.24** | 0.55 |
+| Block SAD | 0.36 | **0.26** | 0.31 | 0.38 |
+| NGINX hash | **0.17** | 0.51 | 0.42 | 0.28 |
+| NGINX escape | **0.22** | 0.34 | 0.78 | 0.27 |
 
 ### Estimated dynamic instructions
 
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Q8 dot | **1,958** | 6,931 | 4,372 | 5,653 |
-| Sobel | **8,721** | 112,444 | 102,153 | 104,257 |
-| Block SAD | **836** | 1,488 | 4,381 | 1,111 |
-| NGINX hash | **44,403** | 87,974 | 83,264 | 91,571 |
-| NGINX escape | **46,800** | 119,534 | 119,538 | 131,690 |
+| Q8 dot | **1,379** | 6,927 | 4,372 | 5,653 |
+| Sobel | **8,230** | 112,438 | 102,153 | 104,257 |
+| Block SAD | **841** | 1,491 | 4,381 | 1,111 |
+| NGINX hash | **44,401** | 87,981 | 83,264 | 91,571 |
+| NGINX escape | **42,148** | 119,542 | 119,538 | 131,690 |
 
 ## Windows Q8 instruction sets
 
-An [additional run](q8-dispatch.json) on the same 256 blocks compares the default FTFTLC executable with its AVX2 fallback. Clang and GCC could use AVX-VNNI in this run. The [controller](../q8_dispatch.py) uses the same warmup, sample duration and instruction counter as the standard run.
+An [additional run](q8-dispatch.json) on the same 256 blocks compares the default FTFTLC executable with the 256-bit AVX-VNNI and AVX2 paths. Clang and GCC could use both AVX-VNNI and AVX-512 VNNI in this run. The [controller](../q8_dispatch.py) uses the same warmup, sample duration and instruction counter as the standard run.
 
 | Driver | Flags | CPU ns | MAD | Estimated instructions |
 |---|---|---:|---:|---:|
-| FTFTLC | `-O3` | 101.97 | 0.27% | 1,956 |
-| FTFTLC | `-O3 -mno-avxvnni` | 134.91 | 0.34% | 2,975 |
-| Clang | `-O3 -mavx2 -mbmi2 -mavxvnni` | 195.49 | 0.65% | 4,372 |
-| GCC | `-O3 -mavx2 -mbmi2 -mavxvnni` | 244.97 | 0.24% | 6,165 |
+| FTFTLC | `-O3` | 69.11 | 0.32% | 1,391 |
+| FTFTLC | `-O3 -mno-avx512f` | 103.24 | 0.53% | 1,952 |
+| FTFTLC | `-O3 -mno-avxvnni` | 137.02 | 0.31% | 2,968 |
+| Clang | `-O3 -mavx2 -mbmi2 -mavxvnni -mavx512f -mavx512bw -mavx512vl -mavx512vnni` | 185.77 | 0.21% | 3,860 |
+| GCC | `-O3 -mavx2 -mbmi2 -mavxvnni -mavx512f -mavx512bw -mavx512vl -mavx512vnni` | 247.53 | 0.48% | 6,165 |
 
 ## Windows compiler change
 

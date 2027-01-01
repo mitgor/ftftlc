@@ -1,4 +1,4 @@
-"""Measure AVX2 fallback and AVX-VNNI alternatives on the unchanged Q8 worker."""
+"""Measure AVX2 fallback and both widths of VNNI on the unchanged Q8 worker."""
 
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -13,7 +13,7 @@ import run
 import trace
 
 if not __debug__ or not run.WIN:
-    sys.exit("Run on Windows x64 with AVX-VNNI and assertions enabled")
+    sys.exit("Run on Windows x64 with AVX-VNNI, AVX-512 VNNI and assertions enabled")
 
 base = Path("build/standard")
 root = Path("build/q8-dispatch")
@@ -24,8 +24,12 @@ trace.D = run.D = root
 trace.WORK = root / "instrumented"
 trace.WORK.mkdir(exist_ok=True, parents=True)
 run.args = SimpleNamespace(smoke=False)
-flags = ["-O3", "-mavx2", "-mbmi2", "-mavxvnni"]
+flags = [
+    "-O3", "-mavx2", "-mbmi2", "-mavxvnni",
+    "-mavx512f", "-mavx512bw", "-mavx512vl", "-mavx512vnni",
+]
 tools = {
+    "vex": Path("build/ftftlc.exe"),
     "fallback": Path("build/ftftlc.exe"),
     "clang": Path("llvm-mingw-20261215-ucrt-x86_64/bin/clang.exe"),
     "gcc": Path("w64devkit/bin/gcc.exe"),
@@ -36,7 +40,11 @@ data = dict(
     sources=plain["sources"],
     compilers=plain["compilers"],
     flags=dict(
-        ftftlc=["-O3"], fallback=["-O3", "-mno-avxvnni"], clang=flags, gcc=flags
+        ftftlc=["-O3"],
+        vex=["-O3", "-mno-avx512f"],
+        fallback=["-O3", "-mno-avxvnni"],
+        clang=flags,
+        gcc=flags,
     ),
     binaries={},
     results={},
@@ -51,7 +59,7 @@ for label, opts in data["flags"].items():
         assert run.sha(dst.read_bytes()) == plain["binaries"][label]["cpp"]
     else:
         cc = tools[label]
-        key = "ftftlc" if label == "fallback" else label
+        key = "ftftlc" if label in ("vex", "fallback") else label
         assert run.sha(cc.read_bytes()) == plain["compilers"][key]["sha256"]
         sp.run([cc, *opts, "benchmarks/compute/kernels.cpp", "-o", dst], check=True)
     data["binaries"][label] = run.sha(dst.read_bytes())

@@ -888,12 +888,14 @@ struct Module {
     Function* main = nullptr;
     i64 exc_flag = -1;
     i32 avx_vnni_flag = -1;
+    bool dispatch_zmm_dots = false;
     bool lazy_guards = false;
     bool global_uses_ready = false;
     bool avx2 = false;
     bool zmm = false;
     bool popcnt = false;
     bool fma = false;
+    bool lane_masks = false;
     bool avx512 = false;
     u64 isa = 0;
     bool null_checks = false;

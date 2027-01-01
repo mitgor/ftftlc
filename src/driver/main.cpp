@@ -242,6 +242,7 @@ struct Options {
     String predefs;
     Vec<Pair<String, String>> macro_prefix_map;
     bool dispatch_avx_vnni = false;
+    bool dispatch_zmm_dots = false;
     u64 isa = 0;
     u64 max_memory = 0;
     i64 c_stdc_version = 202311;
@@ -285,6 +286,7 @@ struct Options {
     bool dep_phony = false;
     u8 strict_ansi = 0;
     bool emit_ir = false;
+    bool lane_masks = false;
 #ifdef FTL_IA32_EXPORT
     int ia32 = 0;
     String export_cpu;
@@ -605,7 +607,8 @@ String target_topic() {
             (Ftl::target_ptr_size == 8 ? "\tthe engine needs memory64, simd128 and (-O3) tail calls\n"
                                        : "\tthe engine needs simd128 and (-O3) tail calls\n"));
     if (Ftl::target_has_neon && Ftl::target_os_linux)
-        t += "-mcpu=rpi5\tRaspberry Pi 5 (alias cortex-a76), with LSE, CRC and dot products\n"
+        t += "-flane-masks\ttry lane masks, bounded bit tests and sample conversion at -O3 on Cortex-A76\n"
+             "-mcpu=rpi5\tRaspberry Pi 5 (alias cortex-a76), with LSE, CRC and dot products\n"
              "\t+nocrc, +nodotprod, +nolse override CPU features\n";
 #ifdef FTL_A64_RPI5
     t += "\tThis driver defaults to -mcpu=rpi5. Use -march=armv8-a for portable output.\n";
@@ -1109,7 +1112,8 @@ Options parse_args(int argc, char** argv) {
         else if (a == "-fno-gnuc-macros")
             o.predefs += "#undef __GNUC__\n#undef __GNUC_MINOR__\n#undef __GNUC_PATCHLEVEL__\n#undef __GNUG__\n"
                          "#undef __GXX_ABI_VERSION\n#undef __GNUC_STDC_INLINE__\n#undef __GNUC_GNU_INLINE__\n";
-        else if (f_switch("strict-aliasing", o.link.strict_aliasing)
+        else if ((Ftl::target_has_neon && Ftl::target_os_linux && f_switch("lane-masks", o.lane_masks))
+                 || f_switch("strict-aliasing", o.link.strict_aliasing)
                  || f_switch("delete-null-pointer-checks", o.link.delete_null_checks) || f_switch("wrapv", o.link.wrapv)
                  || f_switch("strict-overflow", o.link.wrapv, false) || f_switch("rounding-math", o.link.rounding_math)
                  || f_switch("unsigned-char", o.link.unsigned_char) || f_switch("signed-char", o.link.unsigned_char, false)
@@ -1526,6 +1530,7 @@ Options parse_args(int argc, char** argv) {
     if constexpr (Ftl::target_is_x64) {
         o.isa = isa.bits();
         o.dispatch_avx_vnni = !(isa.off & AvxVnni);
+        o.dispatch_zmm_dots = !(isa.off & (Avx512 | Avx512Vnni));
         o.predefs += isa.extra_predefs();
     } else if constexpr (Ftl::target_has_neon && Ftl::target_os_linux) {
         if (Ftl::a64_lse) o.predefs.insert(0, "#define __ARM_FEATURE_ATOMICS 1\n");
@@ -3664,11 +3669,13 @@ int compile(Options& opt, Vec<Unit>* units, const char* object) {
     mod.avx512 = (opt.isa & Avx512) != 0;
     mod.popcnt = (opt.isa & Popcnt) != 0 || Ftl::target_popcnt_is_baseline;
     Ftl::popcnt_insn = mod.popcnt;
+    mod.lane_masks = opt.lane_masks && opt.opt_level >= 3;
     mod.isa = opt.isa | (mod.popcnt ? Popcnt : 0);
     mod.fma = (opt.isa & Fma) != 0;
     Backend::CodegenOptions co;
     co.optimize = opt.opt_level > 0;
     co.isa = opt.isa;
+    co.dispatch_zmm_dots = opt.dispatch_zmm_dots;
     co.dispatch_avx_vnni = opt.dispatch_avx_vnni && opt.opt_level >= 3;
     co.debug = opt.link.debug, co.input = opt.input, co.cxx = cxx;
     co.symbols = opt.assembly;

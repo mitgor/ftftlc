@@ -1141,6 +1141,13 @@ static int shr_tree(IRBuilder* ib, Inst*& v, int t, int w, Replacer& rep, Vec<u3
     if (x->op == i->op && x->ops[1]->is_const()) {
         if (usize(x->id) >= nuses.size() || nuses[x->id] != 1) return false;
         int st = int(x->ops[1]->imm & (w - 1)) + t;
+        // Only an arithmetic right shift can saturate at w - 1.
+        // Two logical shifts can discard every bit of the original value.
+        if (st >= w && i->op != Op::Sar) {
+            rep.set(i, ib.constant(i->ty, 0));
+            kill(i);
+            return true;
+        }
         i->nsw = i->nsw && x->nsw;
         set_operands(i, {rep.resolve(x->ops[0]), ib.constant(i->ty, min(st, w - 1))});
         return true;
@@ -1792,7 +1799,7 @@ bool simplify(Function& f, bool lower_div, OfferedUses* offered) {
                 changed = replaced(rep, i, IRBuilder(f).at_index(b, k++).constant(i->ty, 0));
                 continue;
             }
-            if ((i->op == Op::Shr || i->op == Op::Sar) && i->ops[1]->is_const()
+            if ((i->op == Op::Shl || i->op == Op::Shr || i->op == Op::Sar) && i->ops[1]->is_const()
                 && (i->ops[0]->op == i->op
                     || (i->op == Op::Shr && (i->ops[0]->op == Op::Xor || i->ops[0]->op == Op::Or)))) {
                 if (fold_constant_shift(f, b, k, i, rep, nuses)) {
