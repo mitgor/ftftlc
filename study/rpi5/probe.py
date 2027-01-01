@@ -121,12 +121,16 @@ def trial(name, bins=None, blocks=None, original=None, extended=False, pinned=Fa
     rows = {label: [] for label in paths}
     with ExitStack() as stack:
         duration = 100_000_000 if pinned else 400_000_000 if extended else 40_000_000
+        if original and extended and not pinned:
+            duration = 180_000_000
         measure = {
             label: stack.enter_context(worker(path, data, expected, duration))
             for label, path in paths.items()
         }
         order = tuple(paths)
-        rounds = 9 if pinned else 15 if extended else 8
+        rounds = 15 if extended else 8
+        if pinned:
+            rounds = 9 if original else 10
         for i in range(rounds):
             start = i % len(order)
             for label in order[start:] + order[:start]:
@@ -164,13 +168,14 @@ def sweep(path, trials, extended=False):
                         writer.writerow([n, *row])
 
 
-# Include the maximum remainder on either side of the first full trip.
-Q8_BOUNDARIES = (16, 17, 31, 33, 255)
+# Compare every affected length with the worker before the regression.
+Q8_BOUNDARIES = (16, 17, *range(20, 32), 33, 255)
+PINNED = (20, 23, 26, 29, 30)
 
 
 def extended_trials(path, original):
-    revision = "40f2eb8"
-    source = Path(__file__).parent / "results/alignment/control.json"
+    revision = "cab48ef"
+    source = Path(__file__).parent / "results/tails/control.json"
     hashes = json.loads(source.read_text())["binaries"]
     for folder, label, name in (
         (original, revision, "previous"),
@@ -187,16 +192,31 @@ def pinned_trials(path, original):
     # All three workers inherit the same affinity from the runner.
     # Rotate first position equally often within each core.
     allowed = os.sched_getaffinity(0)
-    earlier = ("40f2eb8", original, "40f2eb8")
+    earlier = ("cab48ef", original, "cab48ef")
     try:
         with path.open("w") as stream:
             writer = csv.writer(stream, lineterminator="\n")
             writer.writerow(["core", "blocks", "workload", "compiler", "sample", "cpu_ns", *EVENTS])
             for core in sorted(allowed):
                 os.sched_setaffinity(0, {core})
-                for n in (16, 17, 33):
+                for n in PINNED:
                     for row in trial("q8", blocks=n, original=earlier, extended=True, pinned=True):
                         writer.writerow([core, n, *row])
+    finally:
+        os.sched_setaffinity(0, allowed)
+
+
+def lookup_trials(path):
+    # Compare branch misses on the same core with five starts per worker.
+    allowed = os.sched_getaffinity(0)
+    try:
+        with path.open("w") as stream:
+            writer = csv.writer(stream, lineterminator="\n")
+            writer.writerow(["core", "workload", "compiler", "sample", "cpu_ns", *EVENTS])
+            for core in sorted(allowed):
+                os.sched_setaffinity(0, {core})
+                for row in trial("lookup", pinned=True):
+                    writer.writerow([core, *row])
     finally:
         os.sched_setaffinity(0, allowed)
 
@@ -206,7 +226,7 @@ def main():
     parser.add_argument(
         "--original",
         type=Path,
-        help="directory with the historical workers including cpp/40f2eb8",
+        help="directory with the historical workers including cpp/cab48ef",
     )
     args = parser.parse_args()
     if sys.platform != "linux" or platform.machine() != "aarch64":
@@ -229,6 +249,7 @@ def main():
         sweep(dest / "recovery.csv", trials)
         extended_trials(dest / "boundaries.csv", args.original)
         pinned_trials(dest / "cores.csv", args.original)
+    lookup_trials(dest / "lookup-cores.csv")
     with (dest / "probes.csv").open("w") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(["workload", "compiler", "sample", "cpu_ns", *EVENTS])
