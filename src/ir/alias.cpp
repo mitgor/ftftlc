@@ -210,6 +210,14 @@ AliasInfo::AliasInfo(const Module& m, Function& f, bool lazy_args) : lazy_args_(
                     case Op::Sub:
                     case Op::And: ok = c == oc; break;
                     case Op::Call:
+                        // The bundled macOS fread writes through its destination
+                        // but never saves it. Keep the write visible to the caller
+                        // without making the local reachable by unrelated calls.
+                        if (target_os_macos && k == 0 && is_local_class(oc) && i->callee &&
+                            i->callee->is_runtime && !i->callee->user_body && i->callee->name == "fread") {
+                            ok = true;
+                            break;
+                        }
                         ok = i->callee && ((k < i->callee->no_capture.size() && i->callee->no_capture[k])
                                            || (i->ty == Ty::None && i->callee->is_runtime && i->callee->name == "memset"));
                         break;
