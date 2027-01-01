@@ -8,9 +8,9 @@
 
 On the Pi running 64-bit Linux, on Apple Silicon macOS or on Linux x86-64, run `sh build.sh --rpi5` and then `build/ftftlc-rpi5 -O3 hello.c -o hello`. Run the resulting ARM64 Linux executable on the Pi. The [Cortex-A76 guide](study/rpi5/README.md) covers the native driver, NEON scheduling, feature overrides and all 15 correctness checks.
 
-On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC at `2039588` had the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup was **1.84×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload.
+On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC at `5945a47` had the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup was **1.85×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload.
 
-In the [paired comparison](study/rpi5/results/latest/summary.md#effect-of-the-cortex-a76-optimizations) against `cab48ef`, median CPU time fell by 1.01% for histogram and 0.23% for full-size SAD. It rose by 0.17% for lookup and 0.64% for full-size Q8 dot. [Q8 checks on each core](study/rpi5/results/latest/summary.md#q8-on-individual-cores) showed fewer cycles at 16, 17 and 33 blocks on all four cores. The [length sweep](study/rpi5/results/latest/summary.md#effect-of-block-count) found the largest Q8 improvement at eight blocks (18.5%) and the largest slowdown at 29 blocks (4.6%). The [Cortex-A76 guide](study/rpi5/README.md#q8-boundaries-and-sad-tails) describes the tradeoffs.
+In the [three-way Q8 comparison](study/rpi5/results/latest/summary.md#q8-at-20-to-30-blocks-and-nearby-lengths), every length from 20 through 30 blocks took fewer cycles than both earlier builds. The reduction ranged from 2.86% to 6.45% against `2d20763` and from 0.55% to 3.54% against `cab48ef`, before the regression. In the [full-size paired comparison](study/rpi5/results/latest/summary.md#effect-of-the-cortex-a76-optimizations), median CPU time fell by 0.68% for Q8 dot and 0.52% for histogram. SAD was flat and lookup took 0.48% longer. The [Cortex-A76 guide](study/rpi5/README.md#q8-at-20-to-30-blocks) describes the short-input tradeoffs.
 
 ## Standard native benchmarks
 
@@ -18,17 +18,17 @@ The [standard suite](benchmarks/README.md#standard-native-suite) runs **15 workl
 
 ### Apple M4 Max Q8 after 0.3.0
 
-In the [fixed-offset Q8 run](benchmarks/apple/q8-eight/results.md), FTFTLC recorded lower median process CPU time, cycles and retired instructions than FTLC, Apple Clang and GCC on **all 15 workloads**. Performance cores retired 99.95% of the instructions in the selected samples. The [Q8 assembly study](benchmarks/apple/q8-eight/README.md) compares this build with [main at 00c2a23](https://github.com/mitgor/ftftlc/commit/00c2a2307395be53d546f62d13b524c7297ffc10).
+In the [Q8 remainder study](benchmarks/apple/q8-31/results.md), FTFTLC recorded lower median process CPU time, cycles and retired instructions than FTLC, Apple Clang and GCC on **all 15 workloads**. Performance cores retired 99.988% of the instructions in the selected samples. The [Q8 study](benchmarks/apple/q8-31/README.md) includes ten lengths and a [three-generation comparison](benchmarks/apple/q8-31/results.md#three-ftftlc-generations).
 
 | Q8 blocks | FTFTLC ns | Prior FTFTLC ns | Apple Clang ns | GCC ns |
 |---|---:|---:|---:|---:|
-| 8 | **4.213** | 4.438 | 4.309 | 4.402 |
-| 31 | 16.230 | **16.114** | 16.312 | 16.481 |
-| 256 (standard) | 101.70 | **101.60** | 107.66 | 106.55 |
+| 8 | **4.225** | 4.244 | 4.347 | 4.471 |
+| 31 | **15.273** | 15.430 | 15.483 | 15.577 |
+| 256 (standard) | 97.59 | **96.46** | 103.35 | 102.08 |
 
-At **eight blocks**, [paired loads at fixed offsets](benchmarks/apple/q8-eight/README.md#fixed-offset-loads) cut the median from 12.05 to 11.42 cycles. FTFTLC used 2.23% less CPU time than Clang and 4.29% less than GCC. At 31 blocks it still beat both, though CPU time rose 0.72% against the prior build. The [256-block loop](benchmarks/apple/q8-eight/README.md#longer-inputs) kept the same instructions and used 5.53% less CPU time than Clang and 4.56% less than GCC.
+At **31 blocks**, [streaming the longest remainder](benchmarks/apple/q8-31/README.md#the-31-block-path) removed 28 instructions per call. FTFTLC's CPU-time advantage widened from 0.34% to 1.36% over Clang and from 0.94% to 1.95% over GCC. Eight blocks held at 11.43 cycles. The unchanged 256-block loop kept its lead over both compilers. Its median CPU time rose 1.17% against the prior build in this run and fell 0.67% in the [continuous repeat](benchmarks/apple/q8-31/results.md#continuous-q8-control).
 
-The separate 15-workload comparison below uses PR #18 as its Apple control. Both the control and the new build include the Q8 fixed-offset changes.
+The Apple comparison below measures [the compositing and lookup build](https://github.com/mitgor/ftftlc/commit/d066dd8) against PR #18. It predates the separate 31-block Q8 change. The source now includes both updates.
 
 ## All 15 workloads on Windows and Apple Silicon
 

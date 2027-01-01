@@ -75,18 +75,18 @@ inline void increments(IRBuilder& loop, Inst* input, Inst* const* bins) {
         raw[j] = loop.load(Ty::I64, Ty::I64, loop.offset(input, 8 * j));
         raw[j]->set_align(1);
     }
-    // Expose three independent extracts at a time on the direct path.
+    // Prepare three addresses for direct counts or a pair for distinct banks.
     // Keep each counter load, add and store together: any bins may alias.
-    constexpr int group = banks == 1 ? 3 : 1;
+    constexpr int group = banks == 1 ? 3 : banks == 2 ? 2 : 1;
     Inst* addresses[group];
     for (int k = 0; k < 4 * batch; ++k) {
         int i = k;
         if constexpr (banks == 1) {
             // Visit even and odd words in pairs, seven words apart.
             // Advancing each pair by ten modulo sixteen covers every
-            // word of its parity once before the byte position changes.
+            // word of its parity once. Start the next byte one pair ahead.
             static_assert(batch == 32);
-            int word = (5 * k + 2 * (k % 2)) % 16;
+            int word = (5 * k + 2 * (k % 2) + 10 * (k / 16)) % 16;
             i = 8 * word + k / 16;
         }
         if constexpr (banks == 2) i = 8 * (k / 2 % (batch / 2)) + 2 * (k / batch) + k % 2;
@@ -120,17 +120,25 @@ inline void histogram(Function& f, const Plan& p, IRBuilder& init, Block* tail, 
         loop.branch(loop.cmp(Op::Ne, next, stop), wide, tail);
         return;
     }
-    Inst* i = loop.make(Op::Phi, Ty::I32, {init.constant(Ty::I32, 0)});
-    Inst* delta = bytes(loop, i);
-    Inst* base = plus(loop, p.src, delta);
     Inst* bins[banks];
     bins[0] = p.dst;
     for (int j = 1; j < banks; ++j) bins[j] = init.offset(slot, 1024 * (j - 1));
-    increments<banks, batch>(loop, base, bins);
-    Inst* next = loop.make(Op::Add, Ty::I32, {i, loop.constant(Ty::I32, batch)});
-    add_operand(i, next);
     Block* done = f.new_block();
-    loop.end(loop.cmp(Op::Ult, next, limit), wide, done);
+    if (a64_cortex_a76) {
+        Inst* stop = plus(init, p.src, bytes(init, limit));
+        Inst* ptr = loop.make(Op::Phi, Ty::I64, {p.src});
+        increments<banks, batch>(loop, ptr, bins);
+        Inst* next = loop.offset(ptr, 4 * batch);
+        add_operand(ptr, next);
+        loop.end(loop.cmp(Op::Ne, next, stop), wide, done);
+    } else {
+        Inst* i = loop.make(Op::Phi, Ty::I32, {init.constant(Ty::I32, 0)});
+        Inst* base = plus(loop, p.src, bytes(loop, i));
+        increments<banks, batch>(loop, base, bins);
+        Inst* next = loop.make(Op::Add, Ty::I32, {i, loop.constant(Ty::I32, batch)});
+        add_operand(i, next);
+        loop.end(loop.cmp(Op::Ult, next, limit), wide, done);
+    }
     done->preds.push_back(wide);
     Inst* zero = splat(init, init.constant(Ty::I32, 0));
     Inst* start = init.constant(Ty::I64, 0);
