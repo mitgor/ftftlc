@@ -179,11 +179,20 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     Inst* valid = ib.cmp(Op::Ule, c.bound, ib.constant(Ty::I32, 0x80000000LL));
     Inst* safe;
     if constexpr (avx2) {
-        // With flat Windows addresses, unsigned subtraction also puts
-        // earlier destinations outside both forward hazard intervals.
-        Inst* distance = ib.make(Op::Sub, Ty::I64, {p.dst, p.src});
-        Inst* outside = ib.cmp(Op::Uge, ib.offset(distance, -1), ib.offset(plus(ib, size, size), -1));
-        safe = ib.make(Op::Or, Ty::I32, {outside, ib.cmp(Op::Eq, distance, size)});
+        // A wide operation reads both input vectors before writing its
+        // 16 pixels. Only a destination strictly inside either forward
+        // vector can clobber a later input of that same operation.
+        // Each VMem is ordered with the next, so a later vector sees
+        // earlier stores just as in the scalar loop. Short spans only
+        // use eight pixels at a time. Unsigned subtraction admits exact
+        // aliasing and destinations below the corresponding input.
+        Inst* wide = ib.cmp(Op::Uge, c.bound, ib.constant(Ty::I32, 16));
+        Inst* hazard = ib.make(Op::Select, Ty::I64, {wide, ib.constant(Ty::I64, 63), ib.constant(Ty::I64, 31)});
+        auto clear = [&](Inst* src) {
+            Inst* gap = ib.make(Op::Sub, Ty::I64, {p.dst, src});
+            return ib.cmp(Op::Uge, ib.offset(gap, -1), hazard);
+        };
+        safe = ib.make(Op::And, Ty::I32, {clear(p.src), clear(plus(ib, p.src, size))});
     } else if constexpr (apple) {
         // Both planes advance together. A store at or below the first
         // cursor can only overwrite pixels already read. The same holds
@@ -201,9 +210,9 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     Inst* vectorize = ib.make(Op::And, Ty::I32, {safe, ib.make(Op::And, Ty::I32, {valid, enough})});
     Inst *wide_end = nullptr, *resume = nullptr;
     if (avx2 && private_zmm_bank(m, f)) {
-        // Run four 16-pixel vectors only on the guarded edge. AVX2
+        // Run eight 16-pixel vectors only on the guarded edge. AVX2
         // handles leftover octets or the whole span on narrower CPUs.
-        constexpr int bulk = 64;
+        constexpr int bulk = 128;
         Block *dispatch = f.new_block(), *constants = f.new_block(), *body = f.new_block(), *check = f.new_block();
         ib.end(vectorize, dispatch, c.body);
         dispatch->preds = {c.pre};
@@ -213,25 +222,36 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
         Inst* flag = test.load(Ty::I32, Ty::I32, addr);
         Inst* enabled = test.make(Op::And, Ty::I32, {flag, test.constant(Ty::I32, 1)});
         Inst* zero = test.constant(Ty::I32, 0);
-        wide_end = test.make(Op::And, Ty::I32, {c.bound, test.constant(Ty::I32, -bulk)});
+        wide_end = test.make(Op::And, Ty::I32, {c.bound, test.constant(Ty::I32, -16)});
         Inst* use = test.make(Op::And, Ty::I32, {enabled, test.cmp(Op::Ne, wide_end, zero)});
         test.branch(test.cmp(Op::Ne, use, zero), constants, setup);
         Inst* words = prepare.make(Op::GlobalAddr, Ty::I64);
         set_imm(words, pool_constant(m, f, reinterpret_cast<const u8*>(blend_masks), sizeof blend_masks));
         prepare.make(Op::VMem, Ty::None, {words})->imm = x86_vmem_blend_setup;
         Inst* bg = plus(prepare, p.src, size);
-        // Use the byte offset directly in each addressing mode. This
-        // avoids zero-extending a 32-bit pixel counter every iteration.
-        Inst* end = bytes(prepare, wide_end);
+        // Keep full vectors on the wide path even for short spans.
+        // Fall through to one vector at a time for the last 16..127 pixels.
+        Block *remainder = f.new_block(), *single = f.new_block();
+        IRBuilder more(f, remainder), one(f, single);
+        Inst* groups = prepare.make(Op::And, Ty::I32, {c.bound, prepare.constant(Ty::I32, -bulk)});
+        Inst* end = bytes(prepare, groups);
         Inst* delta = fast.make(Op::Phi, Ty::I64, {prepare.constant(Ty::I64, 0)});
-        prepare.branch(nullptr, body);
-        for (int j = 0; j < bulk; j += 16) {
-            auto ptr = [&](Inst* base) { return fast.offset(plus(fast, base, delta), 4 * j); };
-            fast.make(Op::VMem, Ty::None, {ptr(p.src), ptr(bg), ptr(p.dst)})->imm = x86_vmem_blend;
-        }
+        prepare.branch(prepare.cmp(Op::Ne, groups, zero), body, remainder);
+        auto emit = [&](IRBuilder& b, Inst* offset, int j) {
+            auto ptr = [&](Inst* base) { return b.offset(plus(b, base, offset), 4 * j); };
+            b.make(Op::VMem, Ty::None, {ptr(p.src), ptr(bg), ptr(p.dst)})->imm = x86_vmem_blend;
+        };
+        for (int j = 0; j < bulk; j += 16) emit(fast, delta, j);
         Inst* next = fast.offset(delta, 4 * bulk);
         add_operand(delta, next);
-        fast.branch(fast.cmp(Op::Ne, next, end), body, check);
+        fast.branch(fast.cmp(Op::Ne, next, end), body, remainder);
+        Inst* stop = bytes(more, wide_end);
+        more.branch(more.cmp(Op::Ne, end, stop), single, check);
+        Inst* pos = one.make(Op::Phi, Ty::I64, {end});
+        emit(one, pos, 0);
+        Inst* advance = one.offset(pos, 64);
+        add_operand(pos, advance);
+        one.branch(one.cmp(Op::Ne, advance, stop), single, check);
         cleanup.branch(cleanup.cmp(Op::Ult, wide_end, limit), setup, tail);
         resume = init.make(Op::Phi, Ty::I32, {zero, wide_end});
     } else {
@@ -252,7 +272,7 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     Inst* start = resume ? resume : init.constant(Ty::I32, 0);
     if constexpr (apple) {
         // Four 16-pixel groups share one loop branch. Keep a
-        // single-group loop for short spans and the last 16..63 pixels.
+        // single-group loop for short spans and the last 16..127 pixels.
         Block* small = f.new_block();
         for (int groups_per_loop : {4, 1}) {
             Block *bulk = f.new_block(), *check = f.new_block();
