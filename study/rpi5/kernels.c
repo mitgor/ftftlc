@@ -129,14 +129,16 @@ int main(void) {
         if (probes[0](src, n, src + 65, NULL) != n || fwrite(src + 64, sizeof(U), n + 1, stdout) != n + 1) return 8;
     }
 
-    // Exercise every remainder for both schedules. Change the
-    // distribution after sampling so a poor prediction is tested too.
-    for (U mode = 0; mode < 4; ++mode) {
+    // Exercise all remainders across the 32, 128 and 512 word cutoffs.
+    // Switch distributions after the sample, including two prefixes
+    // whose halves differ only in low bits of corresponding bytes.
+    for (U mode = 0; mode < 6; ++mode) {
         for (U i = 0; i < 576; ++i) {
-            U dense = i < 4 ? mode & 1 : mode >> 1;
+            U dense = mode >= 4 || (i < 4 ? mode & 1 : mode >> 1);
             src[i] = dense ? 0xfefefefe : (i < 4 ? 0x01020304u * (i + 1) * 31 : random_word());
         }
-        for (U n = 511; n <= 576; ++n) {
+        if (mode >= 4) src[2] ^= mode == 4 ? 0x01010101u : 0x07070707u;
+        for (U n = 0; n <= 576; ++n) {
             out[256] = 0xdecafbad;
             if (count_bytes(src, n, out, NULL) != 256 || emit(256)) return 5;
             if (mode == 3 && out[254] != 4 * n) return 5;

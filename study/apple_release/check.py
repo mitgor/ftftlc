@@ -21,8 +21,8 @@ if not __debug__ or sys.platform != "darwin":
     sys.exit("Run on Apple Silicon with assertions enabled")
 data = json.loads((OUT / "smoke.json").read_text())
 asm = inspect(data, "cpp")
-# Each full half uses 16 post-indexed reads. The longest remainder adds 12.
-assert sum("ld1.16b" in s and s.endswith("#64") for s in asm.splitlines()) == 44
+# 32 reads in the loop, one alternate entry preload and 12 in the longest remainder.
+assert sum("ld1.16b" in s and s.endswith("#64") for s in asm.splitlines()) == 45
 assert sum("st1.16b" in s and s.endswith("#64") for s in asm.splitlines()) == 2
 # Two dots per block in the main loop, 15-block stream, 8+4+2+1 cleanup and direct pair and single.
 assert asm.count("sdot.4s") == 130

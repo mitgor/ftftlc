@@ -244,7 +244,7 @@ inline void lower(Function& f) {
         Block* entry = loop->preds[0];
         const bool streaming = independent && stream_queries(f, origin, loop, end, grouped);
         // Keep code growth bounded when cloning the outer query loop.
-        const int probes = streaming ? (a64_cortex_a76 ? 48 : grouped ? 4 : 8) : 5;
+        const int probes = streaming ? (a64_cortex_a76 ? 58 : grouped ? 4 : 8) : 5;
         for (int j = 1; j < probes; ++j) {
             Block* copy = f.new_block();
             copy->hint_cold = true;
