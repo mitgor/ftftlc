@@ -187,7 +187,7 @@ inline void lower(Function& f) {
         // Align the hot query loop only. Give longer collision chains
         // distinct branch sites before returning to the first retry.
         const bool streaming = independent && stream_queries(f, origin, loop, end);
-        const int probes = streaming ? 52 : 5;
+        const int probes = streaming ? 46 : 5;
         for (int j = 1; j < probes; ++j) {
             Block* copy = f.new_block();
             copy->hint_cold = true;

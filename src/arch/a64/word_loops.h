@@ -82,10 +82,12 @@ inline void increments(IRBuilder& loop, Inst* input, Inst* const* bins) {
     for (int k = 0; k < 4 * batch; ++k) {
         int i = k;
         if constexpr (banks == 1) {
-            // Alternate between the two 64-byte halves of the batch.
-            // This odd stride visits each word once per byte position.
+            // Visit even and odd words in pairs, seven words apart.
+            // Advancing each pair by ten modulo sixteen covers every
+            // word of its parity once before the byte position changes.
             static_assert(batch == 32);
-            i = 8 * ((k * 9) % (batch / 2)) + k / (batch / 2);
+            int word = (5 * k + 2 * (k % 2)) % 16;
+            i = 8 * word + k / 16;
         }
         if constexpr (banks == 2) i = 8 * (k / 2 % (batch / 2)) + 2 * (k / batch) + k % 2;
         Inst* byte = raw[i / 8];
