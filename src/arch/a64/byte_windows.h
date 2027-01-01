@@ -129,12 +129,16 @@ struct Dots {
         return reduce_pair(loop, reduce_pair(loop, acc[0], acc[1]), reduce_pair(loop, acc[2], acc[3]));
     }
 
-    // Four independent 256-byte reductions. Start the differences two
-    // blocks behind the loads and rotate through all four UDOT chains.
-    Inst* sad_four(IRBuilder& loop, Inst* a, Inst* b, int j, Inst* ones, bool clear_first = false) const {
-        Inst* acc[4];
+    struct SadPrefix {
+        Inst *x[4], *y[4];
+    };
+
+    // Rotate through two to four independent 256-byte reductions.
+    // The short path already has the first cache line of both planes.
+    void sad_group(IRBuilder& loop, Inst* a, Inst* b, int j, Inst* ones, Inst** acc, int count,
+                   bool clear_first, const SadPrefix* prefix = nullptr) const {
         auto clear = [&] {
-            for (Inst*& v : acc) v = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
+            for (int k = 0; k < count; ++k) acc[k] = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
         };
         if (clear_first) clear();
         for (int t = 0; t < stride; t += 32) {
@@ -142,20 +146,33 @@ struct Dots {
             auto difference = [&](int u) {
                 x[u] = vec(loop, neon_vop(true, 0, neon_abs_diff), {x[u], y[u]}, Ty::I8);
             };
-            for (int k = 0; k < 4; ++k) {
+            for (int k = 0; k < count; ++k) {
                 int at = (j + k) * stride + t;
-                for (int u : {0, 1}) x[2 * k + u] = read_vector(loop, a, at + 16 * u);
-                for (int u : {0, 1}) y[2 * k + u] = read_vector(loop, b, at + 16 * u);
+                if (prefix && at < 64) {
+                    for (int u : {0, 1}) {
+                        x[u] = prefix->x[at / 16 + u];
+                        y[u] = prefix->y[at / 16 + u];
+                    }
+                } else {
+                    for (int u : {0, 1}) x[2 * k + u] = read_vector(loop, a, at + 16 * u);
+                    for (int u : {0, 1}) y[2 * k + u] = read_vector(loop, b, at + 16 * u);
+                }
                 if (k >= 2)
                     for (int u : {0, 1}) difference(2 * (k - 2) + u);
             }
             // Later groups start their loads before clearing the sums.
-            if (!t && !clear_first) clear();
-            for (int u = 4; u < 8; ++u) difference(u);
+            if (!t && !clear_first && !prefix) clear();
+            for (int u = 2 * (count - 2); u < 2 * count; ++u) difference(u);
+            if (!t && prefix) clear();
             for (int u : {0, 1})
-                for (int k = 0; k < 4; ++k)
+                for (int k = 0; k < count; ++k)
                     acc[k] = vec(loop, enc, {acc[k], x[2 * k + u], ones}, Ty::I32);
         }
+    }
+
+    Inst* sad_four(IRBuilder& loop, Inst* a, Inst* b, int j, Inst* ones, bool clear_first = false) const {
+        Inst* acc[4];
+        sad_group(loop, a, b, j, ones, acc, 4, clear_first);
         return reduce_pair(loop, reduce_pair(loop, acc[0], acc[1]), reduce_pair(loop, acc[2], acc[3]));
     }
 
@@ -222,6 +239,21 @@ struct Dots {
         store_loaded_dots(loop, x, y, out, j, count);
     }
 
+    // Two results fit one 64-bit store. Keep the optional third
+    // reduction in a SIMD register right through its word store.
+    static void store_short(IRBuilder& loop, Inst* out, int j, Inst* half, Inst* third) {
+        Inst* pair = reduce_pair(loop, half, half);
+        Inst* low = loop.make(Op::VToInt, Ty::F64, {pair});
+        low->imm = i64(VToIntKind::LowF64);
+        loop.store(Ty::F64, loop.offset(out, 4 * j), low)->set_align(1);
+        if (third) {
+            Inst* sum = vec(loop, neon_sum_words, {third}, Ty::I32);
+            Inst* word = loop.make(Op::VToInt, Ty::F32, {sum});
+            word->imm = i64(VToIntKind::LowF32);
+            loop.store(Ty::F32, loop.offset(out, 4 * (j + 2)), word)->set_align(1);
+        }
+    }
+
     void store_loaded_dots(IRBuilder& loop, Inst** x, Inst** y, Inst* out, int j, int count) const {
         Inst *acc[4], *half[2];
         for (int k = 0; k < count; ++k) acc[k] = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
@@ -237,16 +269,7 @@ struct Dots {
             // Finish all three dots before the first reduction. ADDP
             // duplicates the pair, so store only the low two words.
             if (count == 3) half[0] = reduce_pair(loop, acc[0], acc[1]);
-            Inst* pair = reduce_pair(loop, half[0], half[0]);
-            Inst* low = loop.make(Op::VToInt, Ty::F64, {pair});
-            low->imm = i64(VToIntKind::LowF64);
-            loop.store(Ty::F64, loop.offset(out, 4 * j), low)->set_align(1);
-            if (count == 3) {
-                Inst* sum = vec(loop, neon_sum_words, {acc[2]}, Ty::I32);
-                Inst* word = loop.make(Op::VToInt, Ty::F32, {sum});
-                word->imm = i64(VToIntKind::LowF32);
-                loop.store(Ty::F32, loop.offset(out, 4 * (j + 2)), word)->set_align(1);
-            }
+            store_short(loop, out, j, half[0], count == 3 ? acc[2] : nullptr);
         } else {
             loop.store(Ty::V128, loop.offset(out, 4 * j), reduce_pair(loop, half[0], half[1]))->set_align(1);
         }
@@ -261,12 +284,12 @@ struct Dots {
         store->mem = Ty::F32;
     }
 
-    Inst* sad_block(IRBuilder& ib, Inst* base, Inst* other, Inst* ones, int j) const {
+    Inst* sad_block(IRBuilder& ib, Inst* base, Inst* other, Inst* ones, const SadPrefix* prefix = nullptr) const {
         Inst* acc = nullptr;
         for (int off = 0; off < stride; off += 64) {
             Inst *x[4], *y[4];
-            for (int k = 0; k < 4; ++k) x[k] = read_vector(ib, base, j * stride + off + 16 * k);
-            for (int k = 0; k < 4; ++k) y[k] = read_vector(ib, other, j * stride + off + 16 * k);
+            for (int k = 0; k < 4; ++k) x[k] = !off && prefix ? prefix->x[k] : read_vector(ib, base, off + 16 * k);
+            for (int k = 0; k < 4; ++k) y[k] = !off && prefix ? prefix->y[k] : read_vector(ib, other, off + 16 * k);
             // Issue both planes' loads before clearing the first sum.
             if (!off) acc = WordLoops::splat(ib, ib.constant(Ty::I32, 0));
             for (int k = 0; k < 4; ++k)
@@ -276,26 +299,35 @@ struct Dots {
         return acc;
     }
 
-    // One to three blocks need neither a loop index nor a second
-    // trip through the scalar latch. Guard each successive block.
+    // The entry guard guarantees one block. Start its loads before
+    // choosing how many independent sums to keep in flight.
     void short_sad(Function& f, Block* first) const {
         IRBuilder init(f, first);
         Inst* ones = init.make(Op::Splat, Ty::V128, {init.constant(Ty::I64, 0x0101010101010101LL)});
         ones->mem = Ty::I64;
         Inst* other = init.offset(src, gap);
-        Block* current = first;
-        for (int j = 0; j < 3; ++j) {
-            IRBuilder ib(f, current);
-            Inst* acc = sad_block(ib, src, other, ones, j);
-            Inst* sum = vec(ib, neon_sum_words, {acc}, Ty::I32);
-            Inst* low = ib.make(Op::VToInt, Ty::F32, {sum});
-            low->imm = i64(VToIntKind::LowF32);
-            ib.store(Ty::F32, ib.offset(dst, j * 4), low)->set_align(1);
-            if (j == 2) ib.branch(nullptr, c.exit);
-            else {
-                current = f.new_block();
-                ib.branch(ib.cmp(Op::Eq, c.bound, ib.constant(Ty::I32, j + 1)), c.exit, current);
-            }
+        Block *one = f.new_block(), *multi = f.new_block(), *pair = f.new_block(), *triple = f.new_block();
+        SadPrefix prefix;
+        for (int i = 0; i < 4; ++i) prefix.x[i] = read_vector(init, src, 16 * i);
+        for (int i = 0; i < 4; ++i) prefix.y[i] = read_vector(init, other, 16 * i);
+        init.branch(init.cmp(Op::Eq, c.bound, init.constant(Ty::I32, 1)), one, multi);
+        IRBuilder choose(f, multi), single(f, one);
+        choose.branch(choose.cmp(Op::Eq, c.bound, choose.constant(Ty::I32, 2)), pair, triple);
+        Inst* result = sad_block(single, src, other, ones, &prefix);
+        Inst* sum = vec(single, neon_sum_words, {result}, Ty::I32);
+        Inst* word = single.make(Op::VToInt, Ty::F32, {sum});
+        word->imm = i64(VToIntKind::LowF32);
+        single.store(Ty::F32, dst, word)->set_align(1);
+        single.branch(nullptr, c.exit);
+
+        triple->stream_vectors = true;
+        triple->align_loop32 = true;
+        for (int n : {2, 3}) {
+            IRBuilder ib(f, n == 2 ? pair : triple);
+            Inst* acc[3];
+            sad_group(ib, src, other, 0, ones, acc, n, false, &prefix);
+            store_short(ib, dst, 0, reduce_pair(ib, acc[0], acc[1]), n == 3 ? acc[2] : nullptr);
+            ib.branch(nullptr, c.exit);
         }
     }
 
@@ -307,7 +339,7 @@ struct Dots {
         Inst* ones = sum->ops[0]->ops[2];
         auto ib = IRBuilder(f).before(sum);
         Inst* other = ib.offset(base, gap);
-        Inst* acc = sad_block(ib, base, other, ones, 0);
+        Inst* acc = sad_block(ib, base, other, ones);
         set_operand(sum, 0, acc);
         store_low_word(f, sum);
         if (direct || c.bound->is_const()) {
@@ -480,9 +512,9 @@ struct Dots {
             Block *triple = f.new_block(), *doublet = f.new_block();
             IRBuilder pick(f, select), three(f, triple), both(f, doublet);
             pick.branch(pick.cmp(Op::Eq, rem, pick.constant(Ty::I32, j + 3)), triple, doublet);
-            // Preserve the load order and align the first triple.
-            // Short inputs land here without a preceding quartet.
-            if (!j) {
+            // Keep the loads in order and align the triples at both
+            // ends of the short path (3 and 15 blocks).
+            if (!j || j == 12) {
                 triple->stream_vectors = true;
                 triple->align_loop32 = true;
             }
@@ -520,7 +552,12 @@ struct Dots {
             else {
                 Block* work = f.new_block();
                 next = f.new_block();
-                choose.branch(choose.cmp(Op::Ult, rem, choose.constant(Ty::I32, consumed + 4)), partial, work);
+                // Keep the middle quartets together on the wide path.
+                bool middle = j == 20;
+                partial->hint_cold = middle;
+                Inst* limit = choose.constant(Ty::I32, consumed + 4);
+                if (middle) choose.branch(choose.cmp(Op::Uge, rem, limit), work, partial);
+                else choose.branch(choose.cmp(Op::Ult, rem, limit), partial, work);
                 work->stream_vectors = true;
                 IRBuilder ib(f, work);
                 ib.store(Ty::V128, ib.offset(out, 4 * j), paired_dots(ib, a, b, j))->set_align(1);
@@ -529,16 +566,18 @@ struct Dots {
 
             Block *one = f.new_block(), *pair = f.new_block(), *triple = f.new_block(), *more = f.new_block();
             IRBuilder check(f, partial), pick(f, more), single(f, one), two(f, pair), three(f, triple);
-            check.branch(check.cmp(Op::Eq, rem, check.constant(Ty::I32, consumed + 1)), one, more);
-            // Share the original single-result body at the eight-block
-            // boundary to keep the middle of the half-loop compact.
-            if (j == 24) {
-                Inst* index = single.make(Op::Sub, Ty::I32, {c.bound, single.constant(Ty::I32, 1)});
-                single.end(nullptr, c.body);
-                c.body->preds.push_back(one);
-                add_operand(c.iv, index);
-            } else single_dot(single, a, b, out, j);
-            pick.branch(pick.cmp(Op::Eq, rem, pick.constant(Ty::I32, consumed + 2)), pair, triple);
+            if (j == 16) {
+                partial->align_loop32 = true;
+                one->stream_vectors = true;
+            }
+            // Test the pair first after eight blocks. All singles can
+            // still use the same fixed offsets as their adjacent pairs.
+            bool pair_first = j == 24;
+            Inst* first = check.constant(Ty::I32, consumed + (pair_first ? 2 : 1));
+            check.branch(check.cmp(Op::Eq, rem, first), pair_first ? pair : one, more);
+            single_dot(single, a, b, out, j);
+            Inst* second = pick.constant(Ty::I32, consumed + (pair_first ? 1 : 2));
+            pick.branch(pick.cmp(Op::Eq, rem, second), pair_first ? one : pair, triple);
             store_dots(two, a, b, out, j, 2);
             two.branch(nullptr, c.exit);
             store_dots(three, a, b, out, j, 3);

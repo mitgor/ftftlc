@@ -73,7 +73,7 @@ for profile in rpi5 rpi5+nodotprod+nocrc+nolse; do
 done
 
 for src in study/rpi5/kernels.c study/rpi5/sad.c study/rpi5/q8.cpp benchmarks/compute/edges.c benchmarks/compute/edges.cpp study/apple_neon/windows.c \
-           study/windows/byte_variants.c study/word_loops/probes.c study/apple_probe/check.c benchmarks/native10/regress.c; do
+           study/windows/byte_variants.c study/word_loops/probes.c study/apple_probe/check.c study/apple_groups/check.c benchmarks/native10/regress.c; do
     gcc -Ibuild -O0 -ffp-contract=off "$src" -o "$d/ref"
     "$d/ref" > "$d/expected"
     for opt in -O2 -O3 -Os; do
@@ -98,8 +98,8 @@ for src in study/rpi5/kernels.c study/rpi5/sad.c study/rpi5/q8.cpp benchmarks/co
         if [ "$src" = study/rpi5/kernels.c ] && [ "$opt" = -O3 ]; then
             "$cc" -mcpu=rpi5 "$opt" -g -Ibuild "$src" -o "$d/blend"
             objdump -d "$d/blend" > "$d/blend.s"
-            # The aligned four-bin histogram counts signed byte masks.
-            test "$(grep -cw sdot "$d/blend.s")" -ge 4
+            # Both histogram paths count signed byte masks.
+            test "$(grep -cw sdot "$d/blend.s")" -ge 12
             "$cc" -mcpu=rpi5+nodotprod "$opt" -Ibuild "$src" -o "$d/no-dot"
             "$d/no-dot" > "$d/actual"
             cmp "$d/expected" "$d/actual"

@@ -29,9 +29,14 @@ inline Inst* record_key(Block* pred, Inst* base, Inst* slot) {
 // copy still reads its key after the preceding payload store. This also
 // gives the predictor a separate collision branch for each position.
 constexpr int query_group = 16;
-inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, Block* end) {
+inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, Block* end, Block* guard) {
     Vec<Block*> region = {head, entry, retry, end};
-    for (Block* b = retry->succs[0]; b != retry; b = b->succs[0]) region.push_back(b);
+    if (guard) {
+        region.push_back(guard);
+        for (Block* b = guard->succs[1]; b != guard; b = b->succs[0]) region.push_back(b);
+    } else {
+        for (Block* b = retry->succs[0]; b != retry; b = b->succs[0]) region.push_back(b);
+    }
     Vec<Inst*> next;
     for (Inst* p : head->phis()) next.push_back(p->ops[1]);
     Block* last = end;
@@ -128,7 +133,7 @@ inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end, 
     // A query in the same word array beyond the largest possible
     // record proves both halves readable. Only use this fact on the
     // non-wrapping path. Check store order separately before widening.
-    packed = grouped && target_os_macos && input == base && bias >= 2 * (mask + 1);
+    packed = grouped && input == base && bias >= 2 * (mask + 1);
     // Copy only the compact loop, before unrolling the retries.
     Vec<Block*> map(f.blocks.size(), nullptr);
     ValueMap vm(usize(f.next_id));
@@ -179,7 +184,7 @@ inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end, 
 }
 
 // Use the record number directly in LDR Xt, [Xbase, Windex, UXTW #3].
-// On little-endian Apple targets the low word feeds the original key
+// On little-endian AArch64 targets the low word feeds the original key
 // test and the high word is the payload, including for an empty slot.
 inline Inst* load_pair(Function& f, Inst* key, Inst* index) {
     Inst* addr = key->ops[0];
@@ -191,6 +196,58 @@ inline Inst* load_pair(Function& f, Inst* key, Inst* index) {
     key->mem = Ty::None;
     set_form(key, Op::Trunc, {full});
     return full;
+}
+
+// The A76 can issue loads at constant offsets from a single record
+// address. Prove the whole run is in range, but keep the original
+// termination test before every subsequent load. Near the end of the
+// table the masked loop takes one step and checks for room again.
+constexpr int probe_span = 18;
+inline Block* linear_probes(Function& f, Block* entry, Block* loop, Block* end, Inst* base, u32 mask,
+                            Inst* origin, Inst* slot, Inst* next, Inst* pair, Inst* selected) {
+    Block *guard = f.new_block(), *step = f.new_block();
+    guard->hint_cold = true;
+    entry->succs.set(0, guard);
+    guard->preds = {entry, loop};
+    IRBuilder test(f, guard);
+    Inst* index = test.make(Op::Phi, Ty::I32, {origin, next});
+    test.end(test.cmp(Op::Ugt, index, test.constant(Ty::I32, mask - probe_span)), loop, step);
+
+    Block* before = guard;
+    Inst *ptr = nullptr, *previous = index;
+    for (int j = 1; j <= probe_span; ++j) {
+        step->hint_cold = true;
+        step->preds = {before};
+        IRBuilder ib(f, step);
+        if (!ptr) {
+            Inst* ext = ib.make(Op::ZExt, Ty::I64, {index});
+            Inst* bytes = ib.make(Op::Shl, Ty::I64, {ext, ib.constant(Ty::I64, 3)});
+            ptr = ib.make(Op::Add, Ty::I64, {base, bytes});
+        }
+        ValueMap vm;
+        vm.set(slot, previous);
+        for (Inst* i : loop->insts) {
+            if (i == slot) continue;
+            if (i == pair) {
+                Inst* record = ib.load(Ty::I64, Ty::I64, ib.offset(ptr, 8 * j));
+                record->set_align(8);
+                vm.set(i, record);
+            } else clone_mapped(f, i, step, vm);
+        }
+        previous = vm.get(next);
+        end->preds.push_back(step);
+        add_operand(selected, vm.get(pair));
+        before = step;
+        step = j == probe_span ? guard : f.new_block();
+        before->succs = {step, end};
+    }
+    guard->preds.push_back(before);
+    auto inc = IRBuilder(f).before_terminator(before);
+    add_operand(index, inc.make(Op::Add, Ty::I32, {index, inc.constant(Ty::I32, probe_span)}));
+    loop->succs.set(0, guard);
+    loop->preds = {guard};
+    set_form(slot, Op::Copy, {index});
+    return guard;
 }
 
 inline void lower(Function& f) {
@@ -296,34 +353,39 @@ inline void lower(Function& f) {
                 eliminate_dead_code(f);
             }
         }
-        // Keep 32 unrolled Apple retries, spread over twice as many
-        // independent branch sites. Long probe chains still loop.
-        const int probes = grouped ? (a64_cortex_a76 ? 5 : 2) : streaming ? (a64_cortex_a76 ? 58 : 8) : 5;
-        for (int j = 1; j < probes; ++j) {
-            Block* copy = f.new_block();
-            copy->hint_cold = true;
-            ValueMap vm;
-            vm.set(byte, offset);
-            for (Inst* op : loop->insts)
-                if (op != byte) clone_mapped(f, op, copy, vm);
-            if (independent) {
-                // Break the serial add/mask chain without speculating
-                // a single load across a key or empty-slot test.
-                set_operand(vm.get(sum), 0, byte);
-                set_operand(vm.get(sum), 1, IRBuilder(f).entry_const(Ty::I32, (pair ? 1 : 8) * (j + 1)));
+        Block* guard = nullptr;
+        if (a64_cortex_a76 && pair && mask >= probe_span) {
+            guard = linear_probes(f, entry, loop, end, base, mask, origin, byte, next, pair, selected);
+        } else {
+            // Keep 32 unrolled Apple retries, spread over twice as many
+            // independent branch sites. Long probe chains still loop.
+            const int probes = grouped ? (a64_cortex_a76 ? 5 : 2) : streaming ? (a64_cortex_a76 ? 58 : 8) : 5;
+            for (int j = 1; j < probes; ++j) {
+                Block* copy = f.new_block();
+                copy->hint_cold = true;
+                ValueMap vm;
+                vm.set(byte, offset);
+                for (Inst* op : loop->insts)
+                    if (op != byte) clone_mapped(f, op, copy, vm);
+                if (independent) {
+                    // Break the serial add/mask chain without speculating
+                    // a single load across a key or empty-slot test.
+                    set_operand(vm.get(sum), 0, byte);
+                    set_operand(vm.get(sum), 1, IRBuilder(f).entry_const(Ty::I32, (pair ? 1 : 8) * (j + 1)));
+                }
+                copy->preds = {prev};
+                copy->succs = {loop, end};
+                prev->succs.set(0, copy);
+                end->preds.push_back(copy);
+                offset = vm.get(next);
+                carry = independent ? vm.get(sum) : offset;
+                add_operand(selected, pair ? vm.get(pair) : offset);
+                prev = copy;
             }
-            copy->preds = {prev};
-            copy->succs = {loop, end};
-            prev->succs.set(0, copy);
-            end->preds.push_back(copy);
-            offset = vm.get(next);
-            carry = independent ? vm.get(sum) : offset;
-            add_operand(selected, pair ? vm.get(pair) : offset);
-            prev = copy;
+            loop->preds.replace(loop, prev);
+            set_operand(byte, 1, carry);
         }
-        loop->preds.replace(loop, prev);
-        set_operand(byte, 1, carry);
-        if (grouped) group_queries(f, entry->preds[0], entry, loop, end);
+        if (grouped) group_queries(f, entry->preds[0], entry, loop, end, guard);
         f.cfg_changed();
         compute_rpo(f);
         compute_dominators(f);
