@@ -141,11 +141,16 @@ awk '
         loads = (last_load == NR - 1 ? loads + 1 : 1)
         last_load = NR
     }
+    groups == 8 && $2 == "movi.2d" && !zeros {
+        # Six blocks from the leading plane and two from the other.
+        if (reads != 2 || paired != 4) exit 1
+    }
+    groups == 8 && reads && $0 ~ /\[sp/ { exit 1 }
     groups >= 8 && $2 == "movi.2d" { zeros++ }
     $2 == "sdot.4s" { dots++ }
     dots && $2 == "addp.4s" { pairs++ }
     dots && $2 == "stp" && $3 ~ /^q/ {
-        if (groups != 8 || reads != 5 || paired != 6 || zeros != 8 || dots != 16 || pairs != 6) exit 1
+        if (groups != 8 || reads != 4 || paired != 8 || zeros != 8 || dots != 16 || pairs != 6) exit 1
         store = NR
         reads = paired = loads = zeros = dots = pairs = 0
         groups++
