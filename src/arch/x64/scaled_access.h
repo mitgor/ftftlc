@@ -75,7 +75,13 @@ inline void group_retries(Function& f) {
         }
         // Position the retry path after the common payload access.
         pre->cold = loop->cold = test->cold = true;
-        constexpr int probes = 3;
+        // For a low-bit mask M, ((i & M) + j) & M == (i + j) & M.
+        // Compute four retry indices from one origin, keeping every load
+        // behind the preceding sentinel and key checks. Sparse masks
+        // still need the serial recurrence.
+        Inst* inc = next->ops[0];
+        const bool independent = inc->block == loop && uses_in(f, inc) == 1 && is_pow2(next->ops[1]->imm + 1);
+        const int probes = independent ? 4 : 3;
         for (int j = 1; j < probes; ++j) {
             Block *copy = f.new_block(), *check = f.new_block();
             copy->cold = check->cold = true;
@@ -84,6 +90,12 @@ inline void group_retries(Function& f) {
             for (Inst* op : loop->insts)
                 if (op != phi) clone_mapped(f, op, copy, vm);
             for (Inst* op : test->insts) clone_mapped(f, op, check, vm);
+            if (independent) {
+                Inst* sum = vm.get(inc);
+                sum->drop_ub_flags();
+                set_operand(sum, 0, phi);
+                set_operand(sum, 1, IRBuilder(f).entry_const(Ty::I32, j + 1));
+            }
             copy->preds = {prev};
             copy->succs = {check, end};
             check->preds = {copy};

@@ -25,14 +25,16 @@ inspect(
     "benchmarks/native10/worker.c",
     [
         ("decimal", "Load.i8", 11),  # ten guarded lanes and scalar tail
-        ("lookup", ", 1023\n", 3),  # three masked retries
+        ("lookup", ", 1023\n", 4),  # four independent masked retries
+        ("composite", "Load.v256", 2),
+        ("composite", "Store.v256", 1),
     ],
 )
 inspect(
     variants,
     [
         *((f"base{r}", "Load.i8", 11) for r in (7, 12, 17, 36)),
-        *((f"slots{n}", f", {n - 1}\n", 3) for n in (128, 256, 512)),
+        *((f"slots{n}", f", {n - 1}\n", 4) for n in (128, 256, 512)),
     ],
 )
 
