@@ -142,6 +142,7 @@ RUNS = {
     RESULTS / "recovery": ["lookup", "histogram", "heapsort", "sad"],
     RESULTS / "blocks": ["lookup", "histogram", "sad", "q8"],
     RESULTS / "short": ["lookup", "histogram", "sad", "q8"],
+    RESULTS / "alignment": ["varints", "lookup", "histogram", "sad", "q8"],
     RESULTS / "latest": ["varints", "lookup", "histogram", "sad", "q8"],
 }
 
@@ -168,6 +169,9 @@ def tuned_comparison(paired, names, directory):
             "[Earlier lookup, histogram and SAD experiment](../lookup/summary.md)"
         )
     elif directory == RESULTS / "latest":
+        section = "q8-boundaries-and-sad-tails"
+        previous = "[Earlier varint recovery and Q8 regressions](../alignment/summary.md)"
+    elif directory == RESULTS / "alignment":
         section = "varint-alignment-and-short-blocks"
         previous = "[Earlier short inputs and varint regression](../short/summary.md)"
     elif directory == RESULTS / "short":
@@ -199,7 +203,7 @@ On {separated} of {len(names)} workloads, every optimized sample took less CPU t
 [Code generation and safeguards](../../README.md#{section}) · {previous}"""
 
 
-def counter_trials(path, names):
+def counter_trials(path, names, extended=False):
     note = (
         "These repeat the tuning trials after the sustained run. Short samples are sensitive to changes in branch prediction."
         if "lookup" in names
@@ -207,7 +211,8 @@ def counter_trials(path, names):
     )
     with path.open() as stream:
         rows = list(csv.DictReader(stream))
-    assert len(rows) == len(names) * 2 * 8
+    rounds = 15 if extended else 8
+    assert len(rows) == len(names) * 2 * rounds
     table = []
     for name in names:
         values = [NAMES[name]]
@@ -217,10 +222,18 @@ def counter_trials(path, names):
                 samples = [
                     r for r in rows if r["workload"] == name and r["compiler"] == label
                 ]
-                assert sorted(int(r["sample"]) for r in samples) == list(range(1, 9))
+                assert sorted(int(r["sample"]) for r in samples) == list(range(1, rounds + 1))
                 pair.append(median(float(r[key]) for r in samples))
             values.append(f"{pair[0]:,.2f} → {pair[1]:,.2f}")
         table.append("| " + " | ".join(values) + " |")
+    if extended:
+        return f"""## Longer alternating counter trials
+
+The [longer trials](extended.csv) ran the same two executables separately in alternating order for 15 rounds of about 400 ms per worker. The sustained comparison ran the two workers concurrently. Each cell gives the median number of user events per call before and after tuning.
+
+| Workload | Cycles | Instructions | Branch misses | Cache misses |
+|---|---:|---:|---:|---:|
+{chr(10).join(table)}"""
     return f"""## Hardware counters during tuning
 
 These [short trials](probes.csv) ran the same two executables in alternating order for eight rounds of about 40 ms per worker. Each cell gives median user events per call before and after tuning. Linux perf counted all four events together. {note}
@@ -267,13 +280,15 @@ The adaptive loop samples the first 16 bytes. It can choose a slower schedule if
 
 def length_trials(path, recovery=False, both=False):
     if __package__:
-        from .probe import LENGTHS, REGRESSIONS, SHORT
+        from .probe import LENGTHS, REGRESSIONS, SHORT, SWEEP
     else:
-        from probe import LENGTHS, REGRESSIONS, SHORT
+        from probe import LENGTHS, REGRESSIONS, SHORT, SWEEP
 
     with path.open() as stream:
         rows = list(csv.DictReader(stream))
-    sizes_by_name = REGRESSIONS if recovery else LENGTHS
+    sizes_by_name = SWEEP if path.parent == RESULTS / "latest" else LENGTHS
+    if recovery:
+        sizes_by_name = REGRESSIONS
     baseline = "original" if recovery else "previous"
     if both:
         sizes_by_name = {
@@ -393,9 +408,22 @@ The [earlier report](../short/summary.md#other-changes-since-the-previous-report
 def boundary_trials(path):
     with path.open() as stream:
         rows = list(csv.DictReader(stream))
-    assert len(rows) == 4 * 3 * 15
+    if path.parent == RESULTS / "latest":
+        if __package__:
+            from .probe import Q8_BOUNDARIES
+        else:
+            from probe import Q8_BOUNDARIES
+        trials = (("q8", Q8_BOUNDARIES, "40f2eb8"),)
+        note = (
+            "The earlier worker came from `40f2eb8` and the starting worker from `cab48ef`. "
+            "Their SHA-256 hashes match the [previous comparison](../alignment/control.json)."
+        )
+    else:
+        trials = (("sad", (16,), "6af77b5"), ("q8", (16, 17, 33), "7744d4a"))
+        note = "The earlier worker came from `6af77b5` for SAD and `7744d4a` for Q8, as in the historical comparisons above."
+    assert len(rows) == sum(len(sizes) for _, sizes, _ in trials) * 3 * 15
     table = []
-    for name, sizes, revision in (("sad", (16,), "6af77b5"), ("q8", (16, 17, 33), "7744d4a")):
+    for name, sizes, revision in trials:
         for n in sizes:
             values = []
             for label in (revision, "previous", "ftftlc"):
@@ -414,10 +442,42 @@ def boundary_trials(path):
             )
     return f"""## Longer checks near 16 blocks
 
-The [follow-up](boundaries.csv) ran the earlier, starting and optimized workers together in rotating order for 15 rounds of about 400 ms per worker. The earlier worker came from `6af77b5` for SAD and `7744d4a` for Q8, as in the historical comparisons above. These are median user cycles per call. Both changes use the optimized worker as the numerator.
+The [follow-up](boundaries.csv) ran the earlier, starting and optimized workers together in rotating order for 15 rounds of about 400 ms per worker. {note} These are median user cycles per call. Both changes use the optimized worker as the numerator.
 
 | Workload | Blocks | Earlier | Starting | Optimized | vs earlier | vs starting |
 |---|---:|---:|---:|---:|---:|---:|
+{chr(10).join(table)}"""
+
+
+def core_trials(path):
+    with path.open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 4 * 3 * 3 * 9
+    table = []
+    for n in (16, 17, 33):
+        for core in range(4):
+            times = []
+            for label in ("40f2eb8", "previous", "ftftlc"):
+                samples = [
+                    r for r in rows
+                    if r["workload"] == "q8" and int(r["blocks"]) == n
+                    and int(r["core"]) == core and r["compiler"] == label
+                ]
+                assert sorted(int(r["sample"]) for r in samples) == list(range(1, 10))
+                assert all(float(r["cycles"]) > 0 for r in samples)
+                times.append(median(float(r["cycles"]) for r in samples))
+            old, start, new = times
+            changes = [round(100 * (new / t - 1), 2) for t in (old, start)]
+            table.append(
+                f"| {n} | {core} | {old:.2f} | {start:.2f} | {new:.2f} "
+                f"| {changes[0] or 0:+.2f}% | {changes[1] or 0:+.2f}% |"
+            )
+    return f"""## Q8 on individual cores
+
+In this [additional check](cores.csv), all three workers ran on the same core, one at a time. Each took the first position three times in nine rounds of about 100 ms per worker. The table shows median user cycles per call with the same baselines as above. These samples are separate from the unpinned runs.
+
+| Blocks | Core | Earlier | Starting | Optimized | vs earlier | vs starting |
+|---:|---:|---:|---:|---:|---:|---:|
 {chr(10).join(table)}"""
 
 
@@ -432,23 +492,40 @@ def render(directory):
         if follow_up
         else heap_comparison(suite, paired)
     )
-    if directory in (RESULTS / "blocks", RESULTS / "short", RESULTS / "latest"):
+    if directory in (RESULTS / "blocks", RESULTS / "short", RESULTS / "alignment", RESULTS / "latest"):
         assert set(paired["binaries"]["previous"]) == {"native", "c", "cpp"}
         start, end = {
             "blocks": ("7744d4a", "6af77b5"),
             "short": ("3d0c618", "c29a8c4"),
-            "latest": ("40f2eb8", "94ffd87"),
+            "alignment": ("40f2eb8", "94ffd87"),
+            "latest": ("cab48ef", "2039588"),
         }[directory.name]
         comparison += f"""
 
 The starting compiler was built from `{start}` on main. The optimized compiler was built from `{end}`. The native Pi build and the cross-build produced identical benchmark executables for all three workers. The timing comparisons use the same benchmark sources, fixtures and compiler options."""
         comparison += "\n\n" + counter_trials(directory / "probes.csv", names)
+        if directory == RESULTS / "latest":
+            comparison += "\n\n" + counter_trials(
+                directory / "extended.csv", ["lookup", "histogram", "sad", "q8"], extended=True
+            )
         comparison += "\n\n" + histogram_trials(directory / "histogram.csv", latest=True)
         comparison += "\n\n" + length_trials(directory / "lengths.csv")
     if directory == RESULTS / "latest":
+        earlier = load(RESULTS / "alignment/final.json", NAMES, COMPILERS)
+        assert earlier["binaries"]["ftftlc"] == paired["binaries"]["previous"]
+        assert earlier["sources"] == suite["sources"]
+        for label in ("gcc", "clang", "ftlc"):
+            assert earlier["binaries"][label] == suite["binaries"][label]
+        comparison += """
+
+The 71 lengths above compare against the pushed build. The [previous four-way run](../alignment/final.json) used the same benchmark sources, fixtures and rival binaries. The separate historical checks below use the original executables for the specific lengths that regressed."""
+        comparison += "\n\n" + boundary_trials(directory / "boundaries.csv")
+        comparison += "\n\n" + core_trials(directory / "cores.csv")
+        comparison += "\n\n" + length_trials(directory / "recovery.csv", both=True)
+    if directory == RESULTS / "alignment":
         comparison += "\n\n" + length_trials(directory / "recovery.csv", both=True)
         comparison += "\n\n" + varint_recovery(directory, suite, paired)
-    if directory in (RESULTS / "short", RESULTS / "latest"):
+    if directory in (RESULTS / "short", RESULTS / "alignment"):
         merged = json.loads((directory / "merged.json").read_text())
         assert merged["smoke"]
         for key in ("cpu", "os", "flags", "sources", "workers", "binaries"):
@@ -457,7 +534,7 @@ The starting compiler was built from `{start}` on main. The optimized compiler w
             for label in COMPILERS:
                 result = merged["results"][name][label]
                 assert 0 <= result["max_error"] <= (1e-6 if name == "fluid" else 0)
-    if directory == RESULTS / "latest":
+    if directory == RESULTS / "alignment":
         comparison += "\n\n" + boundary_trials(directory / "boundaries.csv")
         comparison += """
 

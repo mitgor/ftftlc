@@ -8,9 +8,9 @@
 
 On the Pi running 64-bit Linux, on Apple Silicon macOS or on Linux x86-64, run `sh build.sh --rpi5` and then `build/ftftlc-rpi5 -O3 hello.c -o hello`. Run the resulting ARM64 Linux executable on the Pi. The [Cortex-A76 guide](study/rpi5/README.md) covers the native driver, NEON scheduling, feature overrides and all 15 correctness checks.
 
-On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC at `94ffd87` had the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup was **1.84×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload.
+On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC at `2039588` had the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup was **1.84×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload.
 
-In the [paired comparison](study/rpi5/results/latest/summary.md#effect-of-the-cortex-a76-optimizations) against `40f2eb8`, [Cortex-A76 tuning](study/rpi5/README.md#varint-alignment-and-short-blocks) reduced median CPU time by 20.3% for varints, 3.0% for lookup and 0.45% for histogram. On full-size inputs, SAD took 0.03% less CPU time and Q8 took 0.20% more. In the [short-input trials](study/rpi5/results/latest/summary.md#effect-of-block-count), four-block SAD used 3.2% fewer cycles and two-block Q8 used 12.7% fewer. Sixteen-block Q8 used 2.6% more cycles.
+In the [paired comparison](study/rpi5/results/latest/summary.md#effect-of-the-cortex-a76-optimizations) against `cab48ef`, median CPU time fell by 1.01% for histogram and 0.23% for full-size SAD. It rose by 0.17% for lookup and 0.64% for full-size Q8 dot. [Q8 checks on each core](study/rpi5/results/latest/summary.md#q8-on-individual-cores) showed fewer cycles at 16, 17 and 33 blocks on all four cores. The [length sweep](study/rpi5/results/latest/summary.md#effect-of-block-count) found the largest Q8 improvement at eight blocks (18.5%) and the largest slowdown at 29 blocks (4.6%). The [Cortex-A76 guide](study/rpi5/README.md#q8-boundaries-and-sad-tails) describes the tradeoffs.
 
 ## Standard native benchmarks
 
