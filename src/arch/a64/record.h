@@ -28,7 +28,7 @@ inline Inst* address(Block* pred, Inst* base, Inst* slot) {
 // A short group of consecutive queries can share one loop test. Each
 // copy still reads its key after the preceding payload store. This also
 // gives the predictor a separate collision branch for each position.
-constexpr int query_group = 8;
+inline int query_width() { return a64_cortex_a76 ? 16 : 8; }
 inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, Block* end) {
     Vec<Block*> region = {head, entry, retry, end};
     for (Block* b = retry->succs[0]; b != retry; b = b->succs[0]) region.push_back(b);
@@ -36,7 +36,8 @@ inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, 
     for (Inst* p : head->phis()) next.push_back(p->ops[1]);
     Block* last = end;
     Block* exit = end->succs[1];
-    Block* joins[query_group - 1];
+    const int query_group = query_width();
+    Block* joins[15];
     for (int j = 1; j < query_group; ++j) {
         Vec<Block*> map(f.blocks.size(), nullptr);
         ValueMap vm(usize(f.next_id));
@@ -53,7 +54,8 @@ inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, 
         for (Inst* p : head->phis()) next[ix++] = vm.get(p->ops[1]);
     }
     // Keep the original region intact until all copies are made.
-    for (Block* h : joins) {
+    for (int i = 0; i < query_group - 1; ++i) {
+        Block* h = joins[i];
         Block* pred = h->preds[0];
         pred->take_last();
         IRBuilder(f, pred).end(nullptr, h);
@@ -122,6 +124,7 @@ inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end, 
 
     // The compact loop can take a tail index only if it has no
     // other loop-carried state and the exit needs no merged result.
+    const int query_group = query_width();
     grouped = (target_os_macos || a64_cortex_a76) && !exit->count_leading(Op::Phi) &&
               head->count_leading(Op::Phi) == 1;
     // Copy only the compact loop, before unrolling the retries.
@@ -244,10 +247,9 @@ inline void lower(Function& f) {
         bool grouped = false;
         Block* entry = loop->preds[0];
         const bool streaming = independent && stream_queries(f, origin, loop, end, grouped);
-        // Each of the eight query positions gets its own collision
-        // branches. Six retries per position keep the A76 group smaller
-        // than the ungrouped chain while sharing one loop test.
-        const int probes = grouped ? (a64_cortex_a76 ? 6 : 4) : streaming ? (a64_cortex_a76 ? 58 : 8) : 5;
+        // Give the A76 predictor more independent query positions.
+        // Cap their retry chains to limit code growth on collisions.
+        const int probes = grouped ? (a64_cortex_a76 ? 5 : 4) : streaming ? (a64_cortex_a76 ? 58 : 8) : 5;
         for (int j = 1; j < probes; ++j) {
             Block* copy = f.new_block();
             copy->hint_cold = true;

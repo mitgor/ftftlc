@@ -98,6 +98,12 @@ for src in study/rpi5/kernels.c study/rpi5/sad.c study/rpi5/q8.cpp benchmarks/co
         if [ "$src" = study/rpi5/kernels.c ] && [ "$opt" = -O3 ]; then
             "$cc" -mcpu=rpi5 "$opt" -g -Ibuild "$src" -o "$d/blend"
             objdump -d "$d/blend" > "$d/blend.s"
+            # The aligned four-bin histogram counts signed byte masks.
+            test "$(grep -cw sdot "$d/blend.s")" -ge 4
+            "$cc" -mcpu=rpi5+nodotprod "$opt" -Ibuild "$src" -o "$d/no-dot"
+            "$d/no-dot" > "$d/actual"
+            cmp "$d/expected" "$d/actual"
+            if objdump -d "$d/no-dot" | grep -Eqw 'sdot|udot'; then exit 1; fi
             # All five terminating bytes branch back to the same
             # 32-byte-aligned decoder entry, even with other functions linked.
             awk '/^[0-9a-f]+ <varints([.][^>]*)?>:/ { decoder=1 }

@@ -230,6 +230,74 @@ inline void repeated_words(Function& f, const Plan& p, Block* entry, Block* dens
     finish.branch(nullptr, tail);
 }
 
+// A sample from one aligned four-bin range can be counted in registers.
+// An equal byte is -1, so a signed dot product with -1 adds one per hit.
+// Validate the whole prefix before touching any bin. The byte count must
+// fit in 32 bits for the equality check to rule out every missed byte.
+inline Block* four_bins(Function& f, const Plan& p, Block* classify, Block* tail,
+                        Inst* pattern, Inst* diff, Inst* limit) {
+    Block *normal = f.new_block(), *entry = f.new_block(), *scan = f.new_block();
+    Block *check = f.new_block(), *done = f.new_block();
+    IRBuilder test(f, classify), setup(f, entry), loop(f, scan), verify(f, check), finish(f, done);
+    Inst* base = test.make(Op::And, Ty::I64, {pattern, test.constant(Ty::I64, 252)});
+    Inst* key = test.make(Op::Mul, Ty::I64, {base, test.constant(Ty::I64, 0x0101010101010101LL)});
+    Inst* changed = test.make(Op::Xor, Ty::I64, {pattern, key});
+    Inst* bits = test.make(Op::Or, Ty::I64, {changed, diff});
+    Inst* upper = test.make(Op::And, Ty::I64, {bits, test.constant(Ty::I64, i64(0xfcfcfcfcfcfcfcfcULL))});
+    Inst* match = test.cmp(Op::Eq, upper, test.constant(Ty::I64, 0));
+    Inst* fits = test.cmp(Op::Ult, limit, test.constant(Ty::I32, 1 << 30));
+    test.branch(test.make(Op::And, Ty::I32, {match, fits}), entry, normal);
+
+    Inst* stop = plus(setup, p.src, bytes(setup, limit));
+    Inst* minus = splat(setup, setup.constant(Ty::I32, -1));
+    Inst* zero = splat(setup, setup.constant(Ty::I32, 0));
+    Inst *keys[4], *acc[4], *sum[4];
+    Inst* ptr = loop.make(Op::Phi, Ty::I64, {p.src});
+    for (int k = 0; k < 4; ++k) {
+        Inst* x = setup.make(Op::Add, Ty::I64, {key, setup.constant(Ty::I64, k * 0x0101010101010101LL)});
+        keys[k] = setup.make(Op::Splat, Ty::V128, {x});
+        keys[k]->mem = Ty::I64;
+        sum[k] = acc[k] = loop.make(Op::Phi, Ty::V128, {zero});
+    }
+    setup.branch(nullptr, scan);
+    scan->stream_vectors = true;
+    Inst* x = loop.load(Ty::V128, Ty::V128, ptr);
+    x->set_align(1);
+    for (int k = 0; k < 4; ++k) {
+        Inst* mask = loop.make(Op::VOp, Ty::V128, {x, keys[k]});
+        mask->imm = neon_vop(true, 0, neon_eq);
+        mask->mem = Ty::I8;
+        sum[k] = loop.make(Op::VOp, Ty::V128, {sum[k], mask, minus});
+        sum[k]->imm = neon_byte_dot(false);
+        sum[k]->mem = Ty::I32;
+    }
+    Inst* next = loop.offset(ptr, 16);
+    add_operand(ptr, next);
+    for (int k = 0; k < 4; ++k) add_operand(acc[k], sum[k]);
+    loop.branch(loop.cmp(Op::Ne, next, stop), scan, check);
+
+    Inst *count[4], *total = verify.constant(Ty::I32, 0);
+    for (int k = 0; k < 4; ++k) {
+        Inst* reduced = verify.make(Op::VOp, Ty::V128, {sum[k]});
+        reduced->imm = neon_sum_words;
+        reduced->mem = Ty::I32;
+        count[k] = verify.make(Op::VToInt, Ty::I32, {reduced});
+        count[k]->imm = i64(VToIntKind::Low32);
+        total = verify.make(Op::Add, Ty::I32, {total, count[k]});
+    }
+    Inst* expected = verify.make(Op::Shl, Ty::I32, {limit, verify.constant(Ty::I32, 2)});
+    verify.branch(verify.cmp(Op::Eq, total, expected), done, normal);
+    Inst* off = finish.make(Op::Shl, Ty::I64, {base, finish.constant(Ty::I64, 2)});
+    Inst* first = plus(finish, p.dst, off);
+    for (int k = 0; k < 4; ++k) {
+        Inst* bin = finish.offset(first, 4 * k);
+        Inst* old = finish.load(Ty::I32, Ty::I32, bin);
+        finish.store(Ty::I32, bin, finish.make(Op::Add, Ty::I32, {old, count[k]}));
+    }
+    finish.branch(nullptr, tail);
+    return normal;
+}
+
 inline void widen(Function& f, const Plan& p) {
     const auto& c = p.c;
     int step = p.taps ? 4 * groups : a64_cortex_a76 ? 32 : 8;
@@ -271,6 +339,7 @@ inline void widen(Function& f, const Plan& p) {
             Block *repeat = f.new_block(), *classify = f.new_block();
             init.branch(init.cmp(Op::Eq, diff, init.constant(Ty::I64, 0)), repeat, classify);
             repeated_words(f, p, repeat, dense, tail, pattern, limit);
+            if (a64_dotprod) classify = four_bins(f, p, classify, tail, pattern, diff, limit);
             IRBuilder size_test(f, classify);
             size_test.branch(size_test.cmp(Op::Uge, c.bound, size_test.constant(Ty::I32, 512)), large, small);
             IRBuilder full(f, large), brief(f, small), decide(f, low);
