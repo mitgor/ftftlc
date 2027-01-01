@@ -8,7 +8,7 @@ using namespace IR;
 using WordLoops::rhs;
 
 // Find the first word of the same two-word record on each incoming path.
-inline Inst* address(Block* pred, Inst* base, Inst* slot) {
+inline Inst* record_key(Block* pred, Inst* base, Inst* slot) {
     if (slot->ty != Ty::I32 || slot->block != pred) return nullptr;
     for (Inst* i : pred->insts) {
         if (i->op != Op::Load || i->mem != Ty::I32) continue;
@@ -20,7 +20,7 @@ inline Inst* address(Block* pred, Inst* base, Inst* slot) {
         if (rhs(scale, Op::Shl, 3)) ext = scale->ops[0];
         else if (rhs(scale, Op::Shl, 2) && rhs(scale->ops[0], Op::Shl, 1)) ext = scale->ops[0]->ops[0];
         else continue;
-        if (ext->op == Op::ZExt && ext->ops[0] == slot) return p;
+        if (ext->op == Op::ZExt && ext->ops[0] == slot) return i;
     }
     return nullptr;
 }
@@ -28,7 +28,7 @@ inline Inst* address(Block* pred, Inst* base, Inst* slot) {
 // A short group of consecutive queries can share one loop test. Each
 // copy still reads its key after the preceding payload store. This also
 // gives the predictor a separate collision branch for each position.
-constexpr int query_group = 8;
+constexpr int query_group = target_os_macos ? 16 : 8;
 inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, Block* end) {
     Vec<Block*> region = {head, entry, retry, end};
     for (Block* b = retry->succs[0]; b != retry; b = b->succs[0]) region.push_back(b);
@@ -67,7 +67,8 @@ inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, 
 // Use two post-indexed cursors when all biased subscripts fit in 32
 // bits. A wrap needs the original indexing, including when a result
 // overwrites a later query. Neither path moves a load across a store.
-inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end, bool& grouped) {
+inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end, Inst* base, u32 mask,
+                           bool& grouped, bool& packed) {
     Inst* hash = origin->ops[0];
     if (hash->op != Op::Mul) return false;
     Inst* key = hash->ops[0];
@@ -124,6 +125,10 @@ inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end, 
     // other loop-carried state and the exit needs no merged result.
     grouped = (target_os_macos || a64_cortex_a76) && !exit->count_leading(Op::Phi) &&
               head->count_leading(Op::Phi) == 1;
+    // A query in the same word array beyond the largest possible
+    // record proves both halves readable. Only use this fact on the
+    // non-wrapping path. Check store order separately before widening.
+    packed = grouped && target_os_macos && input == base && bias >= 2 * (mask + 1);
     // Copy only the compact loop, before unrolling the retries.
     Vec<Block*> map(f.blocks.size(), nullptr);
     ValueMap vm(usize(f.next_id));
@@ -150,6 +155,11 @@ inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end, 
     Inst* safe = setup.cmp(Op::Ule, count, setup.constant(Ty::I32, -bias));
     if (grouped) {
         safe = setup.make(Op::And, Ty::I32, {safe, setup.cmp(Op::Uge, count, setup.constant(Ty::I32, query_group))});
+        if (packed) {
+            // Keep each widened access within one aligned doubleword.
+            Inst* bits = setup.make(Op::And, Ty::I64, {input, setup.constant(Ty::I64, 7)});
+            safe = setup.make(Op::And, Ty::I32, {safe, setup.cmp(Op::Eq, bits, setup.constant(Ty::I64, 0))});
+        }
         Block* tail = f.new_block();
         tail->preds = {end};
         end->succs.set(1, tail);
@@ -168,6 +178,21 @@ inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end, 
     return true;
 }
 
+// Use the record number directly in LDR Xt, [Xbase, Windex, UXTW #3].
+// On little-endian Apple targets the low word feeds the original key
+// test and the high word is the payload, including for an empty slot.
+inline Inst* load_pair(Function& f, Inst* key, Inst* index) {
+    Inst* addr = key->ops[0];
+    auto ib = IRBuilder(f).before(addr);
+    Inst* ext = ib.make(Op::ZExt, Ty::I64, {index});
+    set_operand(addr, 1, ib.make(Op::Shl, Ty::I64, {ext, ib.constant(Ty::I64, 3)}));
+    Inst* full = IRBuilder(f).before(key).load(Ty::I64, Ty::I64, addr);
+    full->set_align(8);
+    key->mem = Ty::None;
+    set_form(key, Op::Trunc, {full});
+    return full;
+}
+
 inline void lower(Function& f) {
     for (Inst* load : insts_of(f)) {
         if (load->op != Op::Load || load->mem != Ty::I32) continue;
@@ -176,8 +201,8 @@ inline void lower(Function& f) {
         Inst* slot = index->ops[0]->ops[0];
         if (slot->op != Op::Phi || slot->block != load->block || slot->ops.size() != 2) continue;
         Inst* base = load->ops[0]->ops[0];
-        Inst* a = address(slot->block->preds[0], base, slot->ops[0]);
-        Inst* b = address(slot->block->preds[1], base, slot->ops[1]);
+        Inst* a = record_key(slot->block->preds[0], base, slot->ops[0]);
+        Inst* b = record_key(slot->block->preds[1], base, slot->ops[1]);
         if (!a || !b || a == b) continue;
         unsigned first = slot->ops[0]->op == Op::Shr ? 0 : 1;
         Inst* initial = slot->ops[first];
@@ -197,8 +222,8 @@ inline void lower(Function& f) {
             loop->succs[1] != end || loop->terminator()->op != Op::CondBr || initial->block == loop ||
             base->block != f.blocks[0] || loop->in_handler)
             continue;
-        Inst* init_addr = first ? b : a;
-        Inst* loop_addr = first ? a : b;
+        Inst* init_addr = (first ? b : a)->ops[0];
+        Inst* loop_addr = (first ? a : b)->ops[0];
         auto start = IRBuilder(f).before(init_addr);
         // A contiguous wrap mask matching the hash width lets every
         // retry use the same unmasked origin. Keeping three extra low
@@ -241,13 +266,39 @@ inline void lower(Function& f) {
         Block* prev = loop;
         Inst* offset = next;
         Inst* carry = next;
-        bool grouped = false;
+        bool grouped = false, packed = false;
+        const u32 mask = u32(next->ops[1]->imm) >> 3;
         Block* entry = loop->preds[0];
-        const bool streaming = independent && stream_queries(f, origin, loop, end, grouped);
-        // Each of the eight query positions gets its own collision
-        // branches. Six retries per position keep the A76 group smaller
-        // than the ungrouped chain while sharing one loop test.
-        const int probes = grouped ? (a64_cortex_a76 ? 6 : 4) : streaming ? (a64_cortex_a76 ? 58 : 8) : 5;
+        const bool streaming = independent && stream_queries(f, origin, loop, end, base, mask, grouped, packed);
+        Inst* pair = nullptr;
+        if (packed && !a->dead && !b->dead && load->ty == Ty::I32 && a->ty == Ty::I32 && b->ty == Ty::I32 &&
+            uses_in(f, init_addr) == 1 && uses_in(f, loop_addr) == 1) {
+            // stream_queries permits just one store. It must still be
+            // after the payload read, since the output may alias the table.
+            bool before_store = false;
+            for (Inst* i : end->insts) {
+                if (i->op == Op::Store) break;
+                if (i == load) before_store = true;
+            }
+            if (before_store) {
+                auto constant = [&](i64 v) { return IRBuilder(f).entry_const(Ty::I32, v); };
+                set_operand(origin, 1, constant(origin->ops[1]->imm + 3));
+                set_operand(sum, 1, constant(1));
+                set_operand(next, 1, constant(mask));
+                Inst* first_pair = load_pair(f, first ? b : a, origin);
+                pair = load_pair(f, first ? a : b, next);
+                selected = IRBuilder(f).after_phis(end).make(Op::Phi, Ty::I64,
+                    {first ? pair : first_pair, first ? first_pair : pair});
+                auto payload = IRBuilder(f).before(load);
+                Inst* high = payload.make(Op::Shr, Ty::I64, {selected, payload.constant(Ty::I64, 32)});
+                load->mem = Ty::None;
+                set_form(load, Op::Trunc, {high});
+                eliminate_dead_code(f);
+            }
+        }
+        // Keep 32 unrolled Apple retries, spread over twice as many
+        // independent branch sites. Long probe chains still loop.
+        const int probes = grouped ? (a64_cortex_a76 ? 6 : 2) : streaming ? (a64_cortex_a76 ? 58 : 8) : 5;
         for (int j = 1; j < probes; ++j) {
             Block* copy = f.new_block();
             copy->hint_cold = true;
@@ -259,7 +310,7 @@ inline void lower(Function& f) {
                 // Break the serial add/mask chain without speculating
                 // a single load across a key or empty-slot test.
                 set_operand(vm.get(sum), 0, byte);
-                set_operand(vm.get(sum), 1, IRBuilder(f).entry_const(Ty::I32, 8 * (j + 1)));
+                set_operand(vm.get(sum), 1, IRBuilder(f).entry_const(Ty::I32, (pair ? 1 : 8) * (j + 1)));
             }
             copy->preds = {prev};
             copy->succs = {loop, end};
@@ -267,7 +318,7 @@ inline void lower(Function& f) {
             end->preds.push_back(copy);
             offset = vm.get(next);
             carry = independent ? vm.get(sum) : offset;
-            add_operand(selected, offset);
+            add_operand(selected, pair ? vm.get(pair) : offset);
             prev = copy;
         }
         loop->preds.replace(loop, prev);

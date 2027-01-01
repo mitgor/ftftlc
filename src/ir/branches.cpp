@@ -1172,6 +1172,7 @@ void sink_single_uses(Function& f) {
                 if (o->block != b || i->op == Op::Phi) outside[o->id] = 1;
             }
     for (Block* b : f.blocks) {
+        if (b->stream_vectors) continue; // Keep packed results together for ST1.
         const Vec<Inst*>& v = b->insts;
         bool moved = false;
         for (usize k = 0; k < v.size(); ++k) {

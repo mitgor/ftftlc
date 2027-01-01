@@ -709,6 +709,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if (any) f_.cross_valid = false;
     }
     bool walk_loop_pointers(Block* h, const Vec<Block*>& body, const Vec<u8>& in) {
+        if (h->stream_vectors) return false; // The vector streams already have post-indexable cursors.
         if (h->preds.size() != 2 || h->insts[0]->op != Op::Phi) return false;
         usize back = in[h->preds[1]->id] ? 1 : 0;
         Block* pre = h->preds[1 - back];

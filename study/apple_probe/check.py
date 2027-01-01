@@ -25,13 +25,13 @@ inspect(
     [
         ("varints", "Load.i8", 6),  # five guarded lanes plus the scalar tail
         ("decimal", "Load.i8", 11),  # ten lanes plus the scalar tail
-        ("lookup", ", 8184\n", 5),  # five masks on scaled byte offsets
+        ("lookup", "Load.i64", 48),  # paired key and payload loads
     ],
 )
 inspect(
     variants,
     [(f"base{r}", "Load.i8", 11) for r in (7, 12, 17, 36)]
-    + [(f"slots{n}", f", {(n-1)*8}\n", 5) for n in (128, 256, 512)],
+    + [(f"slots{n}", f", {n-1}\n", 32) for n in (128, 256, 512)],
 )
 
 with TemporaryDirectory() as tmp:

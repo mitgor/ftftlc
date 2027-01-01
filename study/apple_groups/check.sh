@@ -13,7 +13,8 @@ import re
 
 ir = Path("build/group-worker.ir").read_text()
 for name, op, minimum in (
-    ("lookup", ", 8184\n", 40),  # eight first probes and four retries per query
+    ("lookup", "Load.i64", 48),  # sixteen first probes and two retries per query
+    ("lookup", ", 8184\n", 2),  # compact word-load cleanup
     ("composite", "Load.v128", 10),  # four vector pairs plus one cleanup pair
     ("composite", "Store.v128", 5),
 ):

@@ -63,11 +63,18 @@ inline void blend_neon(IRBuilder& loop, Inst* src, Inst* plane, Inst* dst, Inst*
         v->set_align(1);
         return v;
     };
-    Inst *a = plus(loop, src, delta), *b = plus(loop, plane, delta), *out = plus(loop, dst, delta);
+    // With no indexed displacement, the caller supplies three cursor
+    // phis. Keep the four loads adjacent to each input cursor update.
+    const bool stream = !delta;
+    Inst* a = delta ? plus(loop, src, delta) : src;
+    Inst* b = delta ? plus(loop, plane, delta) : plane;
+    Inst* out = delta ? plus(loop, dst, delta) : dst;
     Inst *x[4], *y[4], *t[4][2], *round[4][2];
     if constexpr (target_os_macos) {
         for (int j = 0; j < groups; ++j) x[j] = load(a, j);
+        if (stream) add_operand(a, loop.offset(a, 64));
         for (int j = 0; j < groups; ++j) y[j] = load(b, j);
+        if (stream) add_operand(b, loop.offset(b, 64));
     } else {
         for (int j = 0; j < groups; ++j) {
             x[j] = load(a, j);
@@ -88,9 +95,13 @@ inline void blend_neon(IRBuilder& loop, Inst* src, Inst* plane, Inst* dst, Inst*
     for (int j = 0; j < groups; ++j) {
         Inst* lo = vec(neon_raddhn(false), {t[j][0], round[j][0]});
         Inst* all = vec(neon_raddhn(true), {lo, t[j][1], round[j][1]});
-        packed[j] = logic(Op::Or, all, opaque);
+        packed[j] = stream ? all : logic(Op::Or, all, opaque);
         if constexpr (!target_os_macos) loop.store(Ty::V128, loop.offset(out, 16 * j), packed[j])->set_align(1);
     }
+    // Release the rounding temporaries before requesting consecutive
+    // result registers for a single four-vector ST1.
+    if (stream)
+        for (int j = 0; j < groups; ++j) packed[j] = logic(Op::Or, packed[j], opaque);
     if constexpr (target_os_macos)
         for (int j = 0; j < groups; ++j) loop.store(Ty::V128, loop.offset(out, 16 * j), packed[j])->set_align(1);
 }
@@ -220,14 +231,20 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
         Block* bulk = f.new_block();
         IRBuilder batch(f, bulk);
         Inst* stop = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -16)});
-        Inst* pos = batch.make(Op::Phi, Ty::I32, {start});
-        blend_neon(batch, p.src, plane, p.dst, bytes(batch, pos), opaque, shuffle, ones, 4);
-        Inst* advance = batch.make(Op::Add, Ty::I32, {pos, batch.constant(Ty::I32, 16)});
-        add_operand(pos, advance);
+        // Post-index each 64-byte stream after its last access. End
+        // on the output pointer so there is no separate pixel counter.
+        bulk->stream_vectors = true;
+        Inst* end = plus(init, p.dst, bytes(init, stop));
+        Inst* fg = batch.make(Op::Phi, Ty::I64, {p.src});
+        Inst* bg = batch.make(Op::Phi, Ty::I64, {plane});
+        Inst* dst = batch.make(Op::Phi, Ty::I64, {p.dst});
+        blend_neon(batch, fg, bg, dst, nullptr, opaque, shuffle, ones, 4);
+        Inst* advance = batch.offset(dst, 64);
+        add_operand(dst, advance);
         start = stop;
         init.branch(init.cmp(Op::Ne, stop, init.constant(Ty::I32, 0)), bulk, wide);
         Block* check = f.new_block();
-        batch.branch(batch.cmp(Op::Ult, advance, stop), bulk, check);
+        batch.branch(batch.cmp(Op::Ne, advance, end), bulk, check);
         IRBuilder cleanup(f, check);
         cleanup.branch(cleanup.cmp(Op::Ult, stop, limit), wide, tail);
     }
