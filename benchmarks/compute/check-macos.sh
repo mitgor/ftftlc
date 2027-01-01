@@ -90,6 +90,25 @@ otool -tvV "$dir/q8-schedule" > "$dir/q8-schedule.s"
 awk '
     $2 == "cmp" && $3 ~ /^w[0-9]+,$/ && $4 == "#0x3" { short_test = NR; count = $3 }
     $2 == "b.ls" && short_test == NR - 1 { direct = substr($3, 3) }
+    groups == 8 && $2 == "and" && $4 == count && $5 == "#0xf" { rem = $3 }
+    rem && $2 == "cmp" && $3 == rem && $4 == "#0xf" { longest = NR }
+    longest && $2 == "b.eq" && longest == NR - 1 { target = substr($3, 3) }
+    groups == 11 && target && $1 ~ (target "$") { stream = 1 }
+    stream {
+        if ($2 == "ld1.16b" && $NF == "#64") blocks++
+        if ($2 == "ldp" && $3 ~ /^q/) triple++
+        if ($2 == "sdot.4s") products++
+        if ($2 == "stp" && $3 ~ /^q/ && products == 24) first++
+        if ($2 == "str" && $3 ~ /^q/ && products == 24) third++
+        if ($2 == "str" && $3 ~ /^d/ && products == 30) two++
+        if ($2 == "str" && $3 ~ /^s/ && products == 30) one++
+        if ($2 == "b") {
+            if (blocks != 12 || triple != 6 || first != 1 || third != 1 || two != 1 || one != 1) exit 1
+            stream = 0
+            complete = 1
+        }
+        next
+    }
     groups == 11 && direct && $1 ~ (direct "$") { short_pair = 1 }
     (groups == 9 || groups == 10) && $2 == "tst" && $3 == count {
         if (NR != store + 1 || $4 != (groups == 9 ? "#0x7" : "#0x3")) exit 1
@@ -139,7 +158,7 @@ awk '
         if (++tail == 2) exit
     }
     END {
-        if (exact != 2 || !short_pair || !tests["#0x3,"] || !tests["#0x2,"] || !tests["#0x1,"] ||
+        if (!complete || exact != 2 || !short_pair || !tests["#0x3,"] || !tests["#0x2,"] || !tests["#0x1,"] ||
             !odd || tail != 2) exit 1
     }
 ' "$dir/q8-schedule.s"
