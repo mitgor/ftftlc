@@ -25,7 +25,7 @@ inspect(
     "benchmarks/native10/worker.c",
     [
         ("decimal", "Load.i8", 11),  # ten guarded lanes and scalar tail
-        ("lookup", "Load.i64", 576),  # 32 first records, 32 masked steps and 512 bounded retries
+        ("lookup", "Load.i64", 512),  # 32 first records, 32 masked steps and 448 bounded retries
         ("lookup", ", 1023\n", 33),  # one wrap step per query plus the compact tail
         ("composite", "Load.v256", 2),
         ("composite", "Store.v256", 1),

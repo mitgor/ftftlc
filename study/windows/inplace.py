@@ -21,7 +21,7 @@ trace.D = run.D = Path("build/cycles")
 trace.WORK = run.D / "instrumented"
 src = Path("study/apple_cursor/inplace.c")
 control = json.loads((run.D / "blend-control.json").read_text())
-compilers = {"baseline": "build/before25.exe", "ftftlc": "build/ftftlc.exe"}
+compilers = {"baseline": "build/before27.exe", "ftftlc": "build/ftftlc.exe"}
 data = dict(binaries={}, sources={}, results={}, trace={})
 for path in [src, run.F / "composite.bin", run.F / "composite.ref"]:
     data["sources"][path.name] = run.sha(path.read_bytes())

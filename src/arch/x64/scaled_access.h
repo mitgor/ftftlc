@@ -15,6 +15,8 @@ inline bool narrow(Inst* i) {
 }
 
 constexpr int query_group = 32;
+constexpr int key_batch = 4;
+static_assert(query_group % key_batch == 0);
 
 // Recognize the address of either word in a pair of 32-bit entries.
 inline bool field(Inst* load, Inst* base, Inst* slot, bool payload) {
@@ -52,7 +54,8 @@ inline Inst* load_pair(Function& f, Inst* key) {
 inline bool group_queries(Function& f, Block* head, Block* match, Block* entry,
                           Block* retry, Block* test, Block* end, Inst* key, Inst*& write, Inst*& offset,
                           Inst* word, Inst*& selected, Inst*& pair) {
-    if (key->op != Op::Load || key->block != head || head->preds.size() != 2 || head->preds[1] != end ||
+    if (key->op != Op::Load || key->ty != Ty::I32 || key->mem != Ty::I32 ||
+        key->block != head || head->preds.size() != 2 || head->preds[1] != end ||
         head->count_leading(Op::Phi) != 1 || end->preds.size() != 4 ||
         end->terminator()->op != Op::CondBr || end->succs[0] != head)
         return false;
@@ -109,6 +112,13 @@ inline bool group_queries(Function& f, Block* head, Block* match, Block* entry,
     Inst* limit = setup.make(Op::And, Ty::I32, {count, setup.constant(Ty::I32, -query_group)});
     Inst* safe = setup.cmp(Op::Ule, count, setup.constant(Ty::I32, -bias));
     safe = setup.make(Op::And, Ty::I32, {safe, setup.cmp(Op::Ne, limit, setup.constant(Ty::I32, 0))});
+    // A store may only affect a later key in this batch if it leads
+    // the first key by 1..15 bytes. Keep that case on the original loop.
+    // In-place and backward stores cannot reach the next four-byte key.
+    Inst* base = setup.offset(input, 4 * i64(bias));
+    Inst* gap = setup.make(Op::Sub, Ty::I64, {addr->ops[0], base});
+    Inst* clear = setup.cmp(Op::Uge, setup.offset(gap, -1), setup.constant(Ty::I64, 4 * key_batch - 1));
+    safe = setup.make(Op::And, Ty::I32, {safe, clear});
     // A matching hash width and wrap mask bound every pair below the
     // first query in the same word array. Only widen on the aligned,
     // nonwrapping path. The sole store consumes the original payload.
@@ -146,10 +156,8 @@ inline bool group_queries(Function& f, Block* head, Block* match, Block* entry,
     map[head->id]->preds.push_back(tail);
     add_operand(vm.get(iv), limit);
 
-    // One byte offset indexes both arrays. Keep each query load after
-    // the previous store, including when output aliases the table.
+    // One byte offset indexes both arrays.
     auto init = IRBuilder(f).before_terminator(pre);
-    Inst* base = init.offset(input, 4 * i64(bias));
     Inst* stop = init.make(Op::Shl, Ty::I64, {init.make(Op::ZExt, Ty::I64, {limit}), init.constant(Ty::I64, 2)});
     offset = IRBuilder(f).after_phis(head).make(Op::Phi, Ty::I64, {init.constant(Ty::I64, 0)});
     Inst* next = IRBuilder(f).before(cmp).offset(offset, 4 * query_group);
@@ -170,9 +178,9 @@ inline bool group_queries(Function& f, Block* head, Block* match, Block* entry,
 constexpr int short_span = 10;
 inline Block* linear_probes(Function& f, Block* entry, Block* loop, Block* test, Block* end,
                             Inst* phi, Inst* next, Inst* pair, Inst* key, Inst* out) {
-    // Amortize the guard over 16 retries on larger tables. Keep the
-    // wrap region small when there are fewer than 64 slots.
-    const int probe_span = next->ops[1]->imm >= 63 ? 16 : short_span;
+    // Limit the replicated cold code to 14 retries per query. Keep
+    // the wrap region smaller when there are fewer than 64 slots.
+    const int probe_span = next->ops[1]->imm >= 63 ? 14 : short_span;
     Block *guard = f.new_block(), *step = f.new_block();
     guard->cold = true;
     entry->succs.set(0, guard);
@@ -227,6 +235,7 @@ inline void expand_queries(Function& f, Block* head, Block* match, Block* entry,
     Block* exit = end->succs[1];
     Vec<Block*> joins;
     Inst* next = offset->ops[1];
+    Inst* keys[query_group] = {key};
     for (int j = 1; j < query_group; ++j) {
         Vec<Block*> map(f.blocks.size(), nullptr);
         ValueMap vm(usize(f.next_id));
@@ -240,7 +249,19 @@ inline void expand_queries(Function& f, Block* head, Block* match, Block* entry,
         last->succs.set(0, head);
         for (Inst* op : {vm.get(key), vm.get(write)})
             set_operand(op, 0, IRBuilder(f).before(op).offset(op->ops[0], 4 * j));
+        keys[j] = vm.get(key);
         next = vm.get(offset->ops[1]);
+    }
+    // Only the query words are independent. Keep all record probes
+    // after preceding stores, since output can still alias the table.
+    for (int i = 0; i < query_group; i += key_batch) {
+        auto ib = IRBuilder(f).before_terminator(keys[i]->block);
+        for (int j = i + 1; j < i + key_batch; ++j) {
+            Inst* word = ib.load(Ty::I32, Ty::I32, ib.offset(key->ops[0], 4 * j));
+            word->set_align(1);
+            keys[j]->mem = Ty::None;
+            set_form(keys[j], Op::Copy, {word});
+        }
     }
     for (Block* h : joins) {
         Block* pred = h->preds[0];
