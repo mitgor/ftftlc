@@ -25,6 +25,7 @@ inspect(
     "benchmarks/native10/worker.c",
     [
         ("decimal", "Load.i8", 11),  # ten guarded lanes and scalar tail
+        ("lookup", "Load.i64", 48),  # first record plus both guarded retries
         ("lookup", ", 1023\n", 33),  # two per query plus the compact tail
         ("composite", "Load.v256", 2),
         ("composite", "Store.v256", 1),

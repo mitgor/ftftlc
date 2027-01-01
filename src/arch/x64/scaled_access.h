@@ -16,10 +16,42 @@ inline bool narrow(Inst* i) {
 
 constexpr int query_group = 16;
 
+// Recognize the address of either word in a pair of 32-bit entries.
+inline bool field(Inst* load, Inst* base, Inst* slot, bool payload) {
+    if (load->op != Op::Load || load->ty != Ty::I32 || load->mem != Ty::I32) return false;
+    Inst* addr = load->ops[0];
+    if (payload) {
+        if (!rhs(addr, Op::Add, 4)) return false;
+        addr = addr->ops[0];
+    }
+    if (addr->op != Op::Add || addr->ops[0] != base || !rhs(addr->ops[1], Op::Shl, 3)) return false;
+    Inst* ext = addr->ops[1]->ops[0];
+    return ext->op == Op::ZExt && ext->ops[0] == slot;
+}
+
+// All uses of the selected index must disappear with the old payload
+// address. Otherwise it would still need a phi input for each new retry.
+inline bool private_index(Function& f, Inst* payload, Inst* index) {
+    Inst* addr = payload->ops[0];
+    Inst* base = addr->ops[0];
+    Inst* scale = base->ops[1];
+    return uses_in(f, addr) == 1 && uses_in(f, base) == 1 && uses_in(f, scale) == 1 &&
+           uses_in(f, scale->ops[0]) == 1 && uses_in(f, index) == 1;
+}
+
+inline Inst* load_pair(Function& f, Inst* key) {
+    Inst* pair = IRBuilder(f).before(key).load(Ty::I64, Ty::I64, key->ops[0]);
+    pair->set_align(8);
+    key->mem = Ty::None;
+    set_form(key, Op::Trunc, {pair});
+    return pair;
+}
+
 // Only group a closed, zero-based query loop with no other carried
 // state. Keep a compact copy for short counts, unsigned wrap and tails.
 inline bool group_queries(Function& f, Block* head, Block* match, Block* entry,
-                          Block* retry, Block* test, Block* end, Inst* key, Inst*& write, Inst*& offset) {
+                          Block* retry, Block* test, Block* end, Inst* key, Inst*& write, Inst*& offset,
+                          Inst* word, Inst*& selected, Inst*& pair) {
     if (key->op != Op::Load || key->block != head || head->preds.size() != 2 || head->preds[1] != end ||
         head->count_leading(Op::Phi) != 1 || end->preds.size() != 4 ||
         end->terminator()->op != Op::CondBr || end->succs[0] != head)
@@ -77,6 +109,33 @@ inline bool group_queries(Function& f, Block* head, Block* match, Block* entry,
     Inst* limit = setup.make(Op::And, Ty::I32, {count, setup.constant(Ty::I32, -query_group)});
     Inst* safe = setup.cmp(Op::Ule, count, setup.constant(Ty::I32, -bias));
     safe = setup.make(Op::And, Ty::I32, {safe, setup.cmp(Op::Ne, limit, setup.constant(Ty::I32, 0))});
+    // A matching hash width and wrap mask bound every pair below the
+    // first query in the same word array. Only widen on the aligned,
+    // nonwrapping path. The sole store consumes the original payload.
+    Inst* slot = retry->insts.front()->ops[0];
+    Inst* next_slot = retry->insts.front()->ops[1];
+    Inst* initial = head->terminator()->ops[0]->ops[0];
+    Inst* payload = store->ops[1];
+    if (slot->op == Op::Shr && slot->ops[1]->is_const() &&
+        slot->ops[1]->imm > 1 && slot->ops[1]->imm < 32 &&
+        (0xffffffffu >> slot->ops[1]->imm) == u32(next_slot->ops[1]->imm) &&
+        bias >= 2ULL * (1 + u32(next_slot->ops[1]->imm)) &&
+        initial->block == head && field(initial, input, slot, false) && field(word, input, next_slot, false) &&
+        payload->block == end && field(payload, input, selected, true) &&
+        selected->ops[pred_index(end, head)] == slot && private_index(f, payload, selected)) {
+        Inst* low = setup.make(Op::And, Ty::I64, {input, setup.constant(Ty::I64, 7)});
+        safe = setup.make(Op::And, Ty::I32, {safe, setup.cmp(Op::Eq, low, setup.constant(Ty::I64, 0))});
+        // The low word feeds both original key tests. Carry the entire
+        // record through the join and extract the high word only once.
+        Inst* first = load_pair(f, initial);
+        pair = load_pair(f, word);
+        selected = IRBuilder(f).after_phis(end).make(Op::Phi, Ty::I64);
+        for (Block* b : end->preds) add_operand(selected, b == head || b == match ? first : pair);
+        auto ib = IRBuilder(f).before(payload);
+        Inst* high = ib.make(Op::Shr, Ty::I64, {selected, ib.constant(Ty::I64, 32)});
+        payload->mem = Ty::None;
+        set_form(payload, Op::Trunc, {high});
+    }
     setup.end(safe, head, map[head->id]);
     Block* tail = f.new_block();
     tail->preds = {end};
@@ -179,7 +238,7 @@ inline void group_retries(Function& f) {
         // Test a first-slot match before checking the sentinel. Both
         // predicates must be private and select the same exit value.
         Block* cmp = pre->preds[0];
-        Inst *key = nullptr, *write = nullptr, *offset = nullptr;
+        Inst *key = nullptr, *write = nullptr, *offset = nullptr, *pair = nullptr;
         if (cmp->preds.size() == 1 && cmp->insts.size() == 2 && cmp->terminator()->op == Op::CondBr &&
             cmp->succs[0] == pre && cmp->succs[1] == end) {
             Block* first = cmp->preds[0];
@@ -198,7 +257,7 @@ inline void group_retries(Function& f) {
                     set_operand(ca, 1, cb->ops[1]);
                     set_operand(cb, 1, zero);
                     if (is_pow2(next->ops[1]->imm + 1) &&
-                        group_queries(f, first, cmp, pre, loop, test, end, ca->ops[1], write, offset))
+                        group_queries(f, first, cmp, pre, loop, test, end, ca->ops[1], write, offset, word, out, pair))
                         key = ca->ops[1];
                 }
             }
@@ -235,7 +294,7 @@ inline void group_retries(Function& f) {
             slot = vm.get(next);
             for (Block* b : {copy, check}) {
                 end->preds.push_back(b);
-                add_operand(out, slot);
+                add_operand(out, pair ? vm.get(pair) : slot);
             }
             prev = check;
         }

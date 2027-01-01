@@ -7282,13 +7282,13 @@ class FuncGen : public FuncAlloc<FuncGen> {
         finish(i, d);
     }
 
-    // Replicate the same lane-local shuffle and five dword masks as
+    // Replicate the same lane-local shuffle and four qword masks as
     // the AVX2 path. Only the guarded self loop uses these registers.
     void emit_blend_setup(Inst* i) {
         at_addr(i->ops[0], GTmp, [&](const Mem& m) { a_.vmovdqu64_rm(ZMM16, m); });
         Reg masks = get_gpr(i->ops[1], GTmp);
-        for (int k = 0; k < 5; ++k)
-            a_.evex_rm(2, 1, 0x58, ZMM17 + k, 0, Mem{masks, NoReg, 1, 4 * k}, 2, false, 4);
+        for (int k = 0; k < 4; ++k)
+            a_.evex_rm(2, 1, 0x59, ZMM17 + k, 0, Mem{masks, NoReg, 1, 8 * k}, 2, true, 8);
     }
 
     void emit_blend(Inst* i) {
@@ -7306,7 +7306,6 @@ class FuncGen : public FuncAlloc<FuncGen> {
             a_.evex_rr(1, 1, 0xe4, pair, pair, ZMM16 + 4, 2); // vpmulhuw
         }
         a_.evex_rr(1, 1, 0x67, lo, lo, hi, 2); // vpackuswb
-        a_.evex_rr(1, 1, 0xeb, lo, lo, ZMM16 + 5, 2);
         at_addr(i->ops[2], GTmp, [&](const Mem& m) { a_.vmovdqu64_mr(m, Reg(lo)); });
     }
 
