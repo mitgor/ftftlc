@@ -546,7 +546,9 @@ def apple_release():
     subprocess.run([sys.executable, ROOT / "study/apple_packed/verify.py"], check=True)
     subprocess.run([sys.executable, ROOT / "study/apple_pair/verify.py"], check=True)
     subprocess.run([sys.executable, ROOT / "study/apple_release/verify.py"], check=True)
-    folder = ROOT / "study/apple_compress"
+    subprocess.run([sys.executable, ROOT / "study/apple_compress/verify.py"], check=True)
+    folder = ROOT / "study/apple_extended"
+    subprocess.run([sys.executable, folder / "chart.py"], check=True)
     subprocess.run([sys.executable, folder / "verify.py"], check=True)
     run = json.loads((folder / "run.json").read_text())
     rows, comparisons = {}, []
@@ -641,11 +643,11 @@ def main():
     lines = [
         "# Four compilers on two native hosts",
         "",
-        "[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_compress/run.json) · [Windows instruction traces](trace.json)",
+        "[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_extended/run.json) · [Windows instruction traces](trace.json)",
         "",
-        "The 15 workloads are unchanged. The Mac results use the [Apple ARM64 update](https://github.com/mitgor/ftftlc/commit/b9e6228). Windows uses [the x64 update](https://github.com/mitgor/ftftlc/commit/1c001ae) built after PR #15. The first ten tasks use one worker and the other five use separate C and C++ workers. All 15 Apple tasks ran alongside the PR #14 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_compress/README.md) includes the raw batches, timing including migrations, and the control build. All 15 Windows workloads were rerun on the Ryzen 9 9950X3D. The [x64 assembly study](../packed.md) explains the separate comparison with PR #15. The Ryzen selected the wide paths for Q8, Sobel and NGINX escaping. See the [Zen 5 run](#windows-zen-5-comparison) for architecture-specific Clang and GCC flags. See the [Q8 comparison](#windows-q8-instruction-sets) for alternative target flags.",
+        "The 15 workloads are unchanged. The Mac results use the [Apple ARM64 update](https://github.com/mitgor/ftftlc/commit/2dedd62f7bc7b2811d4a798c6adfd3908a9eebd6). Windows uses [the x64 update](https://github.com/mitgor/ftftlc/commit/1c001ae) built after PR #15. The first ten tasks use one worker and the other five use separate C and C++ workers. All 15 Apple tasks ran alongside the PR #16 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_extended/README.md) includes the raw batches, timing including migrations, and the control build. The Windows numbers come from the PR #16 run on the Ryzen 9 9950X3D. The [x64 assembly study](../packed.md) explains the separate comparison with PR #15. The Ryzen selected the wide paths for Q8, Sobel and NGINX escaping. See the [Zen 5 run](#windows-zen-5-comparison) for architecture-specific Clang and GCC flags. See the [Q8 comparison](#windows-q8-instruction-sets) for alternative target flags.",
         "",
-        "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple comparisons and raw batches](../../apple_compress/results.md) · [Final Apple rebuild](../../apple_compress/rebuild.json)",
+        "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple comparisons and raw batches](../../apple_extended/results.md) · [Final Apple rebuild](../../apple_extended/rebuild.json)",
         "",
         "Each result is a median per task at `-O3`. Bold marks the lowest unrounded median. Displayed values can tie after rounding. Small differences may reflect clock changes or scheduling. The charts use independent scales per workload and host.",
     ]
@@ -687,9 +689,9 @@ def main():
     lines += [
         "## Apple compiler change",
         "",
-        "The PR #14 and new FTFTLC workers ran on the same fixtures with FTLC, Clang and GCC. Negative changes indicate lower CPU time. The [Apple report](../../apple_compress/results.md) also includes timings with all migrations and a continuous Q8 control. High system load affects cycle counts and clock speed.",
+        "The PR #16 and new FTFTLC workers ran on the same fixtures with FTLC, Clang and GCC. Negative changes indicate lower CPU time. The [Apple report](../../apple_extended/results.md) includes all batches, even those with core migrations. The five processes ran concurrently, so CPU frequency and shared resources can affect the measurements.",
         "",
-        "| Workload | PR #14 µs | New µs | Change | PR #14 cycles | New cycles | PR #14 instructions | New instructions |",
+        "| Workload | PR #16 µs | New µs | Change | PR #16 cycles | New cycles | PR #16 instructions | New instructions |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
         *controls,
         "",

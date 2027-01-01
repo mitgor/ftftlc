@@ -1,14 +1,22 @@
 # Consumer and server CPU work
 
+## Current Apple Silicon results
+
+The [15-workload M4 Max run](../../study/apple_extended/results.md) measures these four kernels alongside eleven others. The [assembly study](../../study/apple_extended/README.md) covers the NEON blend and guarded lookup changes. The chart uses the standard suite’s concurrent workers and performance-core samples.
+
+![Apple M4 Max median CPU time for the four extended workloads](../../study/apple_extended/cpu.svg)
+
+## Original nine-workload study
+
 [All nine workloads](results/summary.md) · [Interactive dashboard](https://github.com/mitgor/ftftlc/raw/refs/heads/main/benchmarks/extended/results/dashboard.html) · [396 comparisons](results/suite.csv) · [CPU time by run order](results/timings.csv)
 
 Which operation is worth optimizing depends on how often it runs and whether it sits on a latency-sensitive path. The most useful consumer measurement is often time spent during an interaction or frame. For a service, start with CPU seconds per successful request at a specified load, then check throughput and high-percentile latency. A high-throughput implementation can still miss a response deadline.
 
 These four additions fill gaps in the [original five](../README.md). Each is a small C operation that fits on the same eleven targets. The choices draw on application benchmarks and fleet studies. They establish no universal ranking of CPU usage.
 
-![CPU time per task on Apple M4 Max](results/cpu.svg)
+[Original Apple M4 Max chart](results/cpu.svg)
 
-## Where CPU time went in this run
+### Where CPU time went in the original run
 
 **Consumer workloads.** Compositing shows the clearest optimization opportunity. On the M4 Max, Clang used 0.945 µs per 2,048 pixels against 2.769 µs for FTFTLC. The linked Clang loop used four-lane `mul.4s` and `mla.4s` instructions, while the FTFTLC loop used scalar `mul` and `madd`. That difference is consistent with the [hardware counters](results/suite.csv), about 18,991 versus 67,616 instructions per block. JSON scanning took 10.549 µs for Clang and 11.259 µs for FTFTLC.
 

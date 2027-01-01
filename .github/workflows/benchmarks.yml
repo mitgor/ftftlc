@@ -84,6 +84,12 @@ jobs:
       - run: python3 benchmarks/standard.py --smoke --labels ftftlc clang
       - run: python3 study/apple_release/check.py
       - run: python3 study/apple_probe/check.py
+      - name: Check RGBA tails, alignment and overlapping buffers
+        run: |
+          for opt in -O2 -O3 -Os; do
+            build/ftftlc "$opt" study/apple_extended/rgba.c -o build/rgba-check
+            ./build/rgba-check
+          done
       - name: Check decoding, overlap and probe wraparound
         env:
           FTLC_VERIFY_IR: "1"
