@@ -81,11 +81,20 @@ struct Dots {
         return true;
     }
 
-    bool bounded_by(i64 maximum) const {
+    bool bounded_by(i64 maximum, Block** reject = nullptr) const {
         if (c.bound->is_const()) return u32(c.bound->imm) <= maximum;
         return entry_decides(c.pre, true, [&](const Inst* g, bool taken) {
             if (g->op != (taken ? Op::Ule : Op::Ugt) || g->ops[0] != c.bound || !g->ops[1]->is_const()) return -1;
-            return u32(g->ops[1]->imm) <= maximum ? 1 : -1;
+            if (u32(g->ops[1]->imm) > maximum) return -1;
+            // Keep the successful path contiguous when the other edge
+            // is an empty block returning a value to a join.
+            if (reject && g->block && g->block->succs.size() == 2 &&
+                g->block->terminator()->op == Op::CondBr && g->block->terminator()->ops[0] == g) {
+                Block* other = g->block->succs[taken ? 1 : 0];
+                if (other->preds.size() == 1 && other->insts.size() == 1 && other->terminator()->op == Op::Br)
+                    *reject = other;
+            }
+            return 1;
         });
     }
 
@@ -160,14 +169,20 @@ struct Dots {
     // Enter with the first two A blocks already loaded. Alternate two
     // register groups so the next A load precedes the current B load.
     // The last pair must not fetch beyond this trip, even in cleanup.
-    Inst* stream_dots(IRBuilder& loop, Inst*& a, Inst*& b, Inst* x[2][4], bool more) const {
+    Inst* stream_dots(IRBuilder& loop, Inst*& a, Inst*& b, Inst* x[2][4], bool more, bool early_clear) const {
         Inst *y[4], *acc[4];
         Inst* lo = nullptr;
         for (int pair : {0, 1}) {
             if (!pair || more) load_four(loop, a, x[1 - pair]);
-            load_four(loop, b, y);
             int k = 2 * pair;
-            for (int i : {0, 1}) acc[k + i] = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
+            auto clear = [&] {
+                for (int i : {0, 1}) acc[k + i] = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
+            };
+            // In the eight-block tail, start the sums before the B reads.
+            // Keep consecutive load registers available in the full loop.
+            if (early_clear) clear();
+            load_four(loop, b, y);
+            if (!early_clear) clear();
             for (int h : {0, 1}) {
                 for (int i : {0, 1}) {
                     Inst*& sum = acc[k + i];
@@ -338,7 +353,7 @@ struct Dots {
         Inst *x[2][4], *results[4];
         load_four(ib, a, x[0]);
         for (int i = 0; i < count; i += 4)
-            results[i / 4] = stream_dots(ib, a, b, x, i + 4 < count);
+            results[i / 4] = stream_dots(ib, a, b, x, i + 4 < count, count == 8);
         for (int i = 0; i < count; i += 4)
             ib.store(Ty::V128, ib.offset(out, 4 * i), results[i / 4])->set_align(1);
     }
@@ -369,8 +384,8 @@ struct Dots {
                 b = merge.make(Op::Phi, Ty::I64, {b, pb});
                 out = merge.make(Op::Phi, Ty::I64, {out, po});
             }
-            // Exact quartets can skip both smaller tests.
-            if (n == 4) ib.branch(any(ib, 3), next, c.exit);
+            // Exit an exact group of eight or four before testing smaller groups.
+            if (n > 2) ib.branch(any(ib, n - 1), next, c.exit);
             else ib.branch(nullptr, next);
             entry = next;
         }
@@ -388,8 +403,9 @@ struct Dots {
         const bool small = !sad && stride == 32 && bounded_by(15);
         // Only grow the loop with a proven capacity and no dynamic
         // alias check. A rejected alias check must always stay scalar.
+        Block* reject = nullptr;
         const bool large = a64_tuned() && !sad && stride == 32 && capacity >= 64 && !bounded_by(31) &&
-                           bounded_by(min(capacity, i64{1} << 27));
+                           bounded_by(min(capacity, i64{1} << 27), &reject);
         const bool interleave_sad = a64_cortex_a76 && sad && stride == 256;
         const bool long_sad = interleave_sad && capacity >= 16 && !bounded_by(15) &&
                               bounded_by(min(capacity, i64{1} << 24));
@@ -415,6 +431,7 @@ struct Dots {
             IRBuilder test(f, c.pre), one(f, single);
             test.branch(test.cmp(Op::Eq, c.bound, test.constant(Ty::I32, 1)), single, head);
             single_dot(one);
+            if (reject && !f.profiled) reject->hint_cold = true;
 
             // The original entry guard excludes zero. For two or three
             // blocks, store the first pair without setting up a stream.

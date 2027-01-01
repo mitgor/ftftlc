@@ -21,8 +21,8 @@ if not __debug__ or sys.platform != "darwin":
     sys.exit("Run on Apple Silicon with assertions enabled")
 data = json.loads((OUT / "smoke.json").read_text())
 asm = inspect(data, "cpp")
-# Two planes per group, two groups of 16 results, then groups of eight and four.
-assert sum("ld1.16b" in s and s.endswith("#64") for s in asm.splitlines()) == 44
+# Both planes use LD1 in full groups and quartets. The eight uses LDP for B.
+assert sum("ld1.16b" in s and s.endswith("#64") for s in asm.splitlines()) == 40
 assert sum("st1.16b" in s and s.endswith("#64") for s in asm.splitlines()) == 2
 # Two dots per block in the main loop, 8+4+2+1 cleanup and direct pair and single.
 assert asm.count("sdot.4s") == 100
