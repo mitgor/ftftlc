@@ -49,9 +49,10 @@ for name, expected in (("full", 384), ("narrow", 0), ("sparse", 0)):
 
 with TemporaryDirectory() as tmp:
     edges = Path(tmp) / "edges.exe"
-    for level in ("-O2", "-O3", "-Os"):
-        sp.run([cc, level, "study/apple_groups/check.c", "-o", edges], check=True)
-        sp.run([edges], check=True, timeout=30)
+    for source in ("study/apple_groups/check.c", "study/windows/query_edges.c"):
+        for level in ("-O2", "-O3", "-Os"):
+            sp.run([cc, level, source, "-o", edges], check=True)
+            sp.run([edges], check=True, timeout=30)
 
     def output(compiler, level):
         exe = Path(tmp) / ("variants" + level + ".exe")

@@ -26,14 +26,19 @@ def summarize(data):
     }
     for name, digest in data["sources"].items():
         assert sha(HERE / name) == digest, name
-    manifest = json.loads((HERE.parent / "results/compute.json").read_text())
+    # This HTTP experiment used the PR #26 drivers. Pin their identities
+    # from 23298a1:study/windows/results/compute.json across suite reruns.
+    compilers = {
+        "ftftlc": "41277b64293cbfb4e4726f17bbb02ea38a0756a72068be7c25336fd0f55b88db",
+        "ftlc": "615cca9c5744792ecf2c5fa00f5432965ff235d240d0fbbf1d98393a693185d2",
+    }
     code = json.loads((HERE / "code.json").read_text())
     assert code["different_bytes"] == 270
     assert 0 <= code["first_offset"] <= code["last_offset"] < 644176
     for k in ("ftftlc", "ftlc"):
         assert code[k]["sha256"] == data["servers"][k]["sha256"]
         assert code[k]["text_bytes"] == 644176
-        assert data["compilers"][k] == manifest["compilers"][k]["sha256"]
+        assert data["compilers"][k] == compilers[k]
     expected = [
         (*case, label)
         for case in CASES

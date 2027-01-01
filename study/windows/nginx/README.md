@@ -27,7 +27,7 @@ Each workload visits all six launch orders of the three servers. Each launch has
 
 ## Reproduce
 
-From the repository root in PowerShell, use Windows Python 3.12 or later and the [Windows study toolchain](../README.md#reproduce). Keep Git line endings as LF for matching source hashes. Put the two compiler drivers in the paths below and use a new scratch directory. Clang builds only the load client.
+From the repository root in PowerShell, use Windows Python 3.12 or later and the [Windows study toolchain](../README.md#reproduce). Keep Git line endings as LF for matching source hashes. Use the [PR #26 compiler revision](https://github.com/mitgor/ftftlc/tree/7466b5d67e71593216b0e000468ec79d0c644744) and [original driver hashes](https://github.com/mitgor/ftftlc/blob/23298a1/study/windows/results/compute.json) for this historical run. Put the two compiler drivers in the paths below and use a new scratch directory. Clang builds only the load client.
 
 ```powershell
 $repo = (Get-Location).Path
