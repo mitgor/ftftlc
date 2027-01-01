@@ -91,8 +91,11 @@ awk '
     $2 == "cmp" && $3 ~ /^w[0-9]+,$/ && $4 == "#0x3" { short_test = NR; count = $3 }
     $2 == "b.ls" && short_test == NR - 1 { direct = substr($3, 3) }
     groups == 11 && direct && $1 ~ (direct "$") { short_pair = 1 }
-    groups == 9 && $2 == "tst" && $3 == count && $4 == "#0x7" { eight = NR }
-    groups == 9 && $2 == "b.eq" && eight == NR - 1 { exact = 1 }
+    (groups == 9 || groups == 10) && $2 == "tst" && $3 == count {
+        if (NR != store + 1 || $4 != (groups == 9 ? "#0x7" : "#0x3")) exit 1
+        check = NR
+    }
+    $2 == "b.eq" && check && check == NR - 1 { exact++ }
     groups >= 8 && $2 == "tbz" { tests[$4]++ }
     groups >= 8 && $2 == "tbnz" && $4 == "#0x0," { odd++ }
     $2 == "ld1.16b" && $NF == "#64" { reads++ }
@@ -103,7 +106,7 @@ awk '
         groups += 4
     }
     groups >= 8 && $2 == "ldp" && $3 ~ /^q/ {
-        if (groups == 8) paired++
+        paired++
         loads = (last_load == NR - 1 ? loads + 1 : 1)
         last_load = NR
     }
@@ -111,13 +114,15 @@ awk '
     $2 == "sdot.4s" { dots++ }
     dots && $2 == "addp.4s" { pairs++ }
     dots && $2 == "stp" && $3 ~ /^q/ {
-        if (groups != 8 || reads != 4 || paired != 8 || zeros != 8 || dots != 16 || pairs != 6) exit 1
-        reads = loads = zeros = dots = pairs = 0
+        if (groups != 8 || reads || paired != 16 || zeros != 8 || dots != 16 || pairs != 6) exit 1
+        store = NR
+        reads = paired = loads = zeros = dots = pairs = 0
         groups++
     }
     dots && $2 == "str" && $3 ~ /^q/ {
-        if (groups != 9 || reads != 4 || loads || zeros != 4 || dots != 8 || pairs != 3) exit 1
-        reads = zeros = dots = pairs = 0
+        if (groups != 9 || reads || paired != 8 || zeros != 4 || dots != 8 || pairs != 3) exit 1
+        store = NR
+        reads = paired = loads = zeros = dots = pairs = 0
         groups++
     }
     dots && $2 == "str" && $3 ~ /^d/ {
@@ -134,7 +139,7 @@ awk '
         if (++tail == 2) exit
     }
     END {
-        if (!exact || !short_pair || !tests["#0x3,"] || !tests["#0x2,"] || !tests["#0x1,"] ||
+        if (exact != 2 || !short_pair || !tests["#0x3,"] || !tests["#0x2,"] || !tests["#0x1,"] ||
             !odd || tail != 2) exit 1
     }
 ' "$dir/q8-schedule.s"

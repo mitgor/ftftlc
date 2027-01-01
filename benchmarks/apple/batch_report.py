@@ -234,7 +234,7 @@ def check_ahead(body):
     assert a != b and loads == [a] + [a, b] * 15 + [b]
 
 
-def check_middle(body, *, early_exit=False):
+def check_middle(body, *, early_exit=False, fixed=False):
     code = [line.split() for line in body]
     ops = [row[1] for row in code]
     count = code[0][2]
@@ -259,6 +259,36 @@ def check_middle(body, *, early_exit=False):
     tail = code[ops.index("b.ne") + 1 : pair]
     assert [row[3] for row in tail if row[1] == "tbz"] == ["#0x3,", "#0x2,", "#0x1,"]
     assert sum(row[1] == "sdot.4s" for row in tail) == 28
+    if fixed:
+        assert all(row[1] != "ld1.16b" for row in tail)
+        for bit, blocks in ((3, 8), (2, 4)):
+            start = next(
+                i for i, row in enumerate(tail)
+                if row[1:4] == ["tbz", count, f"#0x{bit},"]
+            )
+            end = next(i for i in range(start, len(tail)) if tail[i][1] == "tst")
+            group = [row[1] for row in tail[start + 1 : end]]
+            assert group.count("ldp") == 2 * blocks
+            assert group.count("sdot.4s") == 2 * blocks
+            assert group.count("addp.4s") == 3 * blocks // 4
+            assert "add" not in group and group[-1] == ("stp" if blocks == 8 else "str")
+            assert tail[end][2:] == [count, f"#0x{blocks - 1}"]
+            assert tail[end + 1][1:] == ["b.eq", code[2][-1]]
+            updates = tail[end + 2 : end + 5]
+            for row, stride in zip(updates, (32, 32, 4), strict=True):
+                assert row[1:] == ["add", row[2], row[2], f"#0x{blocks * stride:x}"]
+            # Each plane is addressed from the same base up to the last block.
+            for update in updates[:2]:
+                base = "[" + update[2].rstrip(",")
+                loads = [
+                    row[4:] for row in tail[start + 1 : end]
+                    if row[1] == "ldp" and row[4].rstrip(",]") == base
+                ]
+                assert loads == [[base + "]"]] + [
+                    [base + ",", f"#0x{32 * j:x}]"] for j in range(1, blocks)
+                ]
+            assert int(tail[start][-1], 16) == int(tail[end + 5][0], 16)
+        return
     assert sum(row[1] == "ld1.16b" for row in tail) == (8 if early_exit else 12)
     if early_exit:
         start = next(i for i, row in enumerate(tail) if row[1] == "tbz")
@@ -290,7 +320,23 @@ def check_wide(folder, data, focus):
     middle = focus == "q8-middle"
     ahead = focus == "q8-ahead"
     tail = focus == "q8-tail"
-    if tail:
+    eight = focus == "q8-eight"
+    if eight:
+        source = HERE / "q8-tail"
+        prior = json.loads((source / "run.json").read_text())
+        assert data["sources"] == prior["sources"]
+        assert data["compilers"]["previous"]["sha256"] == (
+            "2f95796657929ec79512023ddcd15da6ede2a4c72b8293adc4555c7a4d78de1f"
+        )
+        assert data["binaries"]["previous"]["cpp"] == (
+            "e1e9daa0e9e92682e40af2f6751a6c83da226eeb72d7fba469c2bf1bb6de6961"
+        )
+        for worker in ("native", "c"):
+            assert (
+                data["binaries"]["ftftlc"][worker]
+                == prior["binaries"]["ftftlc"][worker]
+            )
+    elif tail:
         source = HERE / "q8-middle"
         prior = json.loads((source / "run.json").read_text())
         assert data["sources"] == prior["sources"]
@@ -343,9 +389,9 @@ def check_wide(folder, data, focus):
         header, digest, *body = section.splitlines()
         assert header.startswith(f"; {label} |")
         assert digest == "; SHA-256 " + data["binaries"][label]["cpp"]
-        if tail and label == "ftftlc":
+        if (tail or eight) and label == "ftftlc":
             body = check_dispatch(body, 0)
-            check_middle(body, early_exit=True)
+            check_middle(body, early_exit=tail, fixed=eight)
         ops = [line.split()[1] for line in body if line.startswith("0")]
         if ahead and label == "ftftlc":
             check_ahead(body)
@@ -353,7 +399,7 @@ def check_wide(folder, data, focus):
             check_middle(body)
         start = "ld1.16b" if "ld1.16b" in ops else "ldp"
         loop = ops[ops.index(start) : ops.index("b.ne") + 1]
-        if (middle or tail) and label in ("ftftlc", "previous"):
+        if (middle or tail or eight) and label in ("ftftlc", "previous"):
             # Compare register assignments and operands up to the relocated back edge.
             timed = [
                 row.split()[1:] for row in body[ops.index(start) : ops.index("b.ne")]
@@ -370,7 +416,7 @@ def check_wide(folder, data, focus):
             assert loop.count("ld1.16b") == 32 and loop.count("st1.16b") == 2
     assert counts == {
         "ftftlc": 1248,
-        "previous": 1248 if ahead or middle or tail else 1576,
+        "previous": 1248 if ahead or middle or tail or eight else 1576,
         "clang": 2816,
         "gcc": 2816,
     }
@@ -381,6 +427,7 @@ def render(folder, archived, focus):
         "q8": ("Q8", "Q8 store scheduling"),
         "q8-loads": ("Q8", "Q8 loads and cleanup"),
         "q8-wide": ("Q8", "Q8 four-register transfers"),
+        "q8-eight": ("Q8", "Q8 fixed-offset loads"),
         "q8-tail": ("Q8", "Q8 eight- and 31-block paths"),
         "q8-middle": ("Q8", "Q8 short inputs and cleanup"),
         "q8-ahead": ("Q8", "Q8 single block and load order"),
@@ -391,7 +438,7 @@ def render(folder, archived, focus):
     data = json.loads((folder / "run.json").read_text())
     check_inputs(data, archived, focus=focus)
     wide = focus == "q8-wide"
-    cleanup = focus in ("q8-middle", "q8-tail")
+    cleanup = focus in ("q8-middle", "q8-tail", "q8-eight")
     lengths = focus.startswith("q8-")
     if lengths:
         if archived and focus != "q8-loads":
@@ -511,6 +558,13 @@ if __name__ == "__main__":
         "--local", action="store_true", help="summarize the local batch run"
     )
     studies = add_studies(parser)
+    studies.add_argument(
+        "--q8-eight",
+        action="store_const",
+        const="q8-eight",
+        dest="focus",
+        help="check the Q8 fixed-offset loads study",
+    )
     studies.add_argument(
         "--q8-tail",
         action="store_const",
