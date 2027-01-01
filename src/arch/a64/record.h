@@ -30,7 +30,7 @@ inline Inst* record_key(Block* pred, Inst* base, Inst* slot) {
 // gives the predictor a separate collision branch for each position.
 // Apple uses more branch sites but shorter constant-offset runs than
 // the A76. Keep both group sizes powers of two for the tail mask.
-constexpr int query_group = target_os_macos ? 32 : 16;
+constexpr int query_group = target_os_macos ? 64 : 16;
 inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, Block* end, Block* guard) {
     Vec<Block*> region = {head, entry, retry, end};
     if (guard) {
@@ -204,7 +204,7 @@ inline Inst* load_pair(Function& f, Inst* key, Inst* index) {
 // address. Prove the whole run is in range, but keep the original
 // termination test before every subsequent load. Near the end of the
 // table the masked loop takes one step and checks for room again.
-constexpr int probe_span = target_os_macos ? 6 : 18;
+constexpr int probe_span = target_os_macos ? 11 : 18;
 inline Block* linear_probes(Function& f, Block* entry, Block* loop, Block* end, Inst* base, u32 mask,
                             Inst* origin, Inst* slot, Inst* next, Inst* pair, Inst* selected) {
     Block *guard = f.new_block(), *step = f.new_block();
