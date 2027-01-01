@@ -567,8 +567,8 @@ struct Dots {
         Inst* rem = test.make(Op::And, Ty::I32, {c.bound, test.constant(Ty::I32, 15)});
         test.branch(test.cmp(Op::Eq, rem, test.constant(Ty::I32, 0)), c.exit, next);
 
-        // Test a full quartet first. Exact multiples finish at their
-        // store. Only a partial quartet needs to distinguish 1, 2 and 3.
+        // Test a full quartet first. Only the partial path needs
+        // to distinguish individual remainder lengths.
         for (int j = 16; j < 32; j += 4) {
             Block* partial = f.new_block();
             IRBuilder choose(f, next);
@@ -577,19 +577,22 @@ struct Dots {
             else {
                 Block* work = f.new_block();
                 next = f.new_block();
-                // Keep the middle quartets together on the wide path.
-                bool middle = j == 20;
-                partial->hint_cold = middle;
-                Inst* limit = choose.constant(Ty::I32, consumed + 4);
-                if (middle) choose.branch(choose.cmp(Op::Uge, rem, limit), work, partial);
-                else choose.branch(choose.cmp(Op::Ult, rem, limit), partial, work);
+                choose.branch(choose.cmp(Op::Ult, rem, choose.constant(Ty::I32, consumed + 4)), partial, work);
                 work->stream_vectors = true;
                 IRBuilder ib(f, work);
                 ib.store(Ty::V128, ib.offset(out, 4 * j), paired_dots(ib, a, b, j))->set_align(1);
-                ib.branch(ib.cmp(Op::Eq, rem, ib.constant(Ty::I32, consumed + 4)), c.exit, next);
+                // Fall straight through to the next range test after
+                // the first quartet. Only its partial path can end at four.
+                if (j == 16) ib.branch(nullptr, next);
+                else ib.branch(ib.cmp(Op::Eq, rem, ib.constant(Ty::I32, consumed + 4)), c.exit, next);
             }
 
             Block *one = f.new_block(), *pair = f.new_block(), *triple = f.new_block(), *more = f.new_block();
+            if (j == 20) {
+                IRBuilder finish(f, partial);
+                partial = f.new_block();
+                finish.branch(finish.cmp(Op::Eq, rem, finish.constant(Ty::I32, consumed)), c.exit, partial);
+            }
             IRBuilder check(f, partial), pick(f, more), single(f, one), two(f, pair), three(f, triple);
             if (j == 16) {
                 partial->align_loop32 = true;
