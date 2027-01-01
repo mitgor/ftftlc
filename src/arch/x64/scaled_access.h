@@ -14,7 +14,7 @@ inline bool narrow(Inst* i) {
     return i->op == Op::And && i->ops[1]->is_const() && i->ops[1]->imm >= 0;
 }
 
-constexpr int query_group = 16;
+constexpr int query_group = 32;
 
 // Recognize the address of either word in a pair of 32-bit entries.
 inline bool field(Inst* load, Inst* base, Inst* slot, bool payload) {
@@ -164,10 +164,62 @@ inline bool group_queries(Function& f, Block* head, Block* match, Block* entry,
     return true;
 }
 
+// When the full run fits, use displacement addressing for the next
+// records. The masked step handles the table boundary. Each key test
+// still precedes the following load, including the empty-slot check.
+constexpr int probe_span = 10;
+inline Block* linear_probes(Function& f, Block* entry, Block* loop, Block* test, Block* end,
+                            Inst* phi, Inst* next, Inst* pair, Inst* key, Inst* out) {
+    Block *guard = f.new_block(), *step = f.new_block();
+    guard->cold = true;
+    entry->succs.set(0, guard);
+    guard->preds = {entry, test};
+    IRBuilder ib(f, guard);
+    Inst* index = ib.make(Op::Phi, Ty::I32, {phi->ops[0], next});
+    Inst* limit = ib.constant(Ty::I32, next->ops[1]->imm - probe_span);
+    ib.end(ib.cmp(Op::Ugt, index, limit), loop, step);
+
+    Block* before = guard;
+    Inst* base = pair->ops[0]->ops[0];
+    for (int j = 1; j <= probe_span; ++j) {
+        Block* check = f.new_block();
+        step->cold = check->cold = true;
+        step->preds = {before};
+        check->preds = {step};
+        IRBuilder body(f, step), match(f, check);
+        Inst* wide = body.make(Op::ZExt, Ty::I64, {index});
+        Inst* bytes = body.make(Op::Shl, Ty::I64, {wide, body.constant(Ty::I64, 3)});
+        Inst* addr = body.make(Op::Add, Ty::I64, {base, bytes});
+        Inst* record = body.load(Ty::I64, Ty::I64, body.offset(addr, 8 * j));
+        record->set_align(8);
+        Inst* low = body.make(Op::Trunc, Ty::I32, {record});
+        body.end(body.cmp(Op::Ne, low, body.constant(Ty::I32, 0)), check, end);
+        for (Block* b : {step, check}) {
+            end->preds.push_back(b);
+            add_operand(out, record);
+        }
+        before = check;
+        step = j == probe_span ? guard : f.new_block();
+        match.end(match.cmp(Op::Ne, low, key), step, end);
+    }
+    guard->preds.push_back(before);
+    auto inc = IRBuilder(f).before_terminator(before);
+    add_operand(index, inc.make(Op::Add, Ty::I32, {index, inc.constant(Ty::I32, probe_span)}));
+    test->succs.set(0, guard);
+    loop->preds = {guard};
+    set_form(phi, Op::Copy, {index});
+    return guard;
+}
+
 inline void expand_queries(Function& f, Block* head, Block* match, Block* entry, Block* retry,
-                           Block* end, Inst* key, Inst* write, Inst* offset) {
+                           Block* end, Inst* key, Inst* write, Inst* offset, Block* guard) {
     Vec<Block*> region = {head, match, entry, retry, end};
-    for (Block* b = retry->succs[0]; b != retry; b = b->succs[0]) region.push_back(b);
+    Block* stop = guard ? guard : retry;
+    for (Block* b = retry->succs[0]; b != stop; b = b->succs[0]) region.push_back(b);
+    if (guard) {
+        region.push_back(guard);
+        for (Block* b = guard->succs[1]; b != guard; b = b->succs[0]) region.push_back(b);
+    }
     Block* last = end;
     Block* exit = end->succs[1];
     Vec<Block*> joins;
@@ -264,43 +316,48 @@ inline void group_retries(Function& f) {
         }
         // Position the retry path after the common payload access.
         pre->cold = loop->cold = test->cold = true;
-        // For a low-bit mask M, ((i & M) + j) & M == (i + j) & M.
-        // Use two retries per grouped query to bound code growth, four
-        // for independent probes in isolation. Keep every load
-        // behind the preceding sentinel and key checks. Sparse masks
-        // still need the serial recurrence.
-        Inst* inc = next->ops[0];
-        const bool independent = inc->block == loop && uses_in(f, inc) == 1 && is_pow2(next->ops[1]->imm + 1);
-        const int probes = independent ? (key ? 2 : 4) : 3;
-        for (int j = 1; j < probes; ++j) {
-            Block *copy = f.new_block(), *check = f.new_block();
-            copy->cold = check->cold = true;
-            ValueMap vm;
-            vm.set(phi, slot);
-            for (Inst* op : loop->insts)
-                if (op != phi) clone_mapped(f, op, copy, vm);
-            for (Inst* op : test->insts) clone_mapped(f, op, check, vm);
-            if (independent) {
-                Inst* sum = vm.get(inc);
-                sum->drop_ub_flags();
-                set_operand(sum, 0, phi);
-                set_operand(sum, 1, IRBuilder(f).entry_const(Ty::I32, j + 1));
+        Block* guard = nullptr;
+        if (pair && diff->ops[1] == key && next->ops[1]->imm >= probe_span) {
+            guard = linear_probes(f, pre, loop, test, end, phi, next, pair, key, out);
+        } else {
+            // For a low-bit mask M, ((i & M) + j) & M == (i + j) & M.
+            // Use two retries per grouped query to bound code growth, four
+            // for independent probes in isolation. Keep every load
+            // behind the preceding sentinel and key checks. Sparse masks
+            // still need the serial recurrence.
+            Inst* inc = next->ops[0];
+            const bool independent = inc->block == loop && uses_in(f, inc) == 1 && is_pow2(next->ops[1]->imm + 1);
+            const int probes = independent ? (key ? 2 : 4) : 3;
+            for (int j = 1; j < probes; ++j) {
+                Block *copy = f.new_block(), *check = f.new_block();
+                copy->cold = check->cold = true;
+                ValueMap vm;
+                vm.set(phi, slot);
+                for (Inst* op : loop->insts)
+                    if (op != phi) clone_mapped(f, op, copy, vm);
+                for (Inst* op : test->insts) clone_mapped(f, op, check, vm);
+                if (independent) {
+                    Inst* sum = vm.get(inc);
+                    sum->drop_ub_flags();
+                    set_operand(sum, 0, phi);
+                    set_operand(sum, 1, IRBuilder(f).entry_const(Ty::I32, j + 1));
+                }
+                copy->preds = {prev};
+                copy->succs = {check, end};
+                check->preds = {copy};
+                check->succs = {loop, end};
+                prev->succs.set(0, copy);
+                slot = vm.get(next);
+                for (Block* b : {copy, check}) {
+                    end->preds.push_back(b);
+                    add_operand(out, pair ? vm.get(pair) : slot);
+                }
+                prev = check;
             }
-            copy->preds = {prev};
-            copy->succs = {check, end};
-            check->preds = {copy};
-            check->succs = {loop, end};
-            prev->succs.set(0, copy);
-            slot = vm.get(next);
-            for (Block* b : {copy, check}) {
-                end->preds.push_back(b);
-                add_operand(out, pair ? vm.get(pair) : slot);
-            }
-            prev = check;
+            loop->preds.replace(test, prev);
+            set_operand(phi, 1, slot);
         }
-        loop->preds.replace(test, prev);
-        set_operand(phi, 1, slot);
-        if (key) expand_queries(f, key->block, cmp, pre, loop, end, key, write, offset);
+        if (key) expand_queries(f, key->block, cmp, pre, loop, end, key, write, offset, guard);
         f.cfg_changed();
         compute_rpo(f);
         compute_dominators(f);
