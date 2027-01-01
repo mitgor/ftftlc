@@ -8,9 +8,9 @@
 
 On the Pi running 64-bit Linux, on Apple Silicon macOS or on Linux x86-64, run `sh build.sh --rpi5` and then `build/ftftlc-rpi5 -O3 hello.c -o hello`. Run the resulting ARM64 Linux executable on the Pi. The [Cortex-A76 guide](study/rpi5/README.md) covers the native driver, NEON scheduling, feature overrides and all 15 correctness checks.
 
-On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC at `2370c13` had the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup was **1.86×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload.
+On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC at `4e449ba` had the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup was **1.86×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload.
 
-In the [paired comparison](study/rpi5/results/latest/summary.md#effect-of-the-cortex-a76-optimizations), lookup took 7.43% less CPU time than the pushed build. All eleven [Q8 lengths from 20 through 30 blocks](study/rpi5/results/latest/summary.md#q8-recovery-at-20-to-30-blocks) beat both previous workers. At 29 blocks, median cycles per call fell from 68.60 to 64.93. Full-size histogram, SAD and Q8 times changed by less than 0.4%. The [Cortex-A76 guide](study/rpi5/README.md#grouped-lookup-and-q8-remainders) covers the input-dependent results.
+The [paired run](study/rpi5/results/latest/summary.md#effect-of-the-cortex-a76-optimizations) showed 0.85% fewer cycles for lookup and 0.41% fewer for full-size block SAD. On [four-bin inputs](study/rpi5/results/latest/summary.md#four-bin-histogram-and-full-size-sad), histogram fell from 25,353 to 4,269 cycles per call. [Three-block Q8](study/rpi5/results/latest/summary.md#q8-triples-and-other-block-counts) returned from 14 to 13 cycles. The [Cortex-A76 guide](study/rpi5/README.md#four-bin-histograms-and-short-q8) covers the other input sizes and tradeoffs.
 
 ## Standard native benchmarks
 
