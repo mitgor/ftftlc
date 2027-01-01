@@ -391,6 +391,9 @@ struct Dots {
         Block* current = wide;
         for (int j = 0; j < maximum; j += 8) {
             IRBuilder ib(f, current);
+            // Keep the loads and independent differences interleaved
+            // once the plane offsets exceed the paired-load range.
+            current->stream_vectors = true;
             Inst* x = j ? sad_four(ib, src, other, j, ones) : first;
             Inst* y = sad_four(ib, src, other, j + 4, ones, j == 0);
             ib.store(Ty::V128, ib.offset(dst, 4 * j), x)->set_align(1);
