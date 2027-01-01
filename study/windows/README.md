@@ -2,7 +2,7 @@
 
 [Results](results/summary.md) · [CPU chart](results/cpu_us.svg) · [Instruction chart](results/instructions.svg) · [CSV](results/native.csv) · [Windows samples](results/windows.json) · [Instruction estimates](results/trace.json) · [Apple measurements](../apple_groups/README.md)
 
-The [x64 assembly study](blend.md) explains how AVX2 processes eight RGBA pixels at once and how four independent offsets shorten a collision chain. All 15 workloads ran at plain `-O3` on a Ryzen 9 9950X3D. A [separate comparison with PR #17](results/summary.md#windows-compositing-and-lookup) measures compositing and three table occupancies. The [clean rebuild](results/rebuild.json) verified the hashes of all three FTFTLC workers. Its short samples are excluded from the tables.
+The [x64 assembly study](blend.md) explains how paired AVX-512BW vectors process 32 RGBA pixels per trip, when the AVX2 path runs and how 16 queries share a loop test. All 15 workloads ran at plain `-O3` on a Ryzen 9 9950X3D. A [separate comparison with PR #19](results/summary.md#windows-compositing-and-lookup) measures compositing and three table occupancies. The [clean rebuild](results/rebuild.json) verified the hashes of all three FTFTLC workers. Its short samples are excluded from the tables.
 
 The [PR #16 study](packed.md) covers Q8, Sobel and NGINX escaping. Its C and C++ worker hashes still match this run. The [AVX2 study](simd.md) describes the fallback used on processors without AVX-VNNI. The [original study](bytes.md) covers header hashing and block SAD.
 
@@ -183,7 +183,7 @@ Follow the [Apple build, timing and control steps](../apple_groups/README.md#mea
 
 ### Windows
 
-Use the same generated `build/codec.c` and `build/native10/fixtures` as on macOS. Put the pinned upstream bootstrap at `ftlc.exe` in the scratch checkout and unpack the exact toolchains in the paths described above. The controller expects the new driver at the checkout root. To reproduce the two-worker control, first build [PR #17](https://github.com/mitgor/ftftlc/tree/a2e6789) in a separate checkout with the same bootstrap. Save its driver here as `build/before17.exe`.
+Use the same generated `build/codec.c` and `build/native10/fixtures` as on macOS. Put the pinned upstream bootstrap at `ftlc.exe` in the scratch checkout and unpack the exact toolchains in the paths described above. The controller expects the new driver at the checkout root. To reproduce the two-worker control, first build [PR #19](https://github.com/mitgor/ftftlc/tree/4c81ec8) in a separate checkout with the same bootstrap. Save its driver here as `build/before19.exe`.
 
 ```powershell
 ./build-windows.ps1 -Bootstrap ./ftlc.exe -Compile @('-O3','study/windows/verify.c','-o','build/verify.exe')
@@ -198,8 +198,9 @@ python study/cycles/measure.py --labels ftftlc ftlc clang gcc --names lookup dec
 python study/cycles/trace_windows.py
 python benchmarks/standard.py --names q8 sobel sad nginx_hash nginx_escape
 python study/windows/trace_compute.py
-./build/before17.exe -O3 -Ibuild benchmarks/native10/worker.c -o build/cycles/baseline.exe
+./build/before19.exe -O3 -Ibuild benchmarks/native10/worker.c -o build/cycles/baseline.exe
 python study/windows/blend_control.py
+python study/windows/repeat.py
 foreach ($opt in '-O2','-O3','-Os') {
     ./build/ftftlc.exe $opt study/apple_extended/rgba.c -o build/rgba.exe
     ./build/rgba.exe
@@ -215,8 +216,10 @@ The [regression test](verify.c) covers heap lengths around the cutoff, overlappi
 
 To repeat the historical sensitivity runs, use the [0.2 procedure](https://github.com/mitgor/ftftlc/blob/v0.2.0/study/windows/README.md#reproduce). For the separate lookup and decimal timing comparison, compile the unchanged worker at `-O3 -Ibuild` with the Windows driver from [PR #4](https://github.com/mitgor/ftftlc/tree/f771bcd) into `build/cycles/baseline.exe`. Run `python study/windows/control.py`. The script requires the previous worker digest. It compares two processes, so compare those medians within the control run.
 
+The [timing repeat](repeat.py) reuses the measured executables. It repeats every case with relative median absolute deviation above 5% for any compiler. The original measurements remain in the charts.
+
 The [validation notes](blend.md#validation) give the expected hash for the binary output. For the rebuild check, repeat the bootstrap and smoke command in a fresh checkout with the same fixtures. Compare the three worker hashes and compiler hash with the timed manifests. The [PR #16 instructions](https://github.com/mitgor/ftftlc/blob/a2e6789/study/windows/README.md#reproduce) reproduce the historical byte loop, AVX2, Zen 5 and Q8 runs.
 
 ### Offline report
 
-Run `python3 study/windows/publish.py` to verify the committed results. To update the Windows results, copy `windows.json`, `trace.json` and `blend-control.json` from `build/cycles` and `compute-trace.json` from `build/standard` into `study/windows/results`. Save `build/standard/run.json` there as `compute.json` and the clean rebuild's `build/standard/smoke.json` as `rebuild.json`. Refresh the [assembly excerpts](blend.asm) from the measured ten-task binaries, including the control. Preserve the earlier comparisons and their original manifests. Run `python3 study/windows/publish.py --write` to regenerate the charts, tables, CSV and root tables.
+Run `python3 study/windows/publish.py` to verify the committed results. To update the Windows results, copy `windows.json`, `trace.json`, `repeat.json` and `blend-control.json` from `build/cycles` and `compute-trace.json` from `build/standard` into `study/windows/results`. Save `build/standard/run.json` there as `compute.json` and the clean rebuild's `build/standard/smoke.json` as `rebuild.json`. The release smoke manifests are `release.json` for Windows and `release-macos.json` for macOS, each from `python3 benchmarks/standard.py --smoke --labels ftftlc` on the integrated branch. Refresh the [assembly excerpts](blend.asm) from the measured ten-task binaries, including the control. Preserve the earlier comparisons and their original manifests. Run `python3 study/windows/publish.py --write` to regenerate the charts, tables, CSV and root tables.
