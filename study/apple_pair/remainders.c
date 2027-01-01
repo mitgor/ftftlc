@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <stdio.h>
 typedef uint32_t U;
-enum { blocks = 101, gap = 32 * blocks + 13 };
+enum { blocks = 257, gap = 32 * blocks + 13 };
 static unsigned char input[gap + blocks * 32];
 static U output[blocks + 1];
 

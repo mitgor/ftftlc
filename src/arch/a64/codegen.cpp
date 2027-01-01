@@ -250,6 +250,12 @@ class FuncGen : public FuncAlloc<FuncGen> {
         auto hint = [&](Inst* o, i32 r) {
             if (!folded(o->id) && intervals_[o->id].fixed_hint < 0) intervals_[o->id].fixed_hint = i8(r);
         };
+        // A consecutive result group can use ST1. The allocator may
+        // ignore the hints, so check the physical registers at emission.
+        if (i->block->stream_vectors && i->op == Op::Store && i->mem == Ty::V128) {
+            auto [base, off] = split_address(i->ops[0]);
+            if (off >= 0 && !(off & 15)) hint(i->ops[1], V + i32((off / 16) % 4));
+        }
         if (i->op == Op::Ret)
             for (usize k = 0; k < i->ops.size() && k < 2; ++k) hint(i->ops[k], result_reg(i->ops[0], k ? i->ops[1] : nullptr));
         if (i->op == Op::Call) {
@@ -597,6 +603,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         };
         Vec<u8> taken;
         for (Block* b : f_.blocks) {
+            if (b->stream_vectors) continue; // Keep four accesses next to their pointer update.
             Vec<Inst*>& v = b->insts;
             if (std::ranges::count_if(v, [](const Inst* i) { return i->op == Op::Load || i->op == Op::Store; }) < 2) continue;
             taken.assign(v.size(), 0);
@@ -1035,6 +1042,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         constexpr usize reach = 12;
         refresh_uses();
         for (Block* b : f_.blocks) {
+            if (b->stream_vectors) continue; // Keep four accesses next to their pointer update.
             Vec<Inst*>& v = b->insts;
             bool moved = false;
             for (usize k = 0; k + 2 < v.size(); ++k) {
@@ -1869,6 +1877,21 @@ class FuncGen : public FuncAlloc<FuncGen> {
         if ((!down && (w & 0xFFC00000) != 0x91000000) || (w & 31) != base || (w >> 5 & 31) != base || !k || k > (down ? 256u : 255u)) return false;
         a_.set(p, ldst_pre(size, opc, fp, rt, base, down ? -i32(k) : i32(k)));
         last_ = {p, size, opc, rt, base, down ? -i32(k) : i32(k), fp, 0};
+        return true;
+    }
+    // LDP/STP at offsets 0 and 32 followed by ADD Xn, Xn, #64.
+    // Replace only adjacent pairs in this block, without changing
+    // register order, access width or the final pointer value.
+    bool stream_four(u32 base) {
+        if (base == SP || block_start_ == SIZE_MAX || a_.pos() < block_start_ + 8) return false;
+        usize at = a_.pos() - 8;
+        u32 first = a_.at(at), rt = first & 31;
+        bool load = (first >> 22) & 1;
+        if (rt > 28 || first != ldstp_q(load, 2, rt, rt + 1, base, 0) ||
+            a_.at(at + 4) != ldstp_q(load, 2, rt + 2, rt + 3, base, 32)) return false;
+        a_.set(at, ldst1_four_post(load, rt, base));
+        a_.code.pop_back();
+        last_.at = SIZE_MAX;
         return true;
     }
     void mem_access(u32 size, u32 opc, bool fp, u32 rt, u32 base, i64 off) {
@@ -2790,6 +2813,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     u64 a = u64(neg ? -v : v);
                     bool hi = a >= 4096;
                     u32 imm = u32(hi ? a >> 12 : a);
+                    if (sf && v == 64 && rx == d && i->block->stream_vectors && stream_four(d)) return done(i, d);
                     a_.ins(neg ? sub_imm(sf, d, rx, imm, hi) : add_imm(sf, d, rx, imm, hi));
                     return done(i, d);
                 }

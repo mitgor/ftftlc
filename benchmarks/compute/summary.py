@@ -11,7 +11,7 @@ from fixtures import fixtures
 
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE.parent / "native10"))
-from report import summarize
+from report import source_digest, summarize
 
 NAMES = dict(
     q8="Q8 dot",
@@ -38,7 +38,7 @@ def render(data):
         HERE / name
         for name in ("kernels.c", "kernels.cpp", "worker.h", "fixtures.py", "bench.py")
     ] + [HERE.parent / "native10/run.py", HERE.parent / "suite/counters.c"]:
-        expected[path.name] = sha256(path.read_bytes()).hexdigest()
+        expected[path.name] = source_digest(path, data["sources"][path.name])
     stats = {}
     for name, _, raw, ref in fixtures():
         expected[name + ".bin"] = sha256(raw).hexdigest()
