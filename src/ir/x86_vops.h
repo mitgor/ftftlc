@@ -10,6 +10,9 @@
 
 namespace Ftl::IR {
 
+// Late VMem reduction. Low 32 bits hold the signed second-plane displacement.
+constexpr i64 x86_vmem_dot8 = 1LL << 60;
+
 constexpr i64 vop_map_shift = 8, vop_prefix_shift = 10, vop_has_imm = 1 << 12, vop_ext_form = 1 << 13,
               vop_unary = 1 << 14, vop_l256 = 1 << 15, vop_imm_shift = 16, vop_ext_shift = 24, vop_w = 1 << 28,
               vop_d256 = 1 << 29, vop_x256 = 1LL << 30, vop_y256 = 1LL << 31, vop_rev = 1LL << 32,

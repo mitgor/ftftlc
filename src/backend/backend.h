@@ -13,6 +13,7 @@ struct CodegenOptions {
     const char* input = nullptr;
     bool optimize = false;
     bool dispatch_avx_vnni = false;
+    bool dispatch_zmm_dots = false;
     bool pie = false;
     u64 isa = 0;
     bool debug = false;

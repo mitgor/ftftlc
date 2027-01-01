@@ -40,24 +40,38 @@ with TemporaryDirectory() as work:
         Path("study/apple_neon/windows.c"),
         Path("study/windows/signed_dot.c"),
         Path("study/windows/packed_edges.c"),
+        Path("study/apple_pair/remainders.c"),
     ):
         check_outputs(tmp, source)
-    for name, token in [("signed_dot", "vpmaddubsw"), ("escape_bounds", "0x55555555")]:
+    for name, token in [
+        ("signed_dot", "vpmaddubsw"),
+        ("dot_bounds", "vpdpbusd"),
+        ("escape_bounds", "0x55555555"),
+    ]:
         exe = tmp / (name + ".exe")
         compile_one(cc, "-O3", f"study/windows/{name}.c", exe)
         sp.run([exe], check=True, timeout=30, stdout=sp.DEVNULL)
         dis = sp.check_output([objdump, "-d", "--no-show-raw-insn", exe], text=True)
         if token not in dis:
             raise RuntimeError(f"{name} missed the optimized path")
-        if name == "signed_dot":
+        if name in ("signed_dot", "dot_bounds"):
             assert "vpdpbusd" in dis and "cpuid" in dis
+            assert "xgetbv" in dis and "%zmm" in dis
+            for opt in (
+                "-mno-avx512f", "-mno-avx512vnni", "-mno-avx512vl", "-mno-avx512bw"
+            ):
+                vex = tmp / "vex.exe"
+                sp.run([cc, "-O3", opt, f"study/windows/{name}.c", "-o", vex], check=True)
+                asm = sp.check_output([objdump, "-d", "--no-show-raw-insn", vex], text=True)
+                assert "vpdpbusd" in asm and "%zmm" not in asm
+                assert sp.check_output([vex], timeout=30) == sp.check_output([exe], timeout=30)
             fallback = tmp / "avx2.exe"
             sp.run(
                 [
                     cc,
                     "-O3",
                     "-mno-avxvnni",
-                    "study/windows/signed_dot.c",
+                    f"study/windows/{name}.c",
                     "-o",
                     fallback,
                 ],
@@ -100,10 +114,12 @@ with TemporaryDirectory() as work:
         if lang == "cpp":
             lines = asm.splitlines()
             dots = [j for j, line in enumerate(lines) if "vpdpbusd" in line]
-            assert len(dots) == 4
+            assert len(dots) == 8
+            assert sum("%zmm" in lines[j] for j in dots) == 4
+            assert sum("%ymm" in lines[j] for j in dots) == 4
             for j in dots:
                 # The correction must feed the destructive dot product
-                # directly, without a move through a temporary YMM.
+                # directly, without a move through a temporary register.
                 assert "vpmaddwd" in lines[j - 1]
                 assert lines[j - 1].split()[-1] == lines[j].split()[-1]
         print("PASS", lang, "assembly")
