@@ -150,6 +150,7 @@ RUNS = {
     RESULTS / "quartets": ["varints", "lookup", "histogram", "sad", "q8"],
     RESULTS / "linear": ["varints", "lookup", "histogram", "sad", "q8"],
     RESULTS / "early": ["varints", "lookup", "histogram", "sad", "q8"],
+    RESULTS / "batched": ["varints", "lookup", "histogram", "sad", "q8"],
     RESULTS / "latest": ["varints", "lookup", "histogram", "sad", "q8"],
 }
 
@@ -182,6 +183,9 @@ def tuned_comparison(paired, names, directory):
             "[Earlier lookup, histogram and SAD experiment](../lookup/summary.md)"
         )
     elif directory == RESULTS / "latest":
+        section = "lookup-hashes-short-histograms-and-vector-tails"
+        previous = "[Previous results for batched lookup and vector histograms](../batched/summary.md)"
+    elif directory == RESULTS / "batched":
         section = "batched-lookup-and-vector-histograms"
         previous = "[Previous results for Q8 early loads and SAD layout](../early/summary.md)"
     elif directory == RESULTS / "early":
@@ -304,28 +308,35 @@ def regression_checks(path):
     show_instructions = path.parent in runs_since("linear")
     if show_instructions:
         if __package__:
-            from .probe import OCCUPANCIES, SAD_CHECKS
+            from .probe import OCCUPANCIES, SAD_CHECKS, SHORT_HISTOGRAMS
         else:
-            from probe import OCCUPANCIES, SAD_CHECKS
+            from probe import OCCUPANCIES, SAD_CHECKS, SHORT_HISTOGRAMS
         if path.parent == RESULTS / "linear":
             earlier, pushed, end, folder = "b4b19df", "19a13c8", "fd882e2", "quartets"
         elif path.parent == RESULTS / "early":
             earlier, pushed, end, folder = "19a13c8", "513a923", "d815bc9", "linear"
-        else:
+        elif path.parent == RESULTS / "batched":
             earlier, pushed, end, folder = "513a923", "c484305", "227fc00", "early"
-        if path.parent != RESULTS / "latest":
+        else:
+            earlier, pushed, end, folder = "c484305", "4f48d06", "37459f6", "batched"
+        if path.parent == RESULTS / "batched":
+            sad_lengths = (1, 2, 3, 4, 6, 7, 8, 13, 16, 17, 18, 24, 29, 32)
+        elif path.parent != RESULTS / "latest":
             sad_lengths = (2, 3, 4, 6, 7, 13, 17, 18, 24, 29, 32)
         else:
             sad_lengths = SAD_CHECKS
         title = "Dense lookup, histogram and SAD"
         cases = [(f"lookup-{n}", f"Lookup, {n} slots occupied") for n in OCCUPANCIES]
-        if path.parent == RESULTS / "latest":
+        if path.parent in runs_since("batched"):
             cases.append(("1", "Single-bin histogram"))
         if path.parent != RESULTS / "linear":
             cases.append(("2", "Two-bin histogram"))
         cases += [("4", "Four-bin histogram"), ("8", "Eight-bin histogram")]
-        if path.parent == RESULTS / "latest":
+        if path.parent in runs_since("batched"):
             cases.append(("16", "Sixteen-bin histogram"))
+        if path.parent == RESULTS / "latest":
+            cases += [(f"histogram-{words}-{bins}", f"Histogram, {words} words, {bins} bins")
+                      for words, bins in SHORT_HISTOGRAMS]
         cases += [(f"sad-{n}", f"SAD, {n} blocks") for n in sad_lengths]
     else:
         earlier, pushed, end, folder = "088fad4", "b4b19df", "4e449ba", "groups"
@@ -360,6 +371,9 @@ The [three-way trials](regressions.csv) rotated the starting position over 15 ro
 
 def lookup_recovery(path):
     if path.parent == RESULTS / "latest":
+        earlier, start, end, folder = "c484305", "4f48d06", "37459f6", "batched"
+        title = "Lookup across three builds"
+    elif path.parent == RESULTS / "batched":
         earlier, start, end, folder = "513a923", "c484305", "227fc00", "early"
         title = "Lookup across three builds"
     elif path.parent == RESULTS / "early":
@@ -460,7 +474,7 @@ def short_histograms(path):
     with path.open() as stream:
         rows = list(csv.DictReader(stream))
     bins = (256, 8, 4, 2, 1) if path.parent in runs_since("quartets") else (256, 8, 2, 1)
-    if path.parent == RESULTS / "latest":
+    if path.parent in runs_since("batched"):
         bins = (256, 16, 8, 4, 2, 1)
     assert len(rows) == len(HISTOGRAM_WORDS) * len(bins) * 2 * 8
     table = []
@@ -628,12 +642,15 @@ def boundary_trials(path):
             from probe import Q8_BOUNDARIES
         heading = "Q8 short inputs and wide loop remainders"
         duration = 180
-        if path.parent != RESULTS / "latest":
+        if path.parent == RESULTS / "batched":
+            Q8_BOUNDARIES = (*range(1, 34), 256)
+        elif path.parent != RESULTS / "latest":
             Q8_BOUNDARIES = (*range(1, 9), *range(13, 18), *range(20, 34), 256)
         earlier, start, folder = {
             "linear": ("b4b19df", "19a13c8", "quartets"),
             "early": ("19a13c8", "513a923", "linear"),
-            "latest": ("513a923", "c484305", "early"),
+            "batched": ("513a923", "c484305", "early"),
+            "latest": ("c484305", "4f48d06", "batched"),
         }[path.parent.name]
         trials = (("q8", Q8_BOUNDARIES, earlier),)
         note = (
@@ -714,12 +731,17 @@ The [follow-up](boundaries.csv) ran the earlier, starting and optimized workers 
 def core_trials(path, name="q8"):
     with path.open() as stream:
         rows = list(csv.DictReader(stream))
-    if path.parent == RESULTS / "latest":
+    if path.parent in runs_since("batched"):
         if __package__:
             from .probe import PINNED, Q8_REPEAT, SAD_PINNED
         else:
             from probe import PINNED, Q8_REPEAT, SAD_PINNED
-        lengths, revision = (SAD_PINNED if name == "sad" else PINNED), "513a923"
+        revision = "c484305"
+        if path.parent == RESULTS / "batched":
+            revision = "513a923"
+            SAD_PINNED = (1, 2, 3, 4, 17, 24, 32)
+            Q8_REPEAT = (19, 20, 23, 24)
+        lengths = SAD_PINNED if name == "sad" else PINNED
         if path.name == "repeat.csv":
             lengths = Q8_REPEAT
     elif path.parent == RESULTS / "early":
@@ -764,6 +786,8 @@ def core_trials(path, name="q8"):
             )
     heading = "Q8 repeat at 21 and 27 blocks" if path.name == "repeat.csv" else f"{name.upper()} on individual cores"
     if path.name == "repeat.csv" and path.parent == RESULTS / "latest":
+        heading = "Q8 repeat at 22, 25 and 26 blocks"
+    elif path.name == "repeat.csv" and path.parent == RESULTS / "batched":
         heading = "Q8 repeat at 19, 20, 23 and 24 blocks"
     elif path.name == "repeat.csv" and path.parent == RESULTS / "early":
         heading = "Q8 repeat at 4, 7 and 20 blocks"
@@ -800,12 +824,13 @@ def render(directory):
             "quartets": ("b4b19df", "4e449ba"),
             "linear": ("19a13c8", "fd882e2"),
             "early": ("513a923", "d815bc9"),
-            "latest": ("c484305", "227fc00"),
+            "batched": ("c484305", "227fc00"),
+            "latest": ("4f48d06", "37459f6"),
         }[directory.name]
         comparison += f"""
 
 The starting compiler was built from `{start}` on main. The optimized compiler was built from `{end}`. The native Pi build and the cross-build produced identical benchmark executables for all three workers. The timing comparisons use the same benchmark sources, fixtures and compiler options."""
-        if directory in runs_since("linear"):
+        if directory.name in ("linear", "early", "batched"):
             initial = load(directory / "initial.json", NAMES, COMPILERS)
             boundary_trials(directory / "initial-q8.csv")
             for key in ("cpu", "os", "flags", "sources", "workers"):
@@ -815,8 +840,8 @@ The starting compiler was built from `{start}` on main. The optimized compiler w
             before, after = initial["binaries"]["ftftlc"], suite["binaries"]["ftftlc"]
             assert before["native"] == after["native"]
             assert before["cpp"] != after["cpp"]
-            assert (before["c"] != after["c"]) == (directory == RESULTS / "latest")
-            if directory == RESULTS / "latest":
+            assert (before["c"] != after["c"]) == (directory == RESULTS / "batched")
+            if directory == RESULTS / "batched":
                 regression_checks(directory / "initial-regressions.csv")
                 comparison += f"""
 
@@ -872,7 +897,8 @@ The 71 lengths above compare against the pushed build. The [previous four-way ru
     if directory == RESULTS / "alignment":
         comparison += "\n\n" + length_trials(directory / "recovery.csv", both=True)
         comparison += "\n\n" + varint_recovery(directory, suite, paired)
-    if directory in (RESULTS / "short", RESULTS / "alignment", RESULTS / "halves", RESULTS / "groups", RESULTS / "latest"):
+    if directory in (RESULTS / "short", RESULTS / "alignment", RESULTS / "halves", RESULTS / "groups",
+                     RESULTS / "batched", RESULTS / "latest"):
         merged = json.loads((directory / "merged.json").read_text())
         assert merged["smoke"]
         for key in ("cpu", "os", "flags", "sources", "workers", "binaries"):
@@ -882,6 +908,10 @@ The 71 lengths above compare against the pushed build. The [previous four-way ru
                 result = merged["results"][name][label]
                 assert 0 <= result["max_error"] <= (1e-6 if name == "fluid" else 0)
     if directory == RESULTS / "latest":
+        comparison += """
+
+After the sustained measurements, the [native smoke test](merged.json) checked all 15 workloads at `55660fa` with the Apple and Windows updates through `23298a1`. Both the native compiler and the macOS cross-build reproduced every timed worker byte for byte. The comparisons exclude smoke timings."""
+    if directory == RESULTS / "batched":
         comparison += """
 
 After the sustained measurements, a [native smoke test](merged.json) checked all 15 workloads at `f0eaa03`, including the Windows changes through `79b7e52`. The native and cross-built compilers reproduced all three timed executables byte for byte. The tables exclude smoke timings."""
