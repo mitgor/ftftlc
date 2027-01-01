@@ -130,17 +130,17 @@ awk '
     $2 == "b.eq" && check && check == NR - 1 { exact++ }
     groups >= 8 && $2 == "tbz" { tests[$4]++ }
     groups >= 8 && $2 == "tbnz" && $4 == "#0x0," { odd++ }
-    !groups && $2 == "tbnz" && $3 == count && $4 == "#0x4," { entry = substr($5, 3) }
-    entry && $1 ~ (entry "$") {
-        if ($2 != "ld1.16b" || $NF != "#64") exit 1
-        preload = 1
-        next
-    }
-    preload && !join && $2 == "b" { join = substr($3, 3) }
-    join && $1 ~ (join "$") {
-        if (groups != 4 || NR != midpoint + 1) exit 1
-        joined = 1
-    }
+    # The first read supplies both the loop and the peeled group.
+    !groups && shared && $2 == "ld1.16b" && !preload { preload = NR; preload_regs = $3 $4 $5 $6 $7 $8 $9 }
+    preload && NR == preload + 1 && $2 == "sub" && $NF == "#0x10" { left = $3 }
+    left && NR == preload + 2 && $2 == "cbnz" && $3 == left { enter = substr($NF, 3) }
+    enter && !groups && $2 == "b" { peeled = substr($NF, 3) }
+    enter && $1 ~ (enter "$") && $2 == "mov" { setup = NR }
+    setup && NR == setup + 2 && $2 == "ld1.16b" { loop = $1 }
+    !groups && reads == 15 && $2 == "ld1.16b" && preload_regs == ($3 $4 $5 $6 $7 $8 $9) { carry = 1 }
+    groups == 4 && NR == midpoint + 1 && $2 == "sub" && $3 == left && $4 == left && $NF == "#0x10" { dec = NR }
+    dec && NR == dec + 1 && $2 == "cbnz" && $3 == left && loop ~ (substr($NF, 3) "$") { back = NR }
+    back && $1 ~ (peeled "$") && $2 == "ld1.16b" && groups == 4 && !reads { joined = 1 }
     $2 == "ld1.16b" && $NF == "#64" { reads++ }
     $2 == "st1.16b" && $NF == "#64" {
         # The full entry carries one read across the first store.
@@ -188,7 +188,7 @@ awk '
         if (++tail == 2) exit
     }
     END {
-        if (!common || !joined || !complete || exact != 2 || !short_pair || !tests["#0x3,"] || !tests["#0x2,"] || !tests["#0x1,"] ||
+        if (!common || !carry || !joined || !complete || exact != 2 || !short_pair || !tests["#0x3,"] || !tests["#0x2,"] || !tests["#0x1,"] ||
             !odd || tail != 2) exit 1
     }
 ' "$dir/q8-schedule.s"
