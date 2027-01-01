@@ -1,6 +1,6 @@
 # Q8 eight-block CPU time on Apple M4 Max
 
-[All 15 results](results.md) · [Rotating worker order](results.md#rotating-worker-order) · [Three generations](results.md#three-ftftlc-generations) · [Disassembly](loops.asm)
+[Original 15 workloads](results.md) · [Integrated rerun](merged/results.md) · [Rotating worker order](results.md#rotating-worker-order) · [Three generations](results.md#three-ftftlc-generations) · [Disassembly](loops.asm)
 
 The [prior schedule](../q8-pairs/README.md) reduced cycles at eight blocks but increased median process CPU time by 0.09% against its control. Starting six blocks from the second input first recovered that loss. In four additional rounds, median CPU time fell **0.84% against prior main** and cycles fell **0.77%**. FTFTLC beat prior main in 39 of 40 synchronized CPU-time samples and all 40 cycle samples. Against Clang and GCC it won every sample on both metrics.
 
@@ -19,6 +19,14 @@ The [three-generation run](results.md#three-ftftlc-generations) compared both si
 At **31 blocks**, the four-round CPU-time median was 0.01% higher than prior main. It remained 2.02% below Clang and 2.86% below GCC. The [initial prefix test](results.md#q8-by-block-count) showed a 0.09% reduction against prior main. At **256 blocks**, the standard run was 4.27% ahead of Clang and 4.46% ahead of GCC on CPU time. Against prior main the median rose 0.21% in the suite and 0.31% in the [unfiltered control](results.md#continuous-q8-control). It fell 0.27% in the prefix test and changed by less than 0.01% in the three-generation test. Cycles in those four comparisons stayed within 0.13% of prior main.
 
 Only the 256-block row is part of the standard suite. FTFTLC had the lowest median CPU time, cycles and retired instructions against FTLC, Clang and GCC on [all 15 workloads](results.md). The short rows pool 40 sample averages per worker. Compare within each row because frequency and system load varied between runs.
+
+## Integrated rerun
+
+The [merge build](https://github.com/mitgor/ftftlc/commit/91347f9b8dd0cdee0c1619add270f178e7de82a4) also includes the [lookup and compositing changes](../../../study/apple_wide/README.md). The C and C++ workers, including the Q8 binary, match the original run byte for byte. The native worker for the first ten workloads matches the lookup study. Both runs use the same controls, inputs and flags. Compare Q8 against the control in its own run because the CPU clock varied.
+
+FTFTLC led FTLC, Clang and GCC in median process CPU time, cycles and instructions on all 15 workloads again. The 750 samples retained 313,390 of 522,857 batches. Performance cores retired 99.961% of the included instructions.
+
+The [integrated standard test](merged/results.md#paired-q8-cpu-time-in-ns-per-call) measured **115.64 ns** for 256 blocks against 115.63 ns for prior main, 121.01 ns for Clang and 120.61 ns for GCC. That is 0.01% above prior main and 4.44% and 4.12% below Clang and GCC respectively. Cycle counts were 345.20, 345.15, 361.00 and 360.06 in the same order.
 
 ## Eight-block load order
 
@@ -84,3 +92,5 @@ otool -tvV build/standard/cpp/ftftlc
 ```
 
 Local results go to `build/standard/batches/`. The older worker uses the same output filename as the previous study so the Mach-O identifier and signature match. On any host run `python3 benchmarks/apple/batch_report.py --q8-short-loads` to verify the archived assembly, hashes, batches and tables.
+
+To repeat the integrated measurements in a fresh worktree at `91347f9`, build the same `b4b19df` control, run `sh build-macos.sh` and `python3 study/prepare.py`, then repeat the smoke command and `python3 benchmarks/apple/batches.py` above. The archive check verifies both standard runs and compares their worker hashes.

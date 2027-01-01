@@ -18,17 +18,19 @@ The [standard suite](benchmarks/README.md#standard-native-suite) runs **15 workl
 
 ### Apple M4 Max Q8 scheduling
 
-In the [latest Apple run](benchmarks/apple/q8-pairs/results.md), FTFTLC used less median process CPU time, fewer cycles and fewer retired instructions than FTLC, Apple Clang and GCC on **all 15 workloads**. Performance cores retired 99.953% of the included instructions.
+[Starting six blocks from the second input early](benchmarks/apple/q8-short-loads/README.md#eight-block-load-order) fixed the previous eight-block CPU-time regression. In [four rounds with rotating worker order](benchmarks/apple/q8-short-loads/results.md#rotating-worker-order), median CPU time fell **0.84%** and cycles fell **0.77%** against prior main. CPU-time savings grew from 2.79% to 3.60% against Clang and from 5.00% to 5.80% against GCC.
 
-| Q8 blocks | FTFTLC cycles | Prior FTFTLC cycles | Apple Clang cycles | GCC cycles |
+| Q8 blocks | FTFTLC ns | Prior FTFTLC ns | Apple Clang ns | GCC ns |
 |---|---:|---:|---:|---:|
-| 8 | **11.387** | 11.422 | 11.647 | 12.031 |
-| 31 | **42.427** | 42.713 | 43.445 | 43.803 |
-| 256 (standard) | 346.47 | 346.35 | 362.41 | 361.41 |
+| 8 | **3.478** | 3.507 | 3.608 | 3.692 |
+| 31 | **13.431** | 13.430 | 13.708 | 13.826 |
+| 256 (standard) | **115.64** | 115.63 | 121.01 | 120.61 |
 
-At eight and 31 blocks, [mixing streaming and paired loads](benchmarks/apple/q8-pairs/README.md) widened the cycle lead over Clang and GCC in a [four-round comparison](benchmarks/apple/q8-pairs/results.md#rotating-worker-order). At 31 blocks, median CPU time fell 1.26% against prior main. At eight blocks, cycles fell 0.31% but CPU time rose 0.09%. The unchanged 256-block loop took 117.72 ns per call, 4.98% less than Clang and 4.54% less than GCC.
+The 31- and 256-block paths retained their previous loop instructions. Their CPU times were within 0.02% of prior main in these comparisons. The short rows use 40 samples per compiler. The 256-block row uses ten samples from the [integrated 15-workload run](benchmarks/apple/q8-short-loads/merged/results.md). The [separate Q8 study](benchmarks/apple/q8-short-loads/results.md) isolates the change from the lookup and compositing work.
 
-The [0.4.0 control](study/windows/results/release-macos.json) and [current Apple build](https://github.com/mitgor/ftftlc/commit/ebb4856fc572233397c0f1375a5fed0f84f1cc8e) include the same Q8 schedule. The [earlier comparison with PR #18](study/apple_groups/results.md) remains available.
+In the integrated run FTFTLC recorded the lowest median process CPU time, cycles and retired instructions on **all 15 workloads** against FTLC, Apple Clang and GCC. Performance cores retired 99.961% of included instructions.
+
+The [0.4.0 control](study/windows/results/release-macos.json) and [Apple build compared with 0.4.0](https://github.com/mitgor/ftftlc/commit/ebb4856fc572233397c0f1375a5fed0f84f1cc8e) include the same Q8 schedule. The [earlier comparison with PR #18](study/apple_groups/results.md) remains available.
 
 ## All 15 workloads on Windows and Apple Silicon
 

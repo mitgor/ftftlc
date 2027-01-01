@@ -694,6 +694,86 @@ def check_wide(folder, data, focus):
     }
 
 
+def standard_rows(folder, data, study, focus, title, notes):
+    assert (
+        tuple(data["fields"]) == FIELDS
+        and "benchmarks/apple/batches.py" in data["sources"]
+    )
+    stats, samples, unfiltered = {}, [], {}
+    for name in NAMES:
+        unfiltered[name] = verify_task(folder, data, name)
+        stats[name] = {k: summarize(data, name, k) for k in LABELS}
+        for item in data["results"][name].values():
+            samples.extend(item["samples"])
+    attempted = sum(s["attempted"] for s in samples)
+    accepted = sum(s["accepted"] for s in samples)
+    minimum = min(100 * s["p_instructions"] / s["instructions"] for s in samples)
+    share = (
+        100
+        * sum(s["p_instructions"] for s in samples)
+        / sum(s["instructions"] for s in samples)
+    )
+    lines = [
+        f"# {data['cpu']} performance cores · {study}",
+        "",
+        f"[Method and assembly]({notes}) · [Sample counters and hashes](run.json)"
+        if notes
+        else "[Samples](run.json)",
+        "",
+        (
+            f"The {len(samples)} samples include {accepted:,} of {attempted:,} timed batches. "
+            f"Every included batch ran at least 99% of its instructions on P cores. "
+            f"The lowest share in a two-second sample was {minimum:.3f}% and the combined share was {share:.3f}%."
+        ),
+    ]
+    output = tables(lines, stats, focus)
+    extra = paired_rows(data, unfiltered[focus], focus, title)
+    return output, extra
+
+
+def finish_report(data, output, extra):
+    extra.extend(
+        [
+            "",
+            "## Batches retained (%)",
+            "",
+            "The workload links contain the complete compressed JSON records in chronological order.",
+            "",
+            HEADER,
+            RULE,
+        ]
+    )
+    for name in NAMES:
+        cells = []
+        for label in LABELS:
+            rows = data["results"][name][label]["samples"]
+            ratio = sum(s["accepted"] for s in rows) / sum(s["attempted"] for s in rows)
+            cells.append(f"{ratio * 100:.1f}")
+        extra.append(f"| [{NAMES[name]}]({name}.json.gz) | " + " | ".join(cells) + " |")
+    return output + "\n".join(extra) + "\n"
+
+
+def integrated_report(folder):
+    # The merge also picked up the lookup and compositing changes. Only
+    # the native worker differs from the original Q8 comparison.
+    study = json.loads((folder.parent / "run.json").read_text())
+    wide = json.loads((HERE.parents[1] / "study/apple_wide/run.json").read_text())
+    data = json.loads((folder / "run.json").read_text())
+    check_inputs(data, True, focus="q8-short-loads")
+    for key in ("cpu", "os", "flags", "workers", "sources"):
+        assert data[key] == study[key]
+    expected = study["binaries"]
+    expected["ftftlc"]["native"] = wide["binaries"]["ftftlc"]["native"]
+    assert data["binaries"] == expected
+    for label in LABELS:
+        if label != "ftftlc":
+            assert data["compilers"][label] == study["compilers"][label]
+    output, extra = standard_rows(
+        folder, data, "Q8 after integration", "q8", "Q8", "../README.md"
+    )
+    return finish_report(data, output, extra)
+
+
 def render(folder, archived, focus):
     title, study = {
         "q8": ("Q8", "Q8 store scheduling"),
@@ -764,39 +844,9 @@ def render(folder, archived, focus):
             for item in result.values():
                 assert item["max_error"] <= (1e-6 if name == "fluid" else 0)
         assert all(data["sources"][k] == v for k, v in rebuild["sources"].items())
-    assert (
-        tuple(data["fields"]) == FIELDS
-        and "benchmarks/apple/batches.py" in data["sources"]
+    output, extra = standard_rows(
+        folder, data, study, focus, title, "README.md" if archived else None
     )
-    stats, samples, unfiltered = {}, [], {}
-    for name in NAMES:
-        unfiltered[name] = verify_task(folder, data, name)
-        stats[name] = {k: summarize(data, name, k) for k in LABELS}
-        for item in data["results"][name].values():
-            samples.extend(item["samples"])
-    attempted = sum(s["attempted"] for s in samples)
-    accepted = sum(s["accepted"] for s in samples)
-    minimum = min(100 * s["p_instructions"] / s["instructions"] for s in samples)
-    share = (
-        100
-        * sum(s["p_instructions"] for s in samples)
-        / sum(s["instructions"] for s in samples)
-    )
-    lines = [
-        f"# {data['cpu']} performance cores · {study}",
-        "",
-        "[Method and assembly](README.md) · [Sample counters and hashes](run.json)"
-        if archived
-        else "[Samples](run.json)",
-        "",
-        (
-            f"The {len(samples)} samples include {accepted:,} of {attempted:,} timed batches. "
-            f"Every included batch ran at least 99% of its instructions on P cores. "
-            f"The lowest share in a two-second sample was {minimum:.3f}% and the combined share was {share:.3f}%."
-        ),
-    ]
-    output = tables(lines, stats, focus)
-    extra = paired_rows(data, unfiltered[focus], focus, title)
     if archived or (folder / "control.json").exists():
         extra.extend(control_rows(folder, data, focus, title, archived))
     if lengths:
@@ -811,25 +861,7 @@ def render(folder, archived, focus):
         extra.extend(rotation_rows(folder, data))
     if archived and wide:
         extra.extend(gzip_repeat(folder, rebuild))
-    extra.extend(
-        [
-            "",
-            "## Batches retained (%)",
-            "",
-            "The workload links contain the complete compressed JSON records in chronological order.",
-            "",
-            HEADER,
-            RULE,
-        ]
-    )
-    for name in NAMES:
-        cells = []
-        for label in LABELS:
-            rows = data["results"][name][label]["samples"]
-            ratio = sum(s["accepted"] for s in rows) / sum(s["attempted"] for s in rows)
-            cells.append(f"{ratio * 100:.1f}")
-        extra.append(f"| [{NAMES[name]}]({name}.json.gz) | " + " | ".join(cells) + " |")
-    return output + "\n".join(extra) + "\n"
+    return finish_report(data, output, extra)
 
 
 if __name__ == "__main__":
@@ -920,9 +952,12 @@ if __name__ == "__main__":
         if args.local
         else HERE / ("hash" if args.focus == "nginx_hash" else args.focus)
     )
-    output = render(folder, not args.local, args.focus)
-    path = folder / "results.md"
-    if args.write or args.local:
-        path.write_text(output)
-    else:
-        assert path.read_text() == output
+    reports = {folder: render(folder, not args.local, args.focus)}
+    if not args.local and args.focus == "q8-short-loads":
+        reports[folder / "merged"] = integrated_report(folder / "merged")
+    for directory, output in reports.items():
+        path = directory / "results.md"
+        if args.write or args.local:
+            path.write_text(output)
+        else:
+            assert path.read_text() == output, path
