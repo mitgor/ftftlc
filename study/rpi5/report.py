@@ -140,11 +140,12 @@ RUNS = {
     RESULTS / "lookup": ["lookup", "histogram", "sad"],
     RESULTS / "blend": ["heapsort", "composite", "varints", "fluid"],
     RESULTS / "recovery": ["lookup", "histogram", "heapsort", "sad"],
+    RESULTS / "blocks": ["lookup", "histogram", "sad", "q8"],
     RESULTS / "latest": ["lookup", "histogram", "sad", "q8"],
 }
 
 
-def tuned_comparison(paired, names):
+def tuned_comparison(paired, names, directory):
     changes = []
     separated = 0
     for name in names:
@@ -165,6 +166,9 @@ def tuned_comparison(paired, names):
         previous = (
             "[Earlier lookup, histogram and SAD experiment](../lookup/summary.md)"
         )
+    elif directory == RESULTS / "latest":
+        section = "short-inputs-and-cortex-a76-scheduling"
+        previous = "[Earlier block scheduling and short-input regressions](../blocks/summary.md)"
     elif "q8" in names:
         section = "lookup-histogram-sad-and-q8-dot"
         previous = "[Earlier lookup recovery and loop scheduling](../recovery/summary.md)"
@@ -257,20 +261,22 @@ These [short trials](histogram.csv) restrict each input byte to its low bits to 
 The adaptive loop samples the first 16 bytes. It can choose a slower schedule if the start of the buffer is unrepresentative. {note} count every byte."""
 
 
-def length_trials(path):
+def length_trials(path, recovery=False):
     if __package__:
-        from .probe import LENGTHS
+        from .probe import LENGTHS, REGRESSIONS
     else:
-        from probe import LENGTHS
+        from probe import LENGTHS, REGRESSIONS
 
     with path.open() as stream:
         rows = list(csv.DictReader(stream))
-    assert len(rows) == 16 * sum(map(len, LENGTHS.values()))
+    sizes_by_name = REGRESSIONS if recovery else LENGTHS
+    baseline = "original" if recovery else "previous"
+    assert len(rows) == 16 * sum(map(len, sizes_by_name.values()))
     lines = []
-    for name, sizes in LENGTHS.items():
+    for name, sizes in sizes_by_name.items():
         for n in sizes:
             pair = []
-            for label in ("previous", "ftftlc"):
+            for label in (baseline, "ftftlc"):
                 samples = [
                     r for r in rows
                     if r["workload"] == name and int(r["blocks"]) == n
@@ -283,6 +289,14 @@ def length_trials(path):
             change = round(100 * (new / old - 1), 1)
             delta = f"{change:+.1f}%" if change else "0.0%"
             lines.append(f"| {NAMES[name]} | {n} | {old:.1f} | {new:.1f} | {delta} |")
+    if recovery:
+        return f"""## Short inputs against the pre-regression build
+
+The [additional trials](recovery.csv) cover every length that took more cycles in the [earlier comparison](../blocks/summary.md#effect-of-block-count). The C and C++ workers from `7744d4a` matched the SHA-256 hashes in the [earlier run](../blocks/control.json). Each cell gives median user cycles per call across eight alternating rounds on the same board. These trials ran separately from the length sweep above.
+
+| Workload | Blocks | Pre-regression | Optimized | Change |
+|---|---:|---:|---:|---:|
+{chr(10).join(lines)}"""
     return f"""## Effect of block count
 
 The [length trials](lengths.csv) kept both input planes intact and varied the number of requested results. Each worker verified the matching prefix of the reference. Values are median user cycles per call across eight alternating rounds, including dispatch and loop setup. Negative changes mean fewer cycles. The standard suite measures 32 SAD and 256 Q8 blocks.
@@ -292,6 +306,36 @@ The [length trials](lengths.csv) kept both input planes intact and varied the nu
 {chr(10).join(lines)}"""
 
 
+def other_workloads(directory, suite, paired):
+    names = ("varints", "decimal", "heapsort")
+    earlier = load(RESULTS / "blocks/final.json", NAMES, COMPILERS)
+    assert earlier["sources"] == suite["sources"]
+    extra = load(directory / "extra.json", names, ["ftftlc", "previous"])
+    check_control(suite, extra, names)
+    assert extra["compilers"] == paired["compilers"]
+    assert extra["binaries"]["previous"]["native"] == paired["binaries"]["previous"]["native"]
+    rows = []
+    for name in names:
+        old, new, start, end = (
+            median(per_call(data["results"][name][label])) / 1000
+            for data, label in (
+                (earlier, "ftftlc"), (suite, "ftftlc"),
+                (extra, "previous"), (extra, "ftftlc"),
+            )
+        )
+        rows.append(
+            f"| {NAMES[name]} | {old:.4f} → {new:.4f} | {100 * (new / old - 1):+.1f}% "
+            f"| {start:.4f} → {end:.4f} | {100 * (end / start - 1):+.2f}% |"
+        )
+    return f"""## Other changes since the previous report
+
+Three other workloads took over 3% more CPU time than in the [previous four-compiler run](../blocks/summary.md). The first comparison spans separate runs and intervening commits. The [additional paired run](extra.json) compares only the starting checkout and this optimization on the same board. All values are median CPU microseconds per call.
+
+| Workload | Earlier → current suite | Change | Starting → optimized pair | Change |
+|---|---:|---:|---:|---:|
+{chr(10).join(rows)}"""
+
+
 def render(directory):
     follow_up = directory != RESULTS
     suite = load(directory / "final.json", NAMES, COMPILERS)
@@ -299,16 +343,26 @@ def render(directory):
     paired = load(directory / "control.json", names, ["ftftlc", "previous"])
     check_control(suite, paired, names)
     comparison = (
-        tuned_comparison(paired, names) if follow_up else heap_comparison(suite, paired)
+        tuned_comparison(paired, names, directory)
+        if follow_up
+        else heap_comparison(suite, paired)
     )
-    if directory == RESULTS / "latest":
+    if directory in (RESULTS / "blocks", RESULTS / "latest"):
         assert set(paired["binaries"]["previous"]) == {"native", "c", "cpp"}
-        comparison += """
+        start, end = (
+            ("7744d4a", "6af77b5")
+            if directory == RESULTS / "blocks"
+            else ("3d0c618", "c29a8c4")
+        )
+        comparison += f"""
 
-The starting compiler was built from `7744d4a` on main. The optimized compiler was built from `6af77b5`. The native Pi build and the cross-build produced identical benchmark executables for all three workers. The timing comparisons use the same benchmark sources, fixtures and compiler options."""
+The starting compiler was built from `{start}` on main. The optimized compiler was built from `{end}`. The native Pi build and the cross-build produced identical benchmark executables for all three workers. The timing comparisons use the same benchmark sources, fixtures and compiler options."""
         comparison += "\n\n" + counter_trials(directory / "probes.csv", names)
         comparison += "\n\n" + histogram_trials(directory / "histogram.csv", latest=True)
         comparison += "\n\n" + length_trials(directory / "lengths.csv")
+    if directory == RESULTS / "latest":
+        comparison += "\n\n" + length_trials(directory / "recovery.csv", recovery=True)
+        comparison += "\n\n" + other_workloads(directory, suite, paired)
     if directory == RESULTS / "recovery":
         regression = load(RESULTS / "blend/final.json", NAMES, COMPILERS)
         earlier = load(RESULTS / "lookup/final.json", NAMES, COMPILERS)

@@ -1,8 +1,11 @@
 """Short alternating PMU trials. Run after the paired comparison in README.md."""
 
+import argparse
 from contextlib import ExitStack, contextmanager
 import csv
 import ctypes
+import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -91,7 +94,7 @@ def worker(path, data, expected):
                 raise RuntimeError(f"{path} exited with an error")
 
 
-def trial(name, bins=None, blocks=None):
+def trial(name, bins=None, blocks=None, original=None):
     data = (ROOT / "fixtures" / (name + ".bin")).read_bytes()
     expected = (ROOT / "fixtures" / (name + ".ref")).read_bytes()
     if blocks is not None:
@@ -107,14 +110,21 @@ def trial(name, bins=None, blocks=None):
         data = data[:8] + body + data[-64:]
         expected = struct.pack("<256I", *(body.count(i) for i in range(256)))
     folder = ROOT / {"q8": "cpp", "sad": "c"}.get(name, "native")
-    rows = {label: [] for label in LABELS}
+    paths = {label: folder / label for label in LABELS}
+    if original is not None:
+        paths = {
+            "original": original / folder.name / "previous",
+            "ftftlc": paths["ftftlc"],
+        }
+    rows = {label: [] for label in paths}
     with ExitStack() as stack:
         measure = {
-            label: stack.enter_context(worker(folder / label, data, expected))
-            for label in LABELS
+            label: stack.enter_context(worker(path, data, expected))
+            for label, path in paths.items()
         }
+        order = tuple(paths)
         for i in range(8):
-            for label in LABELS[::-1] if i % 2 else LABELS:
+            for label in order[::-1] if i % 2 else order:
                 rows[label].append(measure[label]())
     for label, samples in rows.items():
         for i, sample in enumerate(samples, 1):
@@ -126,12 +136,40 @@ LENGTHS = {
     "q8": (1, 2, 3, 4, 8, 15, 16, 17, 31, 32, 33, 64, 128, 255, 256),
 }
 
+# All positive cycle deltas in results/blocks/summary.md.
+REGRESSIONS = {"sad": (1, 3, 8), "q8": (1, 16, 17, 33)}
+
+
+def sweep(path, lengths, original=None):
+    with path.open("w") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(["blocks", "workload", "compiler", "sample", "cpu_ns", *EVENTS])
+        for name, sizes in lengths.items():
+            for n in sizes:
+                for row in trial(name, blocks=n, original=original):
+                    writer.writerow([n, *row])
+
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--original",
+        type=Path,
+        help="directory with the saved pre-regression c/previous and cpp/previous workers",
+    )
+    args = parser.parse_args()
     if sys.platform != "linux" or platform.machine() != "aarch64":
         raise SystemExit("Run on 64-bit ARM Linux")
     dest = Path("build/rpi5-probes")
     dest.mkdir(exist_ok=True)
+    if args.original:
+        control = Path(__file__).parent / "results/blocks/control.json"
+        hashes = json.loads(control.read_text())["binaries"]["previous"]
+        for lang in ("c", "cpp"):
+            path = args.original / lang / "previous"
+            if hashlib.sha256(path.read_bytes()).hexdigest() != hashes[lang]:
+                raise ValueError(f"{path} does not match the pre-regression binary")
+        sweep(dest / "recovery.csv", REGRESSIONS, args.original)
     with (dest / "probes.csv").open("w") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(["workload", "compiler", "sample", "cpu_ns", *EVENTS])
@@ -142,13 +180,7 @@ def main():
         writer.writerow(["active_bins", "schedule", "sample", "cpu_ns", *EVENTS])
         for bins in (256, 128, 64, 32, 16, 8, 4, 2, 1):
             writer.writerows(trial("histogram", bins))
-    with (dest / "lengths.csv").open("w") as stream:
-        writer = csv.writer(stream, lineterminator="\n")
-        writer.writerow(["blocks", "workload", "compiler", "sample", "cpu_ns", *EVENTS])
-        for name, sizes in LENGTHS.items():
-            for n in sizes:
-                for row in trial(name, blocks=n):
-                    writer.writerow([n, *row])
+    sweep(dest / "lengths.csv", LENGTHS)
 
 
 if __name__ == "__main__":
