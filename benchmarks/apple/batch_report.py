@@ -9,7 +9,7 @@ from statistics import median
 from batches import DEST, FIELDS, NAMES, combine, run
 from publish import HEADER, HERE, LABELS, RULE, check_inputs, summarize, tables
 from q8_control import SCHEDULES, add_studies, by_length
-from q8_lengths import CLEANUP, COMPILERS, GENERATIONS, LENGTHS, prefixes
+from q8_lengths import CLEANUP, COMPILERS, GENERATIONS, LENGTHS, PAIRS, prefixes
 
 
 def verify_task(folder, data, name, labels=LABELS):
@@ -178,6 +178,51 @@ def length_rows(folder, data, *, cleanup=False):
     return lines
 
 
+def rotation_rows(folder, data):
+    folder = folder / "pairs"
+    extra = json.loads((folder / "run.json").read_text())
+    assert extra["binaries"] == {k: data["binaries"][k]["cpp"] for k in COMPILERS}
+    assert extra["inputs"] == {
+        f"q8_{n}": [run.sha(raw), run.sha(ref)]
+        for n, raw, ref in prefixes(data)
+        if n in PAIRS
+    }
+    rounds = range(len(COMPILERS))
+    keys = {f"q8_{n}_{i}" for i in rounds for n in PAIRS}
+    assert keys == set(extra["results"]) == set(extra["batches"])
+    lines = [
+        "",
+        "## Rotating worker order",
+        "",
+        "Four [additional rounds](pairs/run.json) rotate submission order. "
+        "Each round has ten synchronized samples per worker. The combined "
+        "rows use all 40 sample averages for each length and compiler.",
+        "",
+        "| Blocks | First submitted | Median per call | FTFTLC | Prior FTFTLC | Clang | GCC |",
+        "|---:|---|---|---:|---:|---:|---:|",
+    ]
+    def append_medians(label, samples):
+        for metric, unit in (("cpu_ns", "CPU ns"), ("cycles", "Cycles")):
+            cells = [
+                median(r[metric] / r["repeats"] for r in samples[k]) for k in COMPILERS
+            ]
+            lines.append(f"| {label} | {unit} | " + " | ".join(f"{v:.4f}" for v in cells) + " |")
+
+    for n in PAIRS:
+        combined = {k: [] for k in COMPILERS}
+        for i in rounds:
+            key = f"q8_{n}_{i}"
+            result = extra["results"][key]
+            assert tuple(result) == COMPILERS[i:] + COMPILERS[:i]
+            verify_task(folder, extra, key, COMPILERS)
+            samples = {k: result[k]["samples"] for k in COMPILERS}
+            for k in COMPILERS:
+                combined[k].extend(samples[k])
+            append_medians(f"[{n}](pairs/{key}.json.gz) | {COMPILERS[i]}", samples)
+        append_medians(f"{n} | All orders", combined)
+    return lines
+
+
 def generation_rows(folder, data, archived, baseline):
     folder = folder / "generations"
     extra = json.loads((folder / "run.json").read_text())
@@ -194,8 +239,11 @@ def generation_rows(folder, data, archived, baseline):
     }
     assert inputs == extra["inputs"]
     assert set(extra["results"]) == set(extra["batches"]) == set(inputs)
-    change = "streamed remainder" if baseline == "q8-31" else "fixed offsets"
-    description = "the streamed remainder" if baseline == "q8-31" else "the fixed-offset change"
+    change, description = {
+        "q8-eight": ("fixed offsets", "the fixed-offset change"),
+        "q8-31": ("streamed remainder", "the streamed remainder"),
+        "q8-throughput": ("midpoint preload", "the midpoint preload"),
+    }[baseline]
     lines = [
         "",
         "## Three FTFTLC generations",
@@ -272,7 +320,7 @@ def check_ahead(body):
     assert a != b and loads == [a] + [a, b] * 15 + [b]
 
 
-def check_longest(tail, count, exit_address):
+def check_longest(tail, count, exit_address, carry):
     # The full-loop exit precedes the new test. Short inputs jump
     # directly to the fixed-offset cleanup after that test.
     assert tail[1][1:] == ["b.hs", exit_address]
@@ -283,14 +331,20 @@ def check_longest(tail, count, exit_address):
     group = tail[start:]
     ops = [row[1] for row in group]
     end = ops.index("stp")
-    assert ops[:end].count("ld1.16b") == 12
+    assert ops[:end].count("ld1.16b") == (14 if carry else 12)
     assert ops[:end].count("sdot.4s") == 24 and ops[:end].count("addp.4s") == 9
     loads = [row[-2] for row in group if row[1] == "ld1.16b" and row[-1] == "#64"]
     a, b = loads[0], loads[2]
-    assert a != b and loads == [a] + [a, b] * 5 + [b]
+    assert a != b and loads == [a] + [a, b] * (6 if carry else 5) + [b]
+    if carry:
+        assert ops[end - 3 : end] == ["ldp", "ld1.16b", "ldp"]
+        assert [row[-1] for row in group if row[1] == "ldp"] == [a[:-1], b[:-1]]
+        base = group[end][-1][:-1] + ","
+        assert group[-4][3:] == [base, "#0x30]"]
+        assert group[-2][3:] == [base, "#0x38]"]
     assert ops[end:] == (
-        ["stp", "str", "add"]
-        + 6 * ["ldp"]
+        ["stp", "str"]
+        + ([] if carry else ["add"] + 6 * ["ldp"])
         + 3 * ["movi.2d"]
         + 6 * ["sdot.4s"]
         + ["addp.4s", "addp.4s", "str", "addv.4s", "str", "b"]
@@ -300,7 +354,25 @@ def check_longest(tail, count, exit_address):
     return tail[:start]
 
 
-def check_middle(body, *, early_exit=False, fixed=False, longest=False):
+def check_eight(tail, start, end):
+    group = tail[start + 1 : end]
+    loads = [row for row in group if row[1] == "ld1.16b"]
+    a, b = loads[0][-2], loads[2][-2]
+    assert a != b and [row[-2] for row in loads] == [a, a, b, a, a]
+    assert all(row[-1] == "#64" for row in loads)
+    paired = [row[4:] for row in group if row[1] == "ldp"]
+    cursor = b.removeprefix("[").removesuffix("],")
+    assert paired == [[f"[{cursor}]"]] + [
+        [f"[{cursor},", f"#0x{32 * j:x}]"] for j in range(1, 6)
+    ]
+    # Only B and the output need advancing when more results follow.
+    dest = group[-1][-1][1:-1]
+    assert tail[end + 2][1:] == ["add", cursor + ",", cursor + ",", "#0xc0"]
+    assert tail[end + 3][1:] == ["add", dest + ",", dest + ",", "#0x20"]
+    assert int(tail[start][-1], 16) == int(tail[end + 4][0], 16)
+
+
+def check_middle(body, *, early_exit=False, fixed=False, longest=False, carry=False):
     code = [line.split() for line in body]
     ops = [row[1] for row in code]
     count = code[0][2]
@@ -325,11 +397,11 @@ def check_middle(body, *, early_exit=False, fixed=False, longest=False):
     tail = code[ops.index("b.ne") + 1 : pair]
     if longest:
         assert ops[10] == "cbz" and int(code[10][-1], 16) == int(tail[5][0], 16)
-        tail = check_longest(tail, count, code[2][-1])
+        tail = check_longest(tail, count, code[2][-1], carry)
     assert [row[3] for row in tail if row[1] == "tbz"] == ["#0x3,", "#0x2,", "#0x1,"]
     assert sum(row[1] == "sdot.4s" for row in tail) == 28
     if fixed:
-        assert all(row[1] != "ld1.16b" for row in tail)
+        assert sum(row[1] == "ld1.16b" for row in tail) == (5 if carry else 0)
         for bit, blocks in ((3, 8), (2, 4)):
             start = next(
                 i for i, row in enumerate(tail)
@@ -337,12 +409,15 @@ def check_middle(body, *, early_exit=False, fixed=False, longest=False):
             )
             end = next(i for i in range(start, len(tail)) if tail[i][1] == "tst")
             group = [row[1] for row in tail[start + 1 : end]]
-            assert group.count("ldp") == 2 * blocks
+            assert group.count("ldp") == (6 if carry and blocks == 8 else 2 * blocks)
             assert group.count("sdot.4s") == 2 * blocks
             assert group.count("addp.4s") == 3 * blocks // 4
             assert "add" not in group and group[-1] == ("stp" if blocks == 8 else "str")
             assert tail[end][2:] == [count, f"#0x{blocks - 1}"]
             assert tail[end + 1][1:] == ["b.eq", code[2][-1]]
+            if carry and blocks == 8:
+                check_eight(tail, start, end)
+                continue
             updates = tail[end + 2 : end + 5]
             for row, stride in zip(updates, (32, 32, 4), strict=True):
                 assert row[1:] == ["add", row[2], row[2], f"#0x{blocks * stride:x}"]
@@ -413,8 +488,22 @@ def check_wide(folder, data, focus):
     tail = focus == "q8-tail"
     eight = focus == "q8-eight"
     longest = focus == "q8-31"
-    throughput = focus == "q8-throughput"
-    if throughput:
+    carry = focus == "q8-pairs"
+    throughput = focus == "q8-throughput" or carry
+    if carry:
+        source = HERE / "q8-throughput"
+        prior = json.loads((source / "run.json").read_text())
+        assert data["sources"] == prior["sources"]
+        assert data["compilers"]["previous"]["sha256"] == (
+            "176e23dc1bff45fae584669cef7774d084a752db2e4135085873c7bb8c278eed"
+        )
+        assert data["binaries"]["previous"]["cpp"] == (
+            "e0f737490a676ad514d74a07fbd331ce6a56c38e540a7a3ad11cbfff4a38505f"
+        )
+        merged = json.loads((HERE.parents[1] / "study/apple_groups/run.json").read_text())
+        for worker in ("native", "c"):
+            assert data["binaries"]["ftftlc"][worker] == merged["binaries"]["ftftlc"][worker]
+    elif throughput:
         source = HERE / "q8-31"
         prior = json.loads((source / "run.json").read_text())
         assert data["sources"] == prior["sources"]
@@ -512,10 +601,13 @@ def check_wide(folder, data, focus):
             body = check_dispatch(body, 0)
             check_middle(
                 body, early_exit=tail, fixed=eight or longest or throughput,
-                longest=longest or throughput,
+                longest=longest or throughput, carry=carry,
             )
             if throughput:
                 body = body[check_stream_entry(body) :]
+        if carry and label == "previous":
+            body = check_dispatch(body, 0)
+            body = body[check_stream_entry(body) :]
         ops = [line.split()[1] for line in body if line.startswith("0")]
         if ahead and label == "ftftlc":
             check_ahead(body)
@@ -523,7 +615,7 @@ def check_wide(folder, data, focus):
             check_middle(body)
         start = "ld1.16b" if "ld1.16b" in ops else "ldp"
         loop = ops[ops.index(start) : ops.index("b.ne") + 1]
-        if (middle or tail or eight or longest) and label in ("ftftlc", "previous"):
+        if (middle or tail or eight or longest or carry) and label in ("ftftlc", "previous"):
             # Compare register assignments and operands up to the relocated back edge.
             timed = [
                 row.split()[1:] for row in body[ops.index(start) : ops.index("b.ne")]
@@ -551,6 +643,7 @@ def render(folder, archived, focus):
         "q8": ("Q8", "Q8 store scheduling"),
         "q8-loads": ("Q8", "Q8 loads and cleanup"),
         "q8-wide": ("Q8", "Q8 four-register transfers"),
+        "q8-pairs": ("Q8", "Q8 at eight and 31 blocks"),
         "q8-throughput": ("Q8", "Q8 at 256 blocks"),
         "q8-31": ("Q8", "Q8 at 31 blocks"),
         "q8-eight": ("Q8", "Q8 fixed-offset loads"),
@@ -564,7 +657,9 @@ def render(folder, archived, focus):
     data = json.loads((folder / "run.json").read_text())
     check_inputs(data, archived, focus=focus)
     wide = focus == "q8-wide"
-    generation_base = {"q8-31": "q8-eight", "q8-throughput": "q8-31"}.get(focus)
+    generation_base = {
+        "q8-31": "q8-eight", "q8-throughput": "q8-31", "q8-pairs": "q8-throughput",
+    }.get(focus)
     cleanup = generation_base is not None or focus in ("q8-middle", "q8-tail", "q8-eight")
     lengths = focus.startswith("q8-")
     if lengths:
@@ -652,6 +747,8 @@ def render(folder, archived, focus):
         extra.extend(length_rows(folder, data, cleanup=True))
     if generation_base and (archived or (folder / "generations/run.json").exists()):
         extra.extend(generation_rows(folder, data, archived, generation_base))
+    if generation_base == "q8-throughput" and (archived or (folder / "pairs/run.json").exists()):
+        extra.extend(rotation_rows(folder, data))
     if archived and wide:
         extra.extend(gzip_repeat(folder, rebuild))
     extra.extend(
@@ -687,6 +784,13 @@ if __name__ == "__main__":
         "--local", action="store_true", help="summarize the local batch run"
     )
     studies = add_studies(parser)
+    studies.add_argument(
+        "--q8-pairs",
+        action="store_const",
+        const="q8-pairs",
+        dest="focus",
+        help="check the short Q8 streams and the unchanged full loop",
+    )
     studies.add_argument(
         "--q8-throughput",
         action="store_const",
