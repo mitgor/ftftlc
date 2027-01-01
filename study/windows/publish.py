@@ -226,17 +226,28 @@ def repeat_report(rows):
         name for name, row in rows.items()
         if any(c["cpu_mad_pct"] > 5 for c in row.values())
     }
+    check = read("heapsort-check")
+    manifest = read("windows")
+    assert check["binaries"] == manifest["binaries"]
+    assert set(check["results"]) == {"heapsort"}
+    assert set(check["results"]["heapsort"]) == set(COMPILERS)
+    heap = {cc: native.summarize(check, "heapsort", cc, read("trace")) for cc in COMPILERS}
+    detail = "The [extra heapsort check](heapsort-check.json) measured " + ", ".join(
+        f"{heap[cc]['cpu_us']:.4f} µs for {title}" for cc, title in COMPILERS.items()
+    ) + ". The charts retain the first run."
     if not repeat:
         return [
             "## Windows timing variability",
             "",
             "No workload exceeded the [repeat threshold](../repeat.py) of 5% relative median absolute deviation for any compiler. See the [per-compiler measurements](native.csv).",
             "",
+            detail,
+            "",
         ]
     lines = [
         "## Windows timing variability",
         "",
-        "A [second run](repeat.json) covers every workload where at least one compiler's median absolute deviation exceeded 5% of its median CPU time. All four original executables ran together again using the [same protocol](../repeat.py). Heapsort still exceeded the threshold in the second run, so a third check reused the same workers. The charts and rankings above retain the first run. Each entry gives median CPU time in µs followed by relative median absolute deviation.",
+        "A [second run](repeat.json) covers every workload where at least one compiler's median absolute deviation exceeded 5% of its median CPU time. All four original executables ran together again using the [same protocol](../repeat.py). The charts and rankings above retain the first run. Each entry gives median CPU time in µs followed by relative median absolute deviation.",
         "",
         "| Workload | Run | FTFTLC | FTLC | Clang | GCC |",
         "|---|---|---:|---:|---:|---:|",
@@ -256,18 +267,10 @@ def repeat_report(rows):
         else:
             again = {cc: native.summarize(manifest, name, cc, traces) for cc in COMPILERS}
         trials = [("First", rows[name]), ("Repeat", again)]
-        if name == "heapsort":
-            third = read("heapsort-check")
-            assert third["binaries"] == manifest["binaries"]
-            assert set(third["results"]) == {name}
-            assert set(third["results"][name]) == set(COMPILERS)
-            trials.append(("[Third](heapsort-check.json)", {
-                cc: native.summarize(third, name, cc, traces) for cc in COMPILERS
-            }))
         for label, row in trials:
             cells = [f"{row[cc]['cpu_us']:.4f} ({row[cc]['cpu_mad_pct']:.2f}%)" for cc in COMPILERS]
             lines.append(f"| {TITLES[name]} | {label} | " + " | ".join(cells) + " |")
-    return lines + [""]
+    return lines + ["", detail, ""]
 
 
 def blend_control(windows):
@@ -281,15 +284,15 @@ def blend_control(windows):
     }
     assert control["binaries"] == {
         "ftftlc": windows["binaries"]["ftftlc"],
-        "baseline": "fff0808b6ac1ef44bc064786a4ef7d4df492812ce03b8d23be32c5d5e3510b84",
+        "baseline": "52a5ad82ce231989d30173af4806f220c81ddd5a20172e93ad6562cf5db0b9a6",
     }
     asm = (D.parent / "blend.asm").read_text()
-    blend, lookup = asm.split("# FTFTLC PR #23", 1)[0].split("# lookup")
-    assert blend.count("vpackuswb") == 4 and "vpord" not in blend
-    assert blend.count("vpmaddubsw") == 8 and blend.count("vpmulhuw") == 8
-    assert sum("vpxord " in line and "(" in line for line in blend.splitlines()) == 8
+    blend, lookup = asm.split("# FTFTLC PR #25", 1)[0].split("# lookup")
+    assert blend.count("vpackuswb") == 9 and "vpord" not in blend
+    assert blend.count("vpmaddubsw") == 18 and blend.count("vpmulhuw") == 18
+    assert sum("vpxord " in line and "(" in line for line in blend.splitlines()) == 18
     assert lookup.count("movq (%rdi,") == 64 and lookup.count("shrq $0x20,") == 32
-    assert lookup.count("cmpl $0x3f5,") == lookup.count("movq 0x50(%rdi,") == 32
+    assert lookup.count("cmpl $0x3ef,") == lookup.count("movq 0x80(%rdi,") == 32
     for digest in (*windows["binaries"].values(), control["binaries"]["baseline"]):
         assert digest in asm
     assert set(control["results"]) == set(cases)
@@ -302,11 +305,11 @@ def blend_control(windows):
     lines = [
         "## Windows compositing and lookup",
         "",
-        "The [merged PR #23](https://github.com/mitgor/ftftlc/commit/4fa42b2) and current FTFTLC workers ran together in a [separate two-process comparison](blend-control.json). Each worker warmed up for three CPU seconds and ran ten intervals of at least two CPU seconds each. Changes use unrounded medians within this run. Negative values mean less work or time.",
+        "The [merged PR #25](https://github.com/mitgor/ftftlc/commit/09959d1) and current FTFTLC workers ran together in a [separate two-process comparison](blend-control.json). Each worker warmed up for three CPU seconds and ran ten intervals of at least two CPU seconds each. Changes use unrounded medians within this run. Negative values mean less work or time.",
         "",
         "The standard lookup has 75% hits. Both [additional fixtures](../probes.py) have 50% hits. All three use 2,048 queries and 1,024 slots. Compare the two builds within a row. See the [x64 assembly and checks](../blend.md).",
         "",
-        "| Workload | PR #23 µs | Current µs | Time change | PR #23 instructions | Current instructions | Count change |",
+        "| Workload | PR #25 µs | Current µs | Time change | PR #25 instructions | Current instructions | Count change |",
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
     extra = read("probes")["inputs"]
@@ -350,9 +353,26 @@ def blend_control(windows):
         "| Build | CPU µs | Estimated instructions |",
         "|---|---:|---:|",
     ]
-    for label, title in zip(labels, ("PR #23", "FTFTLC")):
+    for label, title in zip(labels, ("PR #25", "FTFTLC")):
         row = native.summarize(alias, "composite", label, alias["trace"])
         lines.append(f"| {title} | {row['cpu_us']:.5f} | {row['instructions']:,.0f} |")
+    spans = read("spans")
+    assert spans["binaries"] == control["binaries"]
+    assert set(spans["results"]) == {f"composite-{n}" for n in (48, 64, 112)}
+    lines += [
+        "",
+        "### Short spans",
+        "",
+        "The [same native workers](spans.json) process [prefixes of both standard planes](../spans.py). The 64-pixel case checks the previous loop boundary. These two-worker runs are separate from the main charts.",
+        "",
+        "| Pixels | PR #25 ns | FTFTLC ns | CPU time change |",
+        "|---:|---:|---:|---:|",
+    ]
+    for name, row in spans["results"].items():
+        assert set(row) == set(labels)
+        assert all(len(spans["sources"][name + suffix]) == 64 for suffix in (".bin", ".ref"))
+        a, b = (1000 * cpu_us(row[label]) for label in labels)
+        lines.append(f"| {name.split('-')[1]} | {a:.3f} | {b:.3f} | {100*(b/a-1):+.2f}% |")
     return lines + [""]
 
 
@@ -735,6 +755,7 @@ def apple_release():
 def main():
     if not __debug__:
         raise RuntimeError("Enable Python assertions")
+    subprocess.run([sys.executable, ROOT / "study/windows/nginx/report.py"], check=True)
     archived = native.read("apple")["sources"]
     sources = dict(archived)
     # The Pi port added optional PMU support to the host controller.
@@ -790,9 +811,17 @@ def main():
     assert all(by_name[name] == digest for name, digest in sources.items())
     assert set(check["results"]) == set(ORDER) | set(COMPUTE)
     assert all(r["ftftlc"]["max_error"] <= 1e-6 for r in check["results"].values())
-    # PR #23 retained the Windows worker from the Pi integration.
+    integrated = read("integrated")
+    for key in ("cpu", "os", "flags", "smoke", "workers", "binaries", "sources"):
+        assert integrated[key] == check[key], key
+    assert set(integrated["results"]) == set(check["results"])
+    assert all(r["ftftlc"]["max_error"] <= 1e-6 for r in integrated["results"].values())
+    # PR #25 retained the Windows worker from PR #24.
     sync = read("arm-sync")
     old = read("blend-control")["binaries"]["baseline"]
+    assert sync["compilers"]["ftftlc"]["sha256"] == (
+        "6e32a25e3575cc63e9dc16d3b829ba176d94f436164448111418b0c9d2647a63"
+    )
     assert sync["smoke"] and sync["flags"] == check["flags"]
     assert sync["sources"] == check["sources"] and sync["workers"] == check["workers"]
     assert sync["binaries"]["ftftlc"] == dict(check["binaries"]["ftftlc"], native=old)
@@ -846,15 +875,15 @@ def main():
     lines = [
         "# Four compilers on two native hosts",
         "",
-        "[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_runs/run.json) · [Windows instruction traces](trace.json)",
+        "[Windows study](../README.md) · [NGINX servers on Windows](../nginx/README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_runs/run.json) · [Windows instruction traces](trace.json)",
         "",
-        "All four compilers ran the same 15 workloads at plain `-O3` on a Ryzen 9 9950X3D with [this Windows x64 build](https://github.com/mitgor/ftftlc/commit/a05e7218117b58be3cd05163fa088a5be9247306). One executable covers the original ten tasks. Two more cover the five C and C++ kernels. The [assembly study](../blend.md) explains the [separate comparison with PR #23](#windows-compositing-and-lookup). FTFTLC and FTLC require AVX2 and BMI2. Clang and GCC use their default targets. See the earlier [Zen 5](#windows-zen-5-comparison) and [Q8](#windows-q8-instruction-sets) runs for other flags.",
+        "All four compilers ran the same 15 workloads at plain `-O3` on a Ryzen 9 9950X3D with [this Windows x64 build](https://github.com/mitgor/ftftlc/commit/7466b5d67e71593216b0e000468ec79d0c644744). One executable covers the original ten tasks. Two more cover the five C and C++ kernels. The [assembly study](../blend.md) explains the [separate comparison with PR #25](#windows-compositing-and-lookup). FTFTLC and FTLC require AVX2 and BMI2. Clang and GCC use their default targets. See the earlier [Zen 5](#windows-zen-5-comparison) and [Q8](#windows-q8-instruction-sets) runs for other flags.",
         "",
         "The Mac results use the [Apple ARM64 update](https://github.com/mitgor/ftftlc/commit/fe8397cadc0d872edcc587b5c6f2ccdb84e87d04). All 15 Apple tasks ran alongside the PR #24 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_runs/README.md) includes the raw batches, timing including migrations, and the control build.",
         "",
         "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple comparisons and raw batches](../../apple_runs/results.md) · [Final Apple rebuild](../../apple_runs/rebuild.json)",
         "",
-        "The [0.4.0 Windows smoke build](release.json) matches both current application workers. The prior [Windows rebuild](arm-sync.json) matches the PR #23 native control. The [macOS release build](release-macos.json) remains the control for the [earlier Apple run](../../apple_wide/results.md). Smoke timings are excluded.",
+        "The [0.4.0 Windows smoke build](release.json) matches both current application workers. The prior [Windows rebuild](arm-sync.json) matches the PR #25 native control. The [macOS release build](release-macos.json) remains the control for the [earlier Apple run](../../apple_wide/results.md). Smoke timings are excluded.",
         "",
         "Each result is a median per task at `-O3`. Bold marks the lowest unrounded median. Displayed values can tie after rounding. Small differences may reflect clock changes or scheduling. The charts use independent scales per workload and host.",
     ]
