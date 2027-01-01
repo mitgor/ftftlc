@@ -88,27 +88,32 @@ struct Differences {
             }
             if (!center || !last) continue;
             Inst* p = ib.offset(first.base, w.c.start->imm + first.lo);
-            Inst* size = ib.offset(plus(ib, stride, stride), w.count + first.hi - first.lo);
-            if constexpr (target_has_x86_vector_ops) {
-                // Intervals overlap for -(output size - 1) <= out-p < size.
-                // Translate that interval to start at zero in unsigned arithmetic.
-                i64 bias = 8 * w.count - 1;
-                Inst* delta = ib.make(Op::Sub, Ty::I64, {out, p});
-                return ib.cmp(Op::Uge, ib.offset(delta, bias), ib.offset(size, bias));
-            }
-            return separate(ib, p, size, out, ib.constant(Ty::I64, 8 * w.count), true);
+
+            // On the address ring the intervals overlap exactly for
+            // -(output size - 1) <= out-p < size. Bias it to start at
+            // zero, then remove the tag *after* subtraction on ARM64.
+            // This also covers either range crossing the tag boundary.
+            // Their combined length is below 2^34 bytes.
+            i64 bias = 8 * w.count - 1;
+            auto setup = target_has_x86_vector_ops ? ib : invariant_setup(ib, w.c.pre, stride);
+            Inst* limit = setup.offset(plus(setup, stride, stride), w.count + first.hi - first.lo + bias);
+            Inst* delta = ib.make(Op::Sub, Ty::I64, {out, p});
+            Inst* offset = ib.offset(delta, bias);
+            if constexpr (!target_has_x86_vector_ops)
+                offset = ib.make(Op::And, Ty::I64, {offset, ib.constant(Ty::I64, (i64{1} << 56) - 1)});
+            return ib.cmp(Op::Uge, offset, limit);
         }
         return nullptr;
     }
 
     // When the inner preheader is itself a loop header, materialize
-    // the constant multiplier once on the incoming edge of that loop.
-    static IRBuilder multiplier_setup(IRBuilder& init, Block* header) {
+    // invariant terms once on the incoming edge of that loop.
+    static IRBuilder invariant_setup(IRBuilder& init, Block* header, Inst* operand = nullptr) {
         if (header->preds.size() == 2)
             for (int i = 0; i < 2; ++i) {
                 Block* p = header->preds[i];
                 if (p != header && p->terminator()->op == Op::Br && dominates(p, header) &&
-                    dominates(header, header->preds[1 - i]))
+                    dominates(header, header->preds[1 - i]) && (!operand || dominates(operand->block, p)))
                     return init.before_terminator(p);
             }
         return init;
@@ -155,7 +160,7 @@ struct Differences {
             for (int k = 0; k < 2; ++k)
                 if (!doubled[k]) seed[k] = terms.size();
             if (doubled[0] || doubled[1]) {
-                auto setup = multiplier_setup(init, c.pre);
+                auto setup = invariant_setup(init, c.pre);
                 twice = setup.make(Op::Splat, Ty::V128, {setup.constant(Ty::I32, 2)});
                 twice->mem = Ty::I16;
             }

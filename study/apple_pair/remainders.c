@@ -1,0 +1,37 @@
+// MIT License, see LICENSE
+// Exercise both signednesses, every remainder and an odd upper bound.
+#include <stdint.h>
+#include <stdio.h>
+typedef uint32_t U;
+enum { blocks = 101, gap = 32 * blocks + 13 };
+static unsigned char input[gap + blocks * 32];
+static U output[blocks + 1];
+
+#define DOTS(name, T)                                                          \
+    static U name(U n) {                                                       \
+        if (n > blocks) return 0;                                              \
+        for (U j = 0; j < n; ++j) {                                            \
+            const T* a = (const T*)input + j * 32;                             \
+            const T* b = a + gap;                                              \
+            int s = 0;                                                         \
+            for (size_t t = 0; t < 32; ++t) s += a[t] * b[t];                  \
+            output[j] = (U)s;                                                  \
+        }                                                                      \
+        return n;                                                              \
+    }
+
+DOTS(signed_dots, signed char)
+DOTS(unsigned_dots, unsigned char)
+static U (*volatile kernels[])(U) = {signed_dots, unsigned_dots};
+
+int main(void) {
+    for (U k = 0; k < 2; ++k)
+        for (U n = 0; n <= blocks + 1; ++n) {
+            for (U i = 0; i < sizeof input; ++i)
+                input[i] = (unsigned char)(i * 197 + i / 7 + n * 79);
+            for (U i = 0; i <= blocks; ++i) output[i] = 0x7e889922;
+            if (kernels[k](n) != (n <= blocks ? n : 0)) return 1;
+            if (fwrite(output, 1, sizeof output, stdout) != sizeof output) return 2;
+        }
+    return 0;
+}
