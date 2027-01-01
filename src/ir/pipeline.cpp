@@ -646,7 +646,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
 #ifdef FTL_A64_UNROLL
             if (a64_crc) Backend::IeeeCrc::prepare(m, f);
             if (lane_masks) Backend::LaneMask::lower(m, f);
-            if (a64_cortex_a76) Backend::PairSums::lower(f);
+            if (a64_cortex_a76) Backend::PairSums::lower(m, f);
 #endif
             if (a64_tuned()) {
 #ifdef FTL_A64_UNROLL

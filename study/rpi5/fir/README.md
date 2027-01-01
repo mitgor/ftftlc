@@ -1,5 +1,12 @@
 # Cached FIR on Raspberry Pi 5
 
+The [portable C follow-up](portable.md) reduced median CPU time to
+**51.36 ms** per window and beat the installed NEON library by
+1.29 ms with exact output parity. It supersedes the portable
+code sequence and portable timings below.
+
+## Initial optimization
+
 The optimized vector branch took **47.67 ms** per 1.0005-second
 window. It used 28.7% less CPU than its FTFTLC baseline and
 9.7% less than the installed NEON library. The portable branch used

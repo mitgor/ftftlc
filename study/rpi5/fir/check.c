@@ -77,5 +77,18 @@ int main(void) {
         other(x, x, 64);
         fwrite(x, sizeof(float), 256, stdout);
     }
+    // Select each tap individually. Distinct signed I and Q values expose
+    // both lane swaps and reversed tap pairs, including the last group.
+    for (int j = 0; j < 256; ++j) {
+        x[2 * j] = j + 1;
+        x[2 * j + 1] = -2 * j - 1;
+    }
+    for (int tap = 0; tap < 24; ++tap) {
+        memset(w, 0, sizeof w);
+        for (int phase = 0; phase < 5; ++phase) w[24 * phase + tap] = 1;
+        dots(x + 46, w, out, 64);
+        for (int i = 0; i < 128; ++i)
+            if (out[i] != x[46 + i - 2 * tap]) return 1;
+    }
     return ferror(stdout);
 }
