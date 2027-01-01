@@ -18,15 +18,15 @@ The [standard suite](benchmarks/README.md#standard-native-suite) runs **15 workl
 
 ### Apple M4 Max Q8 scheduling
 
-In the [256-block Q8 study](benchmarks/apple/q8-throughput/results.md), FTFTLC recorded lower median process CPU time, cycles and retired instructions than FTLC, Apple Clang and GCC on **all 15 workloads**. Performance cores retired 99.965% of the instructions in the selected samples.
+In the [latest Apple run](benchmarks/apple/q8-pairs/results.md), FTFTLC used less median process CPU time, fewer cycles and fewer retired instructions than FTLC, Apple Clang and GCC on **all 15 workloads**. Performance cores retired 99.953% of the included instructions.
 
-| Q8 blocks | FTFTLC ns | Prior FTFTLC ns | Apple Clang ns | GCC ns |
+| Q8 blocks | FTFTLC cycles | Prior FTFTLC cycles | Apple Clang cycles | GCC cycles |
 |---|---:|---:|---:|---:|
-| 8 | 4.152 | 4.151 | 4.225 | 4.374 |
-| 31 | 15.032 | 15.031 | 15.261 | 15.374 |
-| 256 (standard) | **126.97** | 127.40 | 133.12 | 132.78 |
+| 8 | **11.387** | 11.422 | 11.647 | 12.031 |
+| 31 | **42.427** | 42.713 | 43.445 | 43.803 |
+| 256 (standard) | 346.47 | 346.35 | 362.41 | 361.41 |
 
-At **256 blocks**, [carrying one load across the first store](benchmarks/apple/q8-throughput/README.md#the-32-block-loop) reduced median CPU time by 0.34% and cycles by 0.25% against prior main. The CPU-time lead grew from 4.30% to 4.62% over Clang and from 4.05% to 4.37% over GCC. The [three-generation repeat](benchmarks/apple/q8-throughput/results.md#three-ftftlc-generations) also showed a small gain at 256 blocks. The separate eight- and 31-block tests stayed within 0.03% of prior main and ahead of both compilers.
+At eight and 31 blocks, [mixing streaming and paired loads](benchmarks/apple/q8-pairs/README.md) widened the cycle lead over Clang and GCC in a [four-round comparison](benchmarks/apple/q8-pairs/results.md#rotating-worker-order). At 31 blocks, median CPU time fell 1.26% against prior main. At eight blocks, cycles fell 0.31% but CPU time rose 0.09%. The unchanged 256-block loop took 117.72 ns per call, 4.98% less than Clang and 4.54% less than GCC.
 
 The Apple comparison below measures [the integrated build](https://github.com/mitgor/ftftlc/commit/5c5f9e661c66ccddd4cb6c652c719c810c2bc8a9) against PR #18. It includes the Q8 remainder change and the new compositing and lookup schedules.
 

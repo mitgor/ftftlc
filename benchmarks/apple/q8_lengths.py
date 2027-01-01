@@ -20,6 +20,7 @@ COMPILERS = ("ftftlc", "previous", "clang", "gcc")
 LENGTHS = (1, 2, 3, 31, 255, 256)
 CLEANUP = (4, 8, 12, 15)
 GENERATIONS = (8, 31, 256)
+PAIRS = (8, 31)
 
 
 def prefixes(data):
@@ -42,12 +43,20 @@ def main():
         type=Path,
         help="include an older C++ worker for a separate 8, 31 and 256 comparison",
     )
+    mode.add_argument(
+        "--pairs", action="store_true", help="repeat 8 and 31 blocks with four worker orders"
+    )
     args = parser.parse_args()
     if not __debug__ or sys.platform != "darwin":
         sys.exit("Run on Apple Silicon with assertions enabled")
     lengths = CLEANUP if args.cleanup else LENGTHS
     output_name = "cleanup.json" if args.cleanup else "lengths.json"
     dest = DEST
+    if args.pairs:
+        lengths = PAIRS
+        dest = DEST / "pairs"
+        dest.mkdir(exist_ok=True)
+        output_name = "run.json"
     if args.before:
         lengths = GENERATIONS
         dest = DEST / "generations"
@@ -87,21 +96,26 @@ def main():
                 extra["inputs"][name] = [run.sha(raw), run.sha(expected)]
         print("Verified 256 Q8 lengths", flush=True)
         with ThreadPoolExecutor(len(binaries)) as pool:
-            for name in extra["inputs"]:
-                barrier = Barrier(len(binaries))
-                jobs = {
-                    k: pool.submit(measure, name, k, workers, barrier)
-                    for k in binaries
-                }
-                extra["results"][name] = {k: job.result()[0] for k, job in jobs.items()}
-                rows = {k: job.result()[1] for k, job in jobs.items()}
-                compressed = gzip.compress(
-                    json.dumps(rows, separators=(",", ":")).encode(),
-                    compresslevel=5,
-                    mtime=0,
-                )
-                (dest / (name + ".json.gz")).write_bytes(compressed)
-                extra["batches"][name] = run.sha(compressed)
+            orders = len(binaries) if args.pairs else 1
+            labels = list(binaries)
+            for i in range(orders):
+                # Rotate submission order. macOS still decides core placement.
+                order = labels[i:] + labels[:i]
+                for name in extra["inputs"]:
+                    key = f"{name}_{i}" if args.pairs else name
+                    barrier = Barrier(len(binaries))
+                    jobs = {
+                        k: pool.submit(measure, name, k, workers, barrier) for k in order
+                    }
+                    extra["results"][key] = {k: job.result()[0] for k, job in jobs.items()}
+                    rows = {k: job.result()[1] for k, job in jobs.items()}
+                    compressed = gzip.compress(
+                        json.dumps(rows, separators=(",", ":")).encode(),
+                        compresslevel=5,
+                        mtime=0,
+                    )
+                    (dest / (key + ".json.gz")).write_bytes(compressed)
+                    extra["batches"][key] = run.sha(compressed)
     (dest / output_name).write_text(json.dumps(extra, indent=2) + "\n")
 
 
