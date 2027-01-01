@@ -137,9 +137,10 @@ def cpu_us(item):
 
 def windows_control():
     control = read("control")
-    current = read("windows")
+    archived = read("windows-extra")
+    sources = read("windows")["sources"]
     assert control["binaries"] == {
-        "ftftlc": current["binaries"]["ftftlc"],
+        "ftftlc": archived["binaries"]["ftftlc"],
         "baseline": "968d23c3879286ae6286ebbdaffe48fd4162c31739e59faf3d4abfc1b15be3dc",
     }
     assert set(control["results"]) == set(control["inputs"]) == {"lookup", "decimal"}
@@ -150,7 +151,7 @@ def windows_control():
         "",
     ]
     for name, row in control["results"].items():
-        assert control["inputs"][name] == current["sources"][name + ".bin"]
+        assert control["inputs"][name] == sources[name + ".bin"]
         before, now = cpu_us(row["baseline"]), cpu_us(row["ftftlc"])
         lines.append(
             f"* {TITLES[name]} went from {before:.3f} to {now:.3f} µs "
@@ -267,8 +268,16 @@ def avx2_comparison(standard):
             assert (run["binaries"][cc][lang] != plain["binaries"][cc][lang]) == rebuild
     # The first AVX2 trial motivated combining the four reductions.
     trial = read("avx2-unbatched")
-    for key in ("sources", "workers", "os", "cpu", "flags"):
+    for key in ("workers", "os", "cpu", "flags"):
         assert trial[key] == run[key]
+    # The archived run predates Pi counter support. Only the controllers
+    # can differ. Validate those files against their preserved versions.
+    assert trial["sources"].keys() == run["sources"].keys()
+    for path, digest in trial["sources"].items():
+        if path in ("benchmarks/standard.py", "benchmarks/native10/run.py"):
+            assert native.source_digest(ROOT / path, digest) == digest
+        else:
+            assert run["sources"][path] == digest, path
     for cc in ("ftlc", "clang", "gcc"):
         assert trial["compilers"][cc] == run["compilers"][cc]
     windows_bytes(trial, trial)
@@ -365,9 +374,7 @@ def compute_results():
     assert not run["smoke"] and run["flags"] == ["-O3"]
     for path, digest in run["sources"].items():
         if path.startswith("benchmarks/"):
-            assert (
-                native.source_digest(ROOT / path, digest) == digest
-            ), path
+            assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest, path
     sys.path.insert(0, str(ROOT / "benchmarks/compute"))
     from fixtures import fixtures
 
@@ -383,7 +390,10 @@ def compute_results():
     assert set(apple["results"]) == set(COMPUTE)
     for path, digest in run["sources"].items():
         name = Path(path).name
-        if name != "standard.py":
+        if name == "run.py":
+            saved = apple["sources"][name]
+            assert native.source_digest(ROOT / path, saved) == saved
+        elif name != "standard.py":
             assert apple["sources"][name] == digest, name
     return windows_bytes(run, trace)
 
@@ -408,9 +418,7 @@ def apple_rerun():
     for path, digest in check["sources"].items():
         assert baseline["sources"][path] == digest, path
         if path.startswith("benchmarks/"):
-            assert (
-                native.source_digest(ROOT / path, digest) == digest
-            ), path
+            assert native.source_digest(ROOT / path, digest) == digest, path
     assert check["compilers"]["ftftlc"] == five["compilers"]["ftftlc"]
     assert ten["compilers"]["ftftlc"] == five["compilers"]["previous"]
     for cc in ("ftlc", "clang", "gcc"):
@@ -489,9 +497,10 @@ def apple_rerun():
     return data, controls
 
 
-def apple_pair():
+def apple_release():
     subprocess.run([sys.executable, ROOT / "study/apple_packed/verify.py"], check=True)
-    folder = ROOT / "study/apple_pair"
+    subprocess.run([sys.executable, ROOT / "study/apple_pair/verify.py"], check=True)
+    folder = ROOT / "study/apple_release"
     subprocess.run([sys.executable, folder / "verify.py"], check=True)
     run = json.loads((folder / "run.json").read_text())
     rows, comparisons = {}, []
@@ -510,7 +519,12 @@ def apple_pair():
 def main():
     if not __debug__:
         raise RuntimeError("Enable Python assertions")
-    sources = native.read("apple")["sources"]
+    archived = native.read("apple")["sources"]
+    sources = dict(archived)
+    # The Pi port added optional PMU support to the host controller.
+    sources["run.py"] = hashlib.sha256(
+        (ROOT / "benchmarks/native10/run.py").read_bytes()
+    ).hexdigest()
     for path in [
         "native10/worker.c",
         "native10/run.py",
@@ -519,7 +533,7 @@ def main():
         "suite/kernels.c",
     ]:
         f = ROOT / "benchmarks" / path
-        assert native.source_digest(f, sources[f.name]) == sources[f.name], path
+        assert native.source_digest(f, archived[f.name]) == archived[f.name], path
     data = {}
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
@@ -560,7 +574,7 @@ def main():
         }
     data["windows"].update(compute)
     _, historical = apple_rerun()
-    data["apple"], controls = apple_pair()
+    data["apple"], controls = apple_release()
     header = True
     for host in HOSTS:
         for name, row in data[host].items():
@@ -580,11 +594,11 @@ def main():
     lines = [
         "# Four compilers on two native hosts",
         "",
-        "[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_pair/run.json) · [Windows instruction traces](trace.json)",
+        "[Windows study](../README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_release/run.json) · [Windows instruction traces](trace.json)",
         "",
-        "The first ten Windows tasks use the original worker, which was byte-identical in PR #11 and the new build. The five additional tasks use separate C and C++ workers. All 15 Apple tasks ran alongside the PR #10 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_pair/README.md) includes the raw batches, timing including migrations, and the control build. All 15 Windows workloads were rerun on the Ryzen 9 9950X3D. The [x64 assembly study](../packed.md) explains the separate comparison with PR #11. FTFTLC selected AVX-512 VNNI at runtime for Q8 on this CPU. See the [Q8 comparison](#windows-q8-instruction-sets) for alternative target flags.",
+        "Both hosts ran the FTFTLC 0.3.0 compiler on 15 unchanged workloads. The first ten tasks use one worker and the other five use separate C and C++ workers. All 15 Apple tasks ran alongside the PR #12 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_release/README.md) includes the raw batches, timing including migrations, and the control build. All 15 Windows workloads were rerun on the Ryzen 9 9950X3D. The [x64 assembly study](../packed.md) explains the separate comparison with PR #11. FTFTLC selected AVX-512 VNNI at runtime for Q8 on this CPU. See the [Q8 comparison](#windows-q8-instruction-sets) for alternative target flags.",
         "",
-        "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple comparisons and raw batches](../../apple_pair/results.md) · [Final Apple rebuild](../../apple_pair/rebuild.json)",
+        "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple comparisons and raw batches](../../apple_release/results.md) · [Final Apple rebuild](../../apple_release/rebuild.json)",
         "",
         "Each result is a median per task at `-O3`. Bold marks the lowest unrounded median. Displayed values can tie after rounding. Small differences may reflect clock changes or scheduling. The charts use independent scales per workload and host.",
     ]
@@ -626,9 +640,9 @@ def main():
     lines += [
         "## Apple compiler change",
         "",
-        "The PR #10 and new FTFTLC workers ran on the same fixtures with FTLC, Clang and GCC. The [Sobel control](../../apple_pair/results.md#additional-inputs-and-sobel-control) separates the intervening scheduling change. Negative changes indicate lower CPU time. The ten original tasks have identical FTFTLC instruction listings, so their small differences show timing variation.",
+        "The PR #12 and new FTFTLC workers ran on the same fixtures with FTLC, Clang and GCC. Negative changes indicate lower CPU time. The [Apple report](../../apple_release/results.md) also includes timings with all migrations and a continuous Q8 control. High system load affects cycle counts and clock speed.",
         "",
-        "| Workload | PR #10 µs | New µs | Change | PR #10 cycles | New cycles | PR #10 instructions | New instructions |",
+        "| Workload | PR #12 µs | New µs | Change | PR #12 cycles | New cycles | PR #12 instructions | New instructions |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
         *controls,
         "",
@@ -655,7 +669,7 @@ def main():
         "clang": "a9facc597578364421c2f8f9918dbac4e657a0a63ba93109a091b1812370029e",
         "gcc": "c3ecd700b93621a621f50b5ae6144df2f2d4540ff79faaebd1ac54e939dfa1b0",
     }
-    assert extra["binaries"]["ftftlc"] == read("windows")["binaries"]["ftftlc"]
+    assert extra["binaries"]["ftftlc"] == read("control")["binaries"]["ftftlc"]
     assert (
         extra["inputs"]
         == json.loads((ROOT / "study/cycles/results/windows-extra.json").read_text())[
@@ -689,7 +703,7 @@ def main():
     lines += [
         "## Additional Windows inputs",
         "",
-        "These [0.2 sensitivity tests](https://github.com/mitgor/ftftlc/tree/v0.2.0/study/windows/results) are separate from the new 15-task run. The FTFTLC ten-task executable is byte-identical across the two studies. The Clang executable changed.",
+        "These [0.2 sensitivity tests](https://github.com/mitgor/ftftlc/tree/v0.2.0/study/windows/results) are separate from the new 15-task run. These data use the original archived executables. The release comparison above uses fresh builds.",
         "",
         "[Order and size checks](windows-extra.json) and [distribution and threshold checks](probes.json) use the same executables. Values are median CPU µs. The 1,024-element check uses a different array from the main heapsort row. Lookup suffixes count occupied slots out of 1,024.",
         "",

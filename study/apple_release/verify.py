@@ -1,5 +1,6 @@
 """Recompute the M4 Max comparison from the original five-way batch logs."""
 
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -28,6 +29,9 @@ def load(name):
 
 def verify(run):
     check_inputs(run, archived=False, focus="q8")
+    for path, digest in run["sources"].items():
+        if path.startswith("benchmarks/"):
+            assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest, path
     assert run["cpu"] == "Apple M4 Max" and tuple(run["fields"]) == FIELDS
     # Pin the driver and all workers built from the PR #12 merge.
     assert run["compilers"]["previous"]["sha256"] == (

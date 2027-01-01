@@ -1,10 +1,10 @@
 # Native Windows x64 optimizations
 
-[Results](results/summary.md) · [CPU chart](results/cpu_us.svg) · [Instruction chart](results/instructions.svg) · [CSV](results/native.csv) · [Windows samples](results/windows.json) · [Instruction estimates](results/trace.json) · [Apple measurements](../apple_pair/README.md)
+[Results](results/summary.md) · [CPU chart](results/cpu_us.svg) · [Instruction chart](results/instructions.svg) · [CSV](results/native.csv) · [Windows samples](results/windows.json) · [Instruction estimates](results/trace.json) · [Apple measurements](../apple_release/README.md)
 
 The [current x64 assembly study](packed.md) shows how the compiler reduces eight signed byte dot products, moves AVX2 coefficients outside the row loop and advances a pointer directly for URI escaping. The [earlier AVX2 study](simd.md) describes the fallback used on processors without AVX-VNNI. The [original study](bytes.md) covers header hashing and block SAD.
 
-All 15 Windows rows were measured again at plain `-O3` on a Ryzen 9 9950X3D. A [separate comparison with PR #11](results/summary.md#windows-byte-loops-before-and-after) covers the five tasks in the two changed executables. The [ten-task worker](../../benchmarks/native10/worker.c) compiled by FTFTLC still matches 0.2 byte for byte. The [final smoke test](results/rebuild.json) verified the hashes of all three FTFTLC workers. Its short samples are excluded from the timing tables.
+All 15 Windows rows were measured again at plain `-O3` on a Ryzen 9 9950X3D. A [separate comparison with PR #11](results/summary.md#windows-byte-loops-before-and-after) covers the five tasks in the two changed executables. The [ten-task worker](../../benchmarks/native10/worker.c) was rebuilt and timed again because its executable changed since 0.2. The [final smoke test](results/rebuild.json) verified the hashes of all three FTFTLC workers. Its short samples are excluded from the timing tables.
 
 FTFTLC and FTLC require AVX2 and BMI2. FTFTLC automatically selected AVX-512 VNNI for Q8 on this CPU. The [AVX2 comparison](results/summary.md#windows-avx2-comparison) enables AVX2 and BMI2 for Clang and GCC. The [Q8 comparison](results/summary.md#windows-q8-instruction-sets) also enables AVX-VNNI and AVX-512 VNNI for both compilers. It measures the default FTFTLC worker and each narrower variant. The older lookup and decimal control and input sensitivity runs below are from [0.2](https://github.com/mitgor/ftftlc/tree/v0.2.0/study/windows/results).
 
@@ -171,7 +171,7 @@ Each worker was single-threaded. All four versions of a task ran together, with 
 
 The [counter protocol](../../benchmarks/native10/README.md#counters-and-comparability) distinguishes user plus kernel CPU time from elapsed time. Windows build 26300 reports process cycle units via QueryProcessCycleTime. These can follow a fixed-rate clock. We leave Windows CPI blank. Separate DynamoRIO runs estimate instructions on the same SHA-256-checked binaries by subtracting totals for 32 calls from totals for 288, dividing by 256 and taking the median of three pairs. Apple uses process counters. There is no frequency or core-affinity lock. CPU time includes on-core stalls. Wall time also includes descheduling. The Mac had substantial concurrent load. Use the CSV for scheduling share, performance-core share and median absolute deviation.
 
-All results apply to these resident inputs, repeated in batches. The Windows compilers were FTFTLC, FTLC 0.5.9, LLVM-MinGW Clang 23.1.8 and w64devkit GCC 16.2.0. On the M4 Max they were FTFTLC, FTLC 0.5.9, Apple Clang 21.0.0 and GNU GCC 16.2.0. The current [Apple measurements](../apple_pair/README.md) accumulate two CPU seconds per sample on batches with at least 99% of instructions retired on performance cores. [Batch records and unfiltered medians](../apple_pair/results.md) show how migrations affected the same runs. The archived [PR #4 Apple results](results/apple.json) remain available for the earlier lookup and decimal study.
+All results apply to these resident inputs, repeated in batches. The Windows compilers were FTFTLC, FTLC 0.5.9, LLVM-MinGW Clang 23.1.8 and w64devkit GCC 16.2.0. On the M4 Max they were FTFTLC, FTLC 0.5.9, Apple Clang 21.0.0 and GNU GCC 16.2.0. The current [Apple measurements](../apple_release/README.md) accumulate two CPU seconds per sample on batches with at least 99% of instructions retired on performance cores. [Batch records and unfiltered medians](../apple_pair/results.md) show how migrations affected the same runs. The archived [PR #4 Apple results](results/apple.json) remain available for the earlier lookup and decimal study.
 
 ## Reproduce
 
@@ -179,7 +179,7 @@ Use the [native toolchain setup](../../benchmarks/native10/reproduce.md) and Pyt
 
 ### macOS
 
-Follow the [Apple build, timing and control steps](../apple_pair/README.md#measurement-and-reproduction). The baseline for all 15 tasks is the merge of PR #10.
+Follow the [Apple build, timing and control steps](../apple_release/README.md#measurement-and-reproduction). The baseline for all 15 tasks is the merge of PR #12.
 
 ### Windows
 
@@ -217,4 +217,4 @@ Run the commands from the repository root. The AVX2 comparison reads the manifes
 
 ### Offline report
 
-Run `python3 study/windows/publish.py` to verify the committed results offline. To update the Windows results, copy `windows.json` and `trace.json` from `build/cycles`, `compute-trace.json`, `byte-control.json`, `nginx-repeat.json` and `byte-control-trace.json` from `build/standard`, `avx2.json` from `build/avx2` and `q8-dispatch.json` from `build/q8-dispatch` into `study/windows/results`. Save `build/standard/run.json` there as `compute.json` and `build/standard/smoke.json` as `rebuild.json`. Refresh the [assembly excerpts](packed.asm) with the matching C and C++ worker disassembly and SHA-256 values from the new manifest. Keep the earlier AVX2 trial (`avx2-unbatched.json`) and the separate 0.2 control and sensitivity files intact. Run `python3 study/windows/publish.py --write` to regenerate the charts, tables, CSV and both root tables. The publication checks pin the archived workers and require the ten-task FTFTLC worker to still match 0.2.
+Run `python3 study/windows/publish.py` to verify the committed results offline. To update the Windows results, copy `windows.json` and `trace.json` from `build/cycles`, `compute-trace.json`, `byte-control.json`, `nginx-repeat.json` and `byte-control-trace.json` from `build/standard`, `avx2.json` from `build/avx2` and `q8-dispatch.json` from `build/q8-dispatch` into `study/windows/results`. Save `build/standard/run.json` there as `compute.json` and `build/standard/smoke.json` as `rebuild.json`. Refresh the [assembly excerpts](packed.asm) with the matching C and C++ worker disassembly and SHA-256 values from the new manifest. Keep the earlier AVX2 trial (`avx2-unbatched.json`) and the separate 0.2 control and sensitivity files intact. Run `python3 study/windows/publish.py --write` to regenerate the charts, tables, CSV and both root tables. The publication checks verify the current workers against the rebuild and check the older controls against their own manifests.

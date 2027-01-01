@@ -1,6 +1,6 @@
 # Windows x64 after PR #11
 
-[All 15 results](results/summary.md) · [Disassembly](packed.asm) · [Apple Silicon study](../apple_pair/README.md) · [Previous Windows study](https://github.com/mitgor/ftftlc/blob/b8d0262/study/windows/packed.md) · [Reproduction steps](README.md#reproduce)
+[All 15 results](results/summary.md) · [Disassembly](packed.asm) · [Apple Silicon study](../apple_release/README.md) · [Previous Windows study](https://github.com/mitgor/ftftlc/blob/b8d0262/study/windows/packed.md) · [Reproduction steps](README.md#reproduce)
 
 The largest gain on this Ryzen 9 9950X3D came from reducing more independent signed dot products together. The other changes move work out of the Sobel row loop and shorten the chain of output address calculations during URI escaping. The compiler matches data flow and loop bounds. The benchmark sources and fixtures are unchanged.
 
@@ -10,13 +10,13 @@ These two workers ran together on the same fixtures, one built by [PR #11](https
 
 | Workload | PR #11 µs | FTFTLC µs | CPU time change | Instruction change |
 |---|---:|---:|---:|---:|
-| Q8 dot | 0.1009 | 0.0672 | -33.37% | -28.50% |
-| Sobel | 0.2895 | 0.2688 | -7.15% | -4.99% |
-| Block SAD | 0.0464 | 0.0463 | -0.20% | -0.91% |
-| NGINX hash | 1.0835 | 1.0827 | -0.08% | 0.00% |
-| NGINX escape | 1.5082 | 1.4447 | -4.21% | -9.92% |
+| Q8 dot | 0.1005 | 0.0669 | -33.42% | -29.14% |
+| Sobel | 0.2890 | 0.2688 | -6.98% | -4.98% |
+| Block SAD | 0.0464 | 0.0464 | +0.00% | -0.51% |
+| NGINX hash | 1.0811 | 1.0856 | +0.42% | -0.01% |
+| NGINX escape | 1.5112 | 1.4417 | -4.59% | -9.92% |
 
-The median absolute deviations for each of the three targeted workloads were below 0.5% for both builds. Block SAD and NGINX hashing changed by about 0.2% or less in CPU time. The [trace pairs](results/byte-control-trace.json) for SAD overlap, so the small instruction difference there is inconclusive.
+The [repeat comparison](results/summary.md#windows-byte-loops-before-and-after) includes median absolute deviations for NGINX. Interpret small changes in block SAD and header hashing cautiously. Windows instruction counts are [estimates from traces](results/byte-control-trace.json).
 
 ## Q8 signed dot products
 
@@ -38,7 +38,7 @@ In the [wide loop](packed.asm#L142), three pairs of even/odd shuffles and dword 
 
 At plain `-O3`, [FTLC](packed.asm#L189) expands signed bytes in YMM registers and reduces each block separately. [Clang](packed.asm#L226) and [GCC](packed.asm#L279) widen the input and use 128-bit multiply-adds. The [additional Q8 run](results/summary.md#windows-q8-instruction-sets) enables both widths of VNNI for Clang and GCC and times all three FTFTLC variants.
 
-In that run FTFTLC took 69.11 ns, versus 103.24 ns with [AVX-VNNI](packed.asm#L662) and 137.02 ns with [AVX2](packed.asm#L695). [Clang](packed.asm#L744) took 185.77 ns. It widened each 32-byte input to a full ZMM register, multiplied adjacent word pairs with `VPMADDWD` and reduced one block per iteration. [GCC](packed.asm#L774) took 247.53 ns using two 256-bit `VPDPWSSD` instructions on widened halves followed by a horizontal reduction. These measurements apply to the Ryzen host. CPUs with different vector throughput or clock behavior may rank the paths differently.
+See the [Q8 results](results/summary.md#windows-q8-instruction-sets) for timing and instruction estimates with [AVX-VNNI](packed.asm#L662) and [AVX2](packed.asm#L695). [Clang](packed.asm#L744) widened each 32-byte input to a full ZMM register, multiplied adjacent word pairs with `VPMADDWD` and reduced one block per iteration. [GCC](packed.asm#L774) used two 256-bit `VPDPWSSD` instructions on widened halves followed by a horizontal reduction. These measurements apply to the Ryzen host. CPUs with different vector throughput or clock behavior may rank the paths differently.
 
 ## Sobel gradients
 
@@ -52,7 +52,7 @@ The [expansion pass](../../src/arch/byte_tables.h) carries the output address th
 
 The 1 KiB table carries the length in the high byte of each word. With seven-bit digits the payloads cannot carry into that byte when added in pairs. A shift of their sum gives the next pointer increment. Other alphabets use separate shifts. The [main loop](packed.asm#L496) takes **163 instructions for 32 input bytes**, down from two trips of 91. The larger step leaves 32 scalar bytes on this 8 KiB input, up from 16. At least three scalar bytes always remain to overwrite the temporary suffix of the last wide store. Short inputs, possible overlap and possible cursor overflow retain the original loop.
 
-A [repeat with the same binaries](results/nginx-repeat.json) measured 1.5083 µs for PR #11 and 1.4399 µs for the new build, a 4.5% reduction.
+The [repeat with the same binaries](results/nginx-repeat.json) provides a second measurement of the effect of this change.
 
 The two wider loops cost space. The complete C worker grew from 63,488 to 64,000 bytes and the C++ worker from 57,344 to 57,856 bytes.
 
