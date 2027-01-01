@@ -18,11 +18,15 @@ The [standard suite](benchmarks/README.md#standard-native-suite) runs **15 workl
 
 ### Apple M4 Max Q8 after 0.3.0
 
-In the [latest standard run](benchmarks/apple/q8-tail/results.md), FTFTLC recorded lower median process CPU time, cycles and retired instructions than FTLC, Apple Clang and GCC on **all 15 workloads**. The [Q8 assembly study](benchmarks/apple/q8-tail/README.md) compares this build with [main at 40f2eb8](https://github.com/mitgor/ftftlc/commit/40f2eb8b65243fdf58d448bf6a8833e293e9feae).
+In the [latest standard run](benchmarks/apple/q8-eight/results.md), FTFTLC recorded lower median process CPU time, cycles and retired instructions than FTLC, Apple Clang and GCC on **all 15 workloads**. Performance cores retired 99.95% of the instructions in the selected samples. The [Q8 assembly study](benchmarks/apple/q8-eight/README.md) compares this build with [main at 00c2a23](https://github.com/mitgor/ftftlc/commit/00c2a2307395be53d546f62d13b524c7297ffc10).
 
-* At **256 blocks**, FTFTLC measured **117.46 ns** versus 122.56 ns for Clang and 122.23 ns for GCC. Prior FTFTLC took 117.56 ns. The full loop retained its [staggered loads](benchmarks/apple/q8-ahead/README.md) and [16-block entry point](study/apple_compress/README.md#q8).
-* At **31 blocks**, FTFTLC took **11.38 ns** versus 11.71 ns previously, 11.73 ns for Clang and 11.80 ns for GCC. It used less CPU time in all ten paired samples against each control.
-* At **eight blocks**, the [cleanup change](benchmarks/apple/q8-tail/README.md#eight-blocks) reduced the median from 14.03 to **12.05 cycles**. CPU time fell by 13.80% versus prior FTFTLC. FTFTLC and GCC both measured 3.20 ns to two decimal places. Clang took 3.14 ns.
+| Q8 blocks | FTFTLC ns | Prior FTFTLC ns | Apple Clang ns | GCC ns |
+|---|---:|---:|---:|---:|
+| 8 | **4.213** | 4.438 | 4.309 | 4.402 |
+| 31 | 16.230 | **16.114** | 16.312 | 16.481 |
+| 256 (standard) | 101.70 | **101.60** | 107.66 | 106.55 |
+
+At **eight blocks**, [paired loads at fixed offsets](benchmarks/apple/q8-eight/README.md#fixed-offset-loads) cut the median from 12.05 to 11.42 cycles. FTFTLC used 2.23% less CPU time than Clang and 4.29% less than GCC. At 31 blocks it still beat both, though CPU time rose 0.72% against the prior build. The [256-block loop](benchmarks/apple/q8-eight/README.md#longer-inputs) kept the same instructions and used 5.53% less CPU time than Clang and 4.56% less than GCC.
 
 The Windows and Apple comparison below uses the separate PR #15 Apple measurements.
 
