@@ -140,8 +140,13 @@ struct Dots {
         auto clear = [&] {
             for (int k = 0; k < count; ++k) acc[k] = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
         };
+        // Two blocks have room for a full cache line per plane and
+        // block. Triples and quartets use 32 bytes to bound register
+        // pressure. Start differences after the next block is loaded.
+        const int vectors = count == 2 ? 4 : 2;
+        const int lag = count == 2 ? 1 : 2;
         if (clear_first) clear();
-        for (int t = 0; t < stride; t += 32) {
+        for (int t = 0; t < stride; t += 16 * vectors) {
             Inst *x[8], *y[8];
             auto difference = [&](int u) {
                 x[u] = vec(loop, neon_vop(true, 0, neon_abs_diff), {x[u], y[u]}, Ty::I8);
@@ -149,24 +154,23 @@ struct Dots {
             for (int k = 0; k < count; ++k) {
                 int at = (j + k) * stride + t;
                 if (prefix && at < 64) {
-                    for (int u : {0, 1}) {
+                    for (int u = 0; u < vectors; ++u) {
                         x[u] = prefix->x[at / 16 + u];
                         y[u] = prefix->y[at / 16 + u];
                     }
                 } else {
-                    for (int u : {0, 1}) x[2 * k + u] = read_vector(loop, a, at + 16 * u);
-                    for (int u : {0, 1}) y[2 * k + u] = read_vector(loop, b, at + 16 * u);
+                    for (int u = 0; u < vectors; ++u) x[vectors * k + u] = read_vector(loop, a, at + 16 * u);
+                    for (int u = 0; u < vectors; ++u) y[vectors * k + u] = read_vector(loop, b, at + 16 * u);
                 }
-                if (k >= 2)
-                    for (int u : {0, 1}) difference(2 * (k - 2) + u);
+                if (k >= lag)
+                    for (int u = 0; u < vectors; ++u) difference(vectors * (k - lag) + u);
             }
             // Later groups start their loads before clearing the sums.
-            if (!t && !clear_first && !prefix) clear();
-            for (int u = 2 * (count - 2); u < 2 * count; ++u) difference(u);
-            if (!t && prefix) clear();
-            for (int u : {0, 1})
+            if (!t && !clear_first) clear();
+            for (int u = vectors * (count - lag); u < vectors * count; ++u) difference(u);
+            for (int u = 0; u < vectors; ++u)
                 for (int k = 0; k < count; ++k)
-                    acc[k] = vec(loop, enc, {acc[k], x[2 * k + u], ones}, Ty::I32);
+                    acc[k] = vec(loop, enc, {acc[k], x[vectors * k + u], ones}, Ty::I32);
         }
     }
 
@@ -237,24 +241,28 @@ struct Dots {
         hi = group(2);
     }
 
-    // A one-block run needs neither an aligned count nor cleanup cursors.
-    // Load only the two halves of each plane and keep the sum in SIMD.
-    void single_dot(IRBuilder& one, Inst* a, Inst* b, Inst* out, int j) const {
+    struct DotPrefix {
         Inst *x[2], *y[2];
-        for (int h : {0, 1}) x[h] = read_vector(one, a, j * stride + 16 * h);
-        for (int h : {0, 1}) y[h] = read_vector(one, b, j * stride + 16 * h);
+    };
+
+    DotPrefix load_dot(IRBuilder& ib, Inst* a, Inst* b, int j) const {
+        DotPrefix first;
+        for (int h : {0, 1}) first.x[h] = read_vector(ib, a, j * stride + 16 * h);
+        for (int h : {0, 1}) first.y[h] = read_vector(ib, b, j * stride + 16 * h);
+        return first;
+    }
+
+    // A one-block run needs neither an aligned count nor cleanup cursors.
+    void single_dot(IRBuilder& one, Inst* a, Inst* b, Inst* out, int j, const DotPrefix* prefix = nullptr) const {
+        DotPrefix first = prefix ? *prefix : load_dot(one, a, b, j);
         Inst* acc = WordLoops::splat(one, one.constant(Ty::I32, 0));
-        for (int h : {0, 1}) acc = vec(one, enc, {acc, x[h], y[h]}, Ty::I32);
+        for (int h : {0, 1}) acc = vec(one, enc, {acc, first.x[h], first.y[h]}, Ty::I32);
         Inst* sum = vec(one, neon_sum_words, {acc}, Ty::I32);
         Inst* low = one.make(Op::VToInt, Ty::F32, {sum});
         low->imm = i64(VToIntKind::LowF32);
         one.store(Ty::F32, one.offset(out, 4 * j), low)->set_align(1);
         one.branch(nullptr, c.exit);
     }
-
-    struct DotPrefix {
-        Inst *x[2], *y[2];
-    };
 
     void store_dots(IRBuilder& loop, Inst* a, Inst* b, Inst* out, int j, int count = 4,
                     const DotPrefix* first = nullptr) const {
@@ -343,10 +351,7 @@ struct Dots {
         ones->mem = Ty::I64;
         Inst* other = init.offset(src, gap);
         Block *one = f.new_block(), *multi = f.new_block(), *pair = f.new_block(), *triple = f.new_block();
-        // Keep the pair on the short path. Move the other reductions
-        // out of line so the wide path reaches its exit over less code.
-        if (!f.profiled) one->hint_cold = triple->hint_cold = true;
-        one->align_loop32 = true;
+        if (!f.profiled) one->hint_cold = true;
         pair->stream_vectors = true;
         SadPrefix prefix;
         for (int i = 0; i < 4; ++i) prefix.x[i] = read_vector(init, src, 16 * i);
@@ -559,8 +564,7 @@ struct Dots {
             DotPrefix first;
             if (!j) {
                 group->stream_vectors = true;
-                for (int h : {0, 1}) first.x[h] = read_vector(check, x, 16 * h);
-                for (int h : {0, 1}) first.y[h] = read_vector(check, y, 16 * h);
+                first = load_dot(check, x, y, 0);
             }
             const DotPrefix* prefix = j ? nullptr : &first;
             if (j == 12) check.branch(nullptr, partial);
@@ -611,22 +615,30 @@ struct Dots {
         Block *one = f.new_block(), *pair = f.new_block(), *triple = f.new_block(), *more = f.new_block();
         IRBuilder check(f, partial), pick(f, more), single(f, one), two(f, pair), three(f, triple);
         if (j == 4) pair->stream_vectors = triple->stream_vectors = true;
-        if (j == 16) {
-            partial->align_loop32 = true;
-            one->stream_vectors = true;
+        // A nonempty partial group is guaranteed here. In the first
+        // two groups of the second half, overlap the first block's
+        // paired loads with selection of the one-, two- or three-dot exit.
+        DotPrefix loaded;
+        const DotPrefix* prefix = nullptr;
+        if (j == 16 || j == 20) {
+            partial->stream_vectors = true;
+            loaded = load_dot(check, a, b, j);
+            prefix = &loaded;
+            one->align_loop32 = true;
         }
+        if (j == 16) one->stream_vectors = true;
         if (j == 20) pair->align_loop32 = true;
         // Keep each single at its fixed offset. Test the pair first
         // after eight results to shorten the two-result path.
         bool pair_first = j == 24;
         Inst* first = check.constant(Ty::I32, consumed + (pair_first ? 2 : 1));
         check.branch(check.cmp(Op::Eq, rem, first), pair_first ? pair : one, more);
-        single_dot(single, a, b, out, j);
+        single_dot(single, a, b, out, j, prefix);
         Inst* second = pick.constant(Ty::I32, consumed + (pair_first ? 1 : 2));
         pick.branch(pick.cmp(Op::Eq, rem, second), pair_first ? one : pair, triple);
-        store_dots(two, a, b, out, j, 2);
+        store_dots(two, a, b, out, j, 2, prefix);
         two.branch(nullptr, c.exit);
-        store_dots(three, a, b, out, j, 3);
+        store_dots(three, a, b, out, j, 3, prefix);
         three.branch(nullptr, c.exit);
     }
 

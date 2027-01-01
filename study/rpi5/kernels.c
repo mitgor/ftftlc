@@ -116,13 +116,13 @@ int main(void) {
     if (long_probe(src, 256, out, NULL) != 256 || emit(256)) return 10;
 
     src[2 * 17] = 1;
-    // Exercise both sides of the 36-retry guard and the back edge,
+    // Exercise both sides of the 44-retry guard and the back edge,
     // with an exact hit or an empty slot ending the chain.
-    for (U start = 986; start <= 988; ++start) {
+    for (U start = 978; start <= 980; ++start) {
         U key = 2;
         while ((key * 2654435761u >> 22) != start) ++key;
         for (U i = 0; i < 65; ++i) src[2048 + i] = key;
-        for (U steps = 35; steps <= 73; ++steps) {
+        for (U steps = 43; steps <= 89; ++steps) {
             U last = 2 * ((start + steps) & 1023);
             for (U hit = 0; hit < 2; ++hit) {
                 src[last] = hit ? key : 0;
@@ -136,6 +136,24 @@ int main(void) {
             src[last] = 1;
         }
     }
+
+    // Forward overlap makes the next cache line of query keys depend
+    // on earlier results. Also cover exact alias, backward overlap and
+    // output inside the table, which must not move any record read.
+    for (U i = 0; i < 1024; ++i) {
+        src[2 * i] = 0;
+        src[2 * i + 1] = 100 + i;
+    }
+    const U dest[] = {2047, 2048, 2049, 2063, 2064, 2065, 2079, 2080};
+    for (U j = 0; j < sizeof dest / sizeof dest[0]; ++j) {
+        for (U n = 30; n <= 97; ++n) {
+            for (U i = 2047; i < 2178; ++i) src[i] = random_word();
+            if (long_probe(src, n, src + dest[j], NULL) != n ||
+                fwrite(src + 2047, sizeof(U), 131, stdout) != 131) return 14;
+        }
+    }
+    for (U i = 0; i < 96; ++i) src[2048 + i] = 0;
+    if (long_probe(src, 96, src, NULL) != 96 || fwrite(src, sizeof(U), 96, stdout) != 96) return 15;
 
     // Include empty keys, hits and collisions on smaller tables.
     for (U i = 0; i < 32; ++i) {
@@ -181,7 +199,7 @@ int main(void) {
     // Exercise every aligned two-, four- and eight-bin range with preexisting counters near
     // wraparound. Flip one high bit at each byte of a complete prefix
     // and its scalar tail. A failed validation must leave no updates.
-    for (U width = 2; width <= 8; width *= 2) {
+    for (U width = 2; width <= 16; width *= 2) {
         for (U base = 0; base < 256; base += width) {
             U n = 64 + (base / width) % 32;
             U pattern = width == 2 ? 0x01010000u : width == 4 ? 0x03020100u : 0x07020500u;
