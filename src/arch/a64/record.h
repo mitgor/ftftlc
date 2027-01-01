@@ -32,7 +32,9 @@ constexpr int long_span = 32;
 inline bool wide_probes(u32 mask) { return a64_cortex_a76 && mask + 1 >= 4 * long_span; }
 // Group sizes must be powers of two for the tail mask.
 inline int query_group(u32 mask, bool packed) {
-    if (target_os_macos) return 64;
+    // More distinct first-probe sites help on long streams. Only
+    // expand the large aligned-record layout, not every masked loop.
+    if (target_os_macos) return packed && mask >= 255 ? 128 : 64;
     return packed && wide_probes(mask) ? 32 : 16;
 }
 
@@ -263,7 +265,9 @@ inline Inst* load_pair(Function& f, Inst* key, Inst* index) {
 constexpr int short_span = target_os_macos ? 11 : 18;
 inline Block* linear_probes(Function& f, Block* entry, Block* loop, Block* end, Inst* base, u32 mask,
                             Inst* origin, Inst* slot, Inst* next, Inst* pair, Inst* selected) {
-    const int probe_span = wide_probes(mask) ? long_span : short_span;
+    // Amortize the range test over 16 retries for larger Apple
+    // tables. Keep the masked wrap region short on small tables.
+    const int probe_span = target_os_macos && mask >= 63 ? 16 : wide_probes(mask) ? long_span : short_span;
     Block *guard = f.new_block(), *step = f.new_block();
     guard->hint_cold = true;
     entry->succs.set(0, guard);
