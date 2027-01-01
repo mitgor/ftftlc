@@ -2,7 +2,7 @@
 
 [All 15 results](results.md) · [Raw counters and hashes](performance.json) · [Escape disassembly](escape.asm) · [Backend source](../../src/arch/byte_tables.h)
 
-This report covers the URI escape change. Later studies cover [Q8 stores](q8/README.md), [NGINX hashing](hash/README.md), [FFmpeg SAD load order](sad/README.md) and [OpenCV Sobel gradients](sobel/README.md). See the [latest 15-workload results](sobel/results.md).
+This report covers the URI escape change. Later studies cover [Q8 stores](q8/README.md), [NGINX hashing](hash/README.md), [FFmpeg SAD load order](sad/README.md) and [OpenCV Sobel gradients](sobel/README.md). The [Q8 follow-up](q8-loads/README.md) includes the [latest 15-workload results](q8-loads/results.md) and a comparison across four block counts.
 
 ## NGINX URI escaping
 

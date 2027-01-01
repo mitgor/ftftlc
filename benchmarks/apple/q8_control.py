@@ -97,6 +97,7 @@ def add_studies(parser):
         dest="focus",
         help="use FFmpeg SAD instead of Q8",
     )
+    return study
 
 
 def main():

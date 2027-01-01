@@ -33,5 +33,20 @@ int main(void) {
             if (kernels[k](n) != (n <= blocks ? n : 0)) return 1;
             if (fwrite(output, 1, sizeof output, stdout) != sizeof output) return 2;
         }
+    // Check low-word stores for signed -1, a large negative sum and
+    // the largest unsigned sum, including all three residual slots.
+    for (U i = 0; i < sizeof input; ++i) input[i] = 0;
+    input[0] = 255;
+    input[gap] = 1;
+    for (U i = 32; i < 64; ++i) {
+        input[i] = 128;
+        input[gap + i] = 127;
+        input[i + 32] = input[gap + i + 32] = 255;
+    }
+    output[3] = 0x7e889922;
+    if (kernels[0](3) != 3 || output[0] != (U)-1 || output[1] != (U)(-128 * 127 * 32) ||
+        output[2] != 32 || output[3] != 0x7e889922) return 3;
+    if (kernels[1](3) != 3 || output[0] != 255 || output[1] != 128 * 127 * 32 ||
+        output[2] != 255 * 255 * 32 || output[3] != 0x7e889922) return 4;
     return 0;
 }

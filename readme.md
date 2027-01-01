@@ -8,6 +8,12 @@
 
 The [standard suite](benchmarks/README.md#standard-native-suite) runs **15 workloads**. It combines the original ten with OpenCV Sobel, NGINX header hashing and URI escaping, llama.cpp Q8 dot products and FFmpeg block SAD. On Apple Silicon use `sh benchmarks/run.sh --native` to build and measure, or append `--smoke` for correctness checks.
 
+### Apple M4 Max Q8 follow-up
+
+In a [new 15-workload run](benchmarks/apple/q8-loads/results.md) FTFTLC led Apple Clang 21, GCC 16.2 and FTLC 0.5.9 on all 15 tasks in median CPU time, cycles and retired instructions. The standard llama.cpp Q8 kernel took **120.83 ns** per 256 blocks versus **124.81 ns** for Clang and **123.97 ns** for GCC. Prior FTFTLC took 120.84 ns in the same run.
+
+The [assembly study](benchmarks/apple/q8-loads/README.md) shows how the compiler handles two remaining blocks together and stores an odd final sum directly from SIMD. In the [six-length comparison](benchmarks/apple/q8-loads/results.md#q8-by-block-count), three blocks took 14.25% less CPU time than before and matched Clang and GCC to two decimal places at 1.88 ns. The cross-platform tables below use the earlier paired study.
+
 ## All 15 workloads on Windows and Apple Silicon
 
 [Timing, instruction and cycle tables](study/windows/results/summary.md) · [Apple ARM64 assembly and reproduction](study/apple_pair/README.md) · [Windows x64 assembly](study/windows/README.md) · [Raw timing and variability CSV](study/windows/results/native.csv)

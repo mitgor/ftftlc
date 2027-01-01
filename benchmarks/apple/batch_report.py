@@ -9,6 +9,7 @@ from statistics import median
 from batches import DEST, FIELDS, NAMES, combine, run
 from publish import HEADER, HERE, LABELS, RULE, check_inputs, summarize, tables
 from q8_control import SCHEDULES, add_studies, by_length
+from q8_lengths import COMPILERS, LENGTHS, prefixes
 
 
 def verify_task(folder, data, name, labels=LABELS):
@@ -142,15 +143,62 @@ def continuous_rows(control, focus, workload):
     return lines
 
 
+def length_rows(folder, data):
+    extra = json.loads((folder / "lengths.json").read_text())
+    assert extra["binaries"] == {k: data["binaries"][k]["cpp"] for k in COMPILERS}
+    inputs = {
+        f"q8_{n}": [run.sha(raw), run.sha(ref)]
+        for n, raw, ref in prefixes(data)
+        if n in LENGTHS
+    }
+    assert inputs == extra["inputs"]
+    assert set(extra["results"]) == set(extra["batches"]) == set(inputs)
+    lines = [
+        "",
+        "## Q8 by block count",
+        "",
+        "Separate [four-worker comparison](lengths.json) with the same P-core rule. The 256-block row repeats the full input. Times are median CPU ns per call.",
+        "",
+        "| Blocks | FTFTLC | Prior FTFTLC | Clang | GCC | FTFTLC cycles | Prior cycles | FTFTLC instructions | Prior instructions |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for n in LENGTHS:
+        name = f"q8_{n}"
+        verify_task(folder, extra, name, COMPILERS)
+        stats = [summarize(extra, name, k) for k in COMPILERS]
+        cells = [1000 * r["cpu_us"] for r in stats]
+        for metric in ("cycles", "instructions"):
+            cells.extend(r[metric] for r in stats[:2])
+        lines.append(
+            f"| [{n}]({name}.json.gz) | " + " | ".join(f"{v:.2f}" for v in cells) + " |"
+        )
+    return lines
+
+
 def render(folder, archived, focus):
     title, study = {
         "q8": ("Q8", "Q8 store scheduling"),
+        "q8-loads": ("Q8", "Q8 loads and cleanup"),
         "nginx_hash": ("NGINX hash", "NGINX header hashing"),
         "sobel": ("OpenCV Sobel", "OpenCV Sobel halfword accumulation"),
         "sad": ("FFmpeg SAD", "FFmpeg SAD load scheduling"),
     }[focus]
     data = json.loads((folder / "run.json").read_text())
     check_inputs(data, archived, focus=focus)
+    lengths = focus == "q8-loads"
+    if lengths:
+        focus = "q8"
+        if archived:
+            prior = json.loads(
+                (HERE.parents[1] / "study/apple_pair/run.json").read_text()
+            )
+            assert data["compilers"]["previous"] == prior["compilers"]["ftftlc"]
+            assert data["sources"] == prior["sources"]
+            for worker in ("native", "c"):
+                assert (
+                    data["binaries"]["ftftlc"][worker]
+                    == prior["binaries"]["ftftlc"][worker]
+                )
     if archived and focus == "sobel":
         baseline = json.loads(
             (HERE.parents[1] / "study/apple_packed/run.json").read_text()
@@ -206,6 +254,8 @@ def render(folder, archived, focus):
     extra = paired_rows(data, unfiltered[focus], focus, title)
     if archived or (folder / "control.json").exists():
         extra.extend(control_rows(folder, data, focus, title, archived))
+    if lengths:
+        extra.extend(length_rows(folder, data))
     extra.extend(
         [
             "",
@@ -238,7 +288,13 @@ if __name__ == "__main__":
     mode.add_argument(
         "--local", action="store_true", help="summarize the local batch run"
     )
-    add_studies(parser)
+    add_studies(parser).add_argument(
+        "--q8-loads",
+        action="store_const",
+        const="q8-loads",
+        dest="focus",
+        help="check the Q8 loads and cleanup study",
+    )
     args = parser.parse_args()
     folder = (
         DEST

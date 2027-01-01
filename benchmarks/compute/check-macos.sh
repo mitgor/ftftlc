@@ -81,19 +81,38 @@ awk '
     }
 ' "$dir/edges.ir"
 
-# In the full-sized Q8 loop, each four-result vector is stored before
-# the next group of dot products. Ignore register choices and addresses.
+# Check eight wide groups, the four-block cleanup, a pair and a single.
+# Each group starts its loads before MOVI and stores before the next
+# dot product. The final ADDV must feed a word store directly.
 build/ftftlc -O3 benchmarks/compute/kernels.cpp -o "$dir/q8-schedule"
 otool -tvV "$dir/q8-schedule" > "$dir/q8-schedule.s"
 awk '
+    $2 == "ldp" && $3 ~ /^q/ {
+        loads = (last_load == NR - 1 ? loads + 1 : 1)
+        last_load = NR
+    }
+    $2 == "movi.2d" && loads == (groups == 9 ? 4 : 8) { zeros++ }
     $2 == "sdot.4s" { dots++ }
     dots && $2 == "addp.4s" { pairs++ }
     dots && $2 == "str" && $3 ~ /^q/ {
-        if (dots != 8 || pairs != 3) exit 1
-        dots = pairs = 0
-        if (++groups == 4) exit
+        if (loads != 8 || zeros != 4 || dots != 8 || pairs != 3) exit 1
+        loads = zeros = dots = pairs = 0
+        groups++
     }
-    END { if (groups != 4) exit 1 }
+    groups == 9 && $2 == "str" && $3 ~ /^d/ {
+        if (loads != 4 || zeros != 2 || dots != 4 || pairs != 2) exit 1
+        dots = 0
+        groups++
+    }
+    groups == 10 && $2 == "addv.4s" {
+        if (dots != 2) exit 1
+        result = $3
+        getline
+        if ($2 != "str" || $3 != result || $3 !~ /^s/) exit 1
+        tail = 1
+        exit
+    }
+    END { if (!tail) exit 1 }
 ' "$dir/q8-schedule.s"
 
 # The Sobel multiplier precedes the row loop. The vertical MLA
