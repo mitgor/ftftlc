@@ -53,6 +53,16 @@ for profile in rpi5 rpi5+nodotprod+nocrc+nolse; do
              $3 == "udot" { r[++n]=$4; if (n==8) exit }
              END { if (diff!=8 || n!=8) exit 1
                    for (i=1;i<=4;i++) if (seen[r[i]]++ || r[i]!=r[i+4]) exit 1 }' "$d/kernels.c.s"
+        # SAD cleanup and the Q8 three-block and single-block exits
+        # store ADDV results directly from SIMD registers.
+        for lang in c cpp; do
+            expected=1
+            if [ "$lang" = cpp ]; then expected=2; fi
+            awk -v expected="$expected" '$3 == "addv" { reg=$4; next }
+                 reg && $3 == "str" && $4 == reg { hits++ }
+                 { reg="" }
+                 END { if (hits<expected) exit 1 }' "$d/kernels.$lang.s"
+        done
     else
         if grep -Ew 'sdot|udot|crc32[bx]' "$d/runtime.c.s" "$d/kernels.c.s" "$d/kernels.cpp.s" "$d/check.c.s"; then exit 1; fi
         grep -qw ldaxr "$d/runtime.c.s"

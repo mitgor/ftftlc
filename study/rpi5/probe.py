@@ -94,7 +94,7 @@ def worker(path, data, expected, sample_ns=40_000_000):
                 raise RuntimeError(f"{path} exited with an error")
 
 
-def trial(name, bins=None, blocks=None, original=None, extended=False):
+def trial(name, bins=None, blocks=None, original=None, extended=False, pinned=False):
     data = (ROOT / "fixtures" / (name + ".bin")).read_bytes()
     expected = (ROOT / "fixtures" / (name + ".ref")).read_bytes()
     if blocks is not None:
@@ -120,13 +120,14 @@ def trial(name, bins=None, blocks=None, original=None, extended=False):
             paths = {revision: earlier, "ftftlc": paths["ftftlc"]}
     rows = {label: [] for label in paths}
     with ExitStack() as stack:
-        duration = 400_000_000 if extended else 40_000_000
+        duration = 100_000_000 if pinned else 400_000_000 if extended else 40_000_000
         measure = {
             label: stack.enter_context(worker(path, data, expected, duration))
             for label, path in paths.items()
         }
         order = tuple(paths)
-        for i in range(15 if extended else 8):
+        rounds = 9 if pinned else 15 if extended else 8
+        for i in range(rounds):
             start = i % len(order)
             for label in order[start:] + order[:start]:
                 rows[label].append(measure[label]())
@@ -138,6 +139,12 @@ def trial(name, bins=None, blocks=None, original=None, extended=False):
 LENGTHS = {
     "sad": (1, 3, 4, 7, 8, 12, 15, 16, 17, 24, 31, 32),
     "q8": (1, 2, 3, 4, 8, 15, 16, 17, 31, 32, 33, 64, 128, 255, 256),
+}
+
+# Exercise every short input and the first two wide-loop boundaries.
+SWEEP = {
+    "sad": tuple(range(1, 33)),
+    "q8": (*range(1, 34), 47, 63, 64, 128, 255, 256),
 }
 
 # All positive cycle deltas in results/blocks/summary.md.
@@ -157,12 +164,41 @@ def sweep(path, trials, extended=False):
                         writer.writerow([n, *row])
 
 
+# Include the maximum remainder on either side of the first full trip.
+Q8_BOUNDARIES = (16, 17, 31, 33, 255)
+
+
 def extended_trials(path, original):
-    # Recheck the half-loop boundary and Q8 tails in longer batches.
-    sweep(path, [
-        ({"sad": (16,)}, ("6af77b5", original, "ftftlc")),
-        ({"q8": (16, 17, 33)}, ("7744d4a", original, "previous")),
-    ], extended=True)
+    revision = "40f2eb8"
+    source = Path(__file__).parent / "results/alignment/control.json"
+    hashes = json.loads(source.read_text())["binaries"]
+    for folder, label, name in (
+        (original, revision, "previous"),
+        (ROOT, "previous", "ftftlc"),
+    ):
+        worker = folder / "cpp" / label
+        if hashlib.sha256(worker.read_bytes()).hexdigest() != hashes[name]["cpp"]:
+            raise ValueError(f"{worker} does not match {source}")
+    earlier = (revision, original, revision)
+    sweep(path, [({"q8": Q8_BOUNDARIES}, earlier)], extended=True)
+
+
+def pinned_trials(path, original):
+    # All three workers inherit the same affinity from the runner.
+    # Rotate first position equally often within each core.
+    allowed = os.sched_getaffinity(0)
+    earlier = ("40f2eb8", original, "40f2eb8")
+    try:
+        with path.open("w") as stream:
+            writer = csv.writer(stream, lineterminator="\n")
+            writer.writerow(["core", "blocks", "workload", "compiler", "sample", "cpu_ns", *EVENTS])
+            for core in sorted(allowed):
+                os.sched_setaffinity(0, {core})
+                for n in (16, 17, 33):
+                    for row in trial("q8", blocks=n, original=earlier, extended=True, pinned=True):
+                        writer.writerow([core, n, *row])
+    finally:
+        os.sched_setaffinity(0, allowed)
 
 
 def main():
@@ -170,7 +206,7 @@ def main():
     parser.add_argument(
         "--original",
         type=Path,
-        help="directory with the saved C and C++ workers from the blocks comparison",
+        help="directory with the historical workers including cpp/40f2eb8",
     )
     args = parser.parse_args()
     if sys.platform != "linux" or platform.machine() != "aarch64":
@@ -192,6 +228,7 @@ def main():
             trials.append((sizes, (revision, args.original, label)))
         sweep(dest / "recovery.csv", trials)
         extended_trials(dest / "boundaries.csv", args.original)
+        pinned_trials(dest / "cores.csv", args.original)
     with (dest / "probes.csv").open("w") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(["workload", "compiler", "sample", "cpu_ns", *EVENTS])
@@ -202,7 +239,12 @@ def main():
         writer.writerow(["active_bins", "schedule", "sample", "cpu_ns", *EVENTS])
         for bins in (256, 128, 64, 32, 16, 8, 4, 2, 1):
             writer.writerows(trial("histogram", bins))
-    sweep(dest / "lengths.csv", [(LENGTHS, None)])
+    sweep(dest / "lengths.csv", [(SWEEP, None)])
+    with (dest / "extended.csv").open("w") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(["workload", "compiler", "sample", "cpu_ns", *EVENTS])
+        for name in ("lookup", "histogram", "sad", "q8"):
+            writer.writerows(trial(name, extended=True))
 
 
 if __name__ == "__main__":

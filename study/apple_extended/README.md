@@ -35,7 +35,7 @@ This takes **18 instructions per four pixels** in the vector loop, down from 29 
 
 The [first probe](loops.asm#L111) now loads a query and advances its cursor in one instruction. The payload store advances a separate destination pointer. The [range guard](loops.asm#L99) keeps the indexed loop for queries whose biased 32-bit subscript could wrap.
 
-The [previous retries](loops.asm#L312) each depended on the preceding masked offset. With a matching power-of-two mask, [eight retry sites](loops.asm#L147) can compute byte offsets from the same origin. Here the origin is `hash >> 19`. At retry `j`, the offset is `(origin + 8*j) & 0x1ff8`. The low three bits disappear under the mask, and the eighth miss advances the origin by 64 bytes. Each load remains conditional on the previous mismatch. A matching key or an empty slot still ends the search. [Cortex-A76](../../src/arch/a64/record.h) keeps its 52-retry schedule.
+The [previous retries](loops.asm#L312) each depended on the preceding masked offset. With a matching power-of-two mask, [eight retry sites](loops.asm#L147) can compute byte offsets from the same origin. Here the origin is `hash >> 19`. At retry `j`, the offset is `(origin + 8*j) & 0x1ff8`. The low three bits disappear under the mask, and the eighth miss advances the origin by 64 bytes. Each load remains conditional on the previous mismatch. A matching key or an empty slot still ends the search. [Cortex-A76](../../src/arch/a64/record.h) uses the updated 46-retry schedule after integration.
 
 ## Measurement and reproduction
 

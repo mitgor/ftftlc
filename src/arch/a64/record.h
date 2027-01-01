@@ -188,7 +188,7 @@ inline void lower(Function& f) {
         // Align the hot query loop only. Use eight independent retries
         // on Apple Silicon and keep the longer A76 collision schedule.
         const bool streaming = independent && stream_queries(f, origin, loop, end);
-        const int probes = streaming ? (a64_cortex_a76 ? 52 : 8) : 5;
+        const int probes = streaming ? (a64_cortex_a76 ? 46 : 8) : 5;
         for (int j = 1; j < probes; ++j) {
             Block* copy = f.new_block();
             copy->hint_cold = true;

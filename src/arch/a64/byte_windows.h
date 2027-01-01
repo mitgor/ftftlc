@@ -7,7 +7,7 @@ namespace Ftl::Backend::ByteWindows {
 // Pairwise adds form [sum0, sum1, sum2, sum3] entirely in SIMD registers.
 struct Dots {
     CountedLoop c{};
-    Inst *src, *dst, *store;
+    Inst *src, *dst, *store, *base = nullptr;
     i64 enc, gap;
     int stride;
     bool sad;
@@ -41,7 +41,6 @@ struct Dots {
         sad = dot->ops[1]->op == Op::VOp && dot->ops[1]->imm == abd;
         if (sad ? enc != neon_byte_dot(true) : loads > 8) return false;
         stride = loads * 8;
-        Inst* base = nullptr;
         for (int off = stride - 16; off >= 0; off -= 16) {
             if (dot->op != Op::VOp || dot->imm != enc || dot->ops.size() != 3) return false;
             Inst *a = dot->ops[1], *d = dot->ops[2];
@@ -222,23 +221,55 @@ struct Dots {
             acc[k] = vec(loop, enc, {acc[k], x[k][0], y[k][0]}, Ty::I32);
         for (int k = 0; k < count; ++k) {
             acc[k] = vec(loop, enc, {acc[k], x[k][1], y[k][1]}, Ty::I32);
-            if (k & 1) half[k / 2] = reduce_pair(loop, acc[k - 1], acc[k]);
+            if (k & 1 && count != 3) half[k / 2] = reduce_pair(loop, acc[k - 1], acc[k]);
         }
-        if (count == 2) {
-            // ADDP duplicates the pair in the high half. Store only
-            // the two low words so the following output stays intact.
+        if (count < 4) {
+            // Finish all three dots before the first reduction. ADDP
+            // duplicates the pair, so store only the low two words.
+            if (count == 3) half[0] = reduce_pair(loop, acc[0], acc[1]);
             Inst* pair = reduce_pair(loop, half[0], half[0]);
             Inst* low = loop.make(Op::VToInt, Ty::F64, {pair});
             low->imm = i64(VToIntKind::LowF64);
-            loop.store(Ty::F64, out, low)->set_align(1);
+            loop.store(Ty::F64, loop.offset(out, 4 * j), low)->set_align(1);
+            if (count == 3) {
+                Inst* sum = vec(loop, neon_sum_words, {acc[2]}, Ty::I32);
+                Inst* word = loop.make(Op::VToInt, Ty::F32, {sum});
+                word->imm = i64(VToIntKind::LowF32);
+                loop.store(Ty::F32, loop.offset(out, 4 * (j + 2)), word)->set_align(1);
+            }
         } else {
             loop.store(Ty::V128, loop.offset(out, 4 * j), reduce_pair(loop, half[0], half[1]))->set_align(1);
         }
     }
 
+    // ADDV leaves the result in the low word. Use an S-register store
+    // to preserve its bits without a round trip through a GPR.
+    void store_low_word(Function& f, Inst* sum) const {
+        Inst* low = IRBuilder(f).before(store).make(Op::VToInt, Ty::F32, {sum});
+        low->imm = i64(VToIntKind::LowF32);
+        set_operand(store, 1, low);
+        store->mem = Ty::F32;
+    }
+
     void sad_tail(Function& f, Block* check, Inst* aligned) {
-        // The original loop already reduces one full block at a time.
-        // The preheader still leads directly here for short runs.
+        // This A76 path has a separate output array and a 256-byte
+        // stride. Keep the matched loop index for its last 1-3 blocks.
+        // Load 64 bytes from each plane before issuing the differences.
+        Inst* sum = store->ops[1]->ops[0];
+        Inst* ones = sum->ops[0]->ops[2];
+        auto ib = IRBuilder(f).before(sum);
+        Inst* other = ib.offset(base, gap);
+        Inst* acc = WordLoops::splat(ib, ib.constant(Ty::I32, 0));
+        for (int off = 0; off < stride; off += 64) {
+            Inst *x[4], *y[4];
+            for (int k = 0; k < 4; ++k) x[k] = read_vector(ib, base, off + 16 * k);
+            for (int k = 0; k < 4; ++k) y[k] = read_vector(ib, other, off + 16 * k);
+            for (int k = 0; k < 4; ++k)
+                x[k] = vec(ib, neon_vop(true, 0, neon_abs_diff), {x[k], y[k]}, Ty::I8);
+            for (Inst* diff : x) acc = vec(ib, enc, {acc, diff, ones}, Ty::I32);
+        }
+        set_operand(sum, 0, acc);
+        store_low_word(f, sum);
         if (c.bound->is_const()) {
             c.body->preds.set(c.pre_idx, check);
             set_operand(c.iv, c.pre_idx, aligned);
@@ -289,11 +320,7 @@ struct Dots {
         remove_pred(c.body, c.body);
         c.body->take_last();
         IRBuilder(f, c.body).end(nullptr, c.exit);
-        Inst* sum = store->ops[1]->ops[0];
-        Inst* low = IRBuilder(f).before(store).make(Op::VToInt, Ty::F32, {sum});
-        low->imm = i64(VToIntKind::LowF32);
-        set_operand(store, 1, low);
-        store->mem = Ty::F32;
+        store_low_word(f, store->ops[1]->ops[0]);
     }
 
     // For bounded SAD runs, stop after the last complete group of eight.
@@ -341,21 +368,27 @@ struct Dots {
 
     // A76 has at most fifteen Q8 blocks left. Exit early after a complete
     // quartet and share one pair and one single result among all exits.
-    void dot_tail(Function& f, Block* entry, Inst* end, Inst* out, Inst* second) {
+    void dot_tail(Function& f, Block* entry, Inst* end, Inst* out) {
         Block *many = f.new_block(), *pair = f.new_block(), *group = f.new_block();
         IRBuilder test(f, entry), setup(f, many), two(f, pair);
         Inst* rem = test.make(Op::And, Ty::I32, {c.bound, test.constant(Ty::I32, 15)});
         test.end(test.cmp(Op::Eq, rem, test.constant(Ty::I32, 1)), c.body, many);
         many->preds = {entry};
 
-        auto offset = [](IRBuilder& ib, Inst* count) {
-            Inst* n = ib.make(Op::ZExt, Ty::I64, {count});
-            return ib.make(Op::Shl, Ty::I64, {n, ib.constant(Ty::I64, 5)});
-        };
-        Inst* skip = offset(setup, end);
-        Inst* x = plus(setup, src, skip);
-        Inst* y = plus(setup, second, skip);
-        setup.branch(setup.cmp(Op::Ult, rem, setup.constant(Ty::I32, 4)), pair, group);
+        // A short input starts at the original address. Only a remainder
+        // after a full half needs the scaled offset. Derive the second
+        // plane here so its initial pointer need not survive the wide loop.
+        Block *advance = f.new_block(), *ready = f.new_block();
+        IRBuilder skip(f, advance), join(f, ready);
+        setup.branch(setup.cmp(Op::Eq, end, setup.constant(Ty::I32, 0)), ready, advance);
+        Inst* n = skip.make(Op::ZExt, Ty::I64, {end});
+        Inst* offset = skip.make(Op::Shl, Ty::I64, {n, skip.constant(Ty::I64, 5)});
+        Inst* next = plus(skip, src, offset);
+        skip.branch(nullptr, ready);
+        if (!f.profiled) advance->hint_cold = true;
+        Inst* x = join.make(Op::Phi, Ty::I64, {src, next});
+        Inst* y = join.offset(x, gap);
+        join.branch(join.cmp(Op::Ult, rem, join.constant(Ty::I32, 4)), pair, group);
         Inst* pa = two.make(Op::Phi, Ty::I64, {x});
         Inst* pb = two.make(Op::Phi, Ty::I64, {y});
         Inst* po = two.make(Op::Phi, Ty::I64, {out});
@@ -372,6 +405,19 @@ struct Dots {
                 group = f.new_block();
                 check.branch(check.cmp(Op::Ult, rem, check.constant(Ty::I32, j + 8)), partial, group);
             }
+
+            // At the end of the last quartet the remaining count is
+            // 1, 2 or 3. Finish the longest case in place, avoiding
+            // three cursor updates and a return to the scalar loop.
+            if (j == 8) {
+                Block *three = f.new_block(), *other = f.new_block();
+                IRBuilder choose(f, partial), finish(f, three);
+                choose.branch(choose.cmp(Op::Eq, rem, choose.constant(Ty::I32, 15)), three, other);
+                store_dots(finish, x, y, out, j + 4, 3);
+                finish.branch(nullptr, c.exit);
+                partial = other;
+            }
+            if (!f.profiled) partial->hint_cold = true;
 
             // Only a partial group needs the next addresses. The three
             // offsets are constants, independent of the last result.
@@ -647,7 +693,7 @@ struct Dots {
             fallback->preds = {head};
             rest.branch(rest.cmp(Op::Ult, end, c.bound), fallback, c.exit);
             if (stream) stream_tail(f, fallback, end, limit);
-            else if (halves) dot_tail(f, fallback, end, limit, second);
+            else if (halves) dot_tail(f, fallback, end, limit);
             else sad_quartets(f, fallback, end, limit, ones);
             if (direct) {
                 // Add this predecessor after finish_dot has removed the back edge.
