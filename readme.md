@@ -28,19 +28,19 @@ In the [latest Apple run](benchmarks/apple/q8-pairs/results.md), FTFTLC used les
 
 At eight and 31 blocks, [mixing streaming and paired loads](benchmarks/apple/q8-pairs/README.md) widened the cycle lead over Clang and GCC in a [four-round comparison](benchmarks/apple/q8-pairs/results.md#rotating-worker-order). At 31 blocks, median CPU time fell 1.26% against prior main. At eight blocks, cycles fell 0.31% but CPU time rose 0.09%. The unchanged 256-block loop took 117.72 ns per call, 4.98% less than Clang and 4.54% less than GCC.
 
-The Apple comparison below measures [the integrated build](https://github.com/mitgor/ftftlc/commit/5c5f9e661c66ccddd4cb6c652c719c810c2bc8a9) against PR #18. It includes the Q8 remainder change and the new compositing and lookup schedules.
+The [0.4.0 control](study/windows/results/release-macos.json) and [current Apple build](https://github.com/mitgor/ftftlc/commit/ebb4856fc572233397c0f1375a5fed0f84f1cc8e) include the same Q8 schedule. The [earlier comparison with PR #18](study/apple_groups/results.md) remains available.
 
 ## All 15 workloads on Windows and Apple Silicon
 
-[Timing, instruction and cycle tables](study/windows/results/summary.md) · [Apple ARM64 assembly and reproduction](study/apple_groups/README.md) · [Windows x64 assembly](study/windows/README.md) · [Raw timing and variability CSV](study/windows/results/native.csv)
+[Timing, instruction and cycle tables](study/windows/results/summary.md) · [Apple ARM64 assembly and reproduction](study/apple_wide/README.md) · [Windows x64 assembly](study/windows/README.md) · [Raw timing and variability CSV](study/windows/results/native.csv)
 
 ### Apple Silicon
 
-On the M4 Max, FTFTLC recorded the lowest median process CPU time on **15 of 15 workloads**, the fewest cycles on **15 of 15** and the fewest retired instructions on **15 of 15** against FTLC 0.5.9, Apple Clang 21 and GNU GCC 16.2. The [full run](study/apple_groups/results.md) measured the PR #18 build alongside all four compilers at `-O3`.
+On the M4 Max, FTFTLC recorded the lowest median process CPU time on **15 of 15 workloads**, the fewest cycles on **15 of 15** and the fewest retired instructions on **15 of 15** against FTLC 0.5.9, Apple Clang 21 and GNU GCC 16.2. The [full run](study/apple_wide/results.md) also measured FTFTLC 0.4.0 alongside all four compilers at `-O3`.
 
-* **Alpha compositing** took 0.3629 µs per 2,048 pixels versus 0.3640 µs for PR #18 and 0.9564 µs for Clang. The [paired NEON loads and stores](study/apple_groups/README.md#alpha-compositing) reduced retired instructions by 22.04%. The 0.29% time difference was smaller than the median absolute deviation for either build.
-* **Lookup** took 2.5798 µs per 2,048 queries versus 2.9547 µs for PR #18 and 3.3235 µs for Clang. [Grouping eight queries](study/apple_groups/README.md#key-value-lookup) reduced CPU time by 12.69% and cycles by 13.54%.
-* **Core placement** varied during the run. The [unfiltered medians](study/apple_groups/results.md#cpu-time-including-all-batches-in-µs) include batches where workers migrated to efficiency cores.
+* **Lookup** took 3.2339 µs per 2,048 queries versus 3.3931 µs for 0.4.0 and 4.3361 µs for Clang. [Loading keys and values together in groups of 16 queries](study/apple_wide/README.md#key-value-lookup) reduced CPU time by 4.69%, cycles by 4.37% and instructions by 4.10% against 0.4.0. A separate [25%-full table](study/apple_wide/results.md#separate-repeat-and-table-occupancy) took 4.03% more CPU time than 0.4.0.
+* **Alpha compositing** took 0.4645 µs per 2,048 pixels on both FTFTLC builds versus 1.2182 µs for Clang. [Streaming NEON loads and stores](study/apple_wide/README.md#alpha-compositing) cut retired instructions by 12.34% with effectively unchanged CPU time.
+* **Core placement** varied during the run. The [unfiltered medians](study/apple_wide/results.md#cpu-time-including-all-batches-in-µs) include batches where workers migrated to efficiency cores. Compare timings within this run because CPU frequency and system load differed from earlier studies.
 
 See the [Q8 remainder study](benchmarks/apple/q8-31/README.md), earlier [Q8 results at ten lengths](benchmarks/apple/q8-tail/README.md), [NGINX escaping and Sobel](study/apple_compress/README.md), [SAD scheduling](benchmarks/apple/sad/README.md) and [header hashing](benchmarks/apple/hash/README.md).
 
@@ -55,7 +55,7 @@ In a [separate comparison with PR #19](study/windows/results/summary.md#windows-
 
 FTFTLC and FTLC require AVX2 and BMI2 on x64. This Ryzen also supports the AVX-512 paths that FTFTLC selects at runtime. See the earlier [Zen 5 comparison](study/windows/results/summary.md#windows-zen-5-comparison) for Clang and GCC with `-march=znver5` and an additional FTFTLC worker forced to AVX2. The [Q8 instruction set comparison](study/windows/results/summary.md#windows-q8-instruction-sets) measures all three FTFTLC paths. The [five-task AVX2 comparison](study/windows/results/summary.md#windows-avx2-comparison) enables AVX2 and BMI2 for Clang and GCC.
 
-Each chart row has its own scale. The Windows data combine [ten native tasks](study/windows/results/windows.json) and [five byte workloads](study/windows/results/compute.json). Each M4 Max sample includes at least two CPU seconds from batches with 99% or more of their instructions on performance cores. The [Apple rebuild](study/apple_groups/rebuild.json) verified all three timed FTFTLC executables for that study. The [0.4.0 macOS build](study/windows/results/release-macos.json) also includes [newer Q8 scheduling](https://github.com/mitgor/ftftlc/commit/5fef5f6) in its C++ worker.
+Each chart row has its own scale. The Windows data combine [ten native tasks](study/windows/results/windows.json) and [five byte workloads](study/windows/results/compute.json). Each M4 Max sample includes at least two CPU seconds from batches with 99% or more of their instructions on performance cores. The [Apple rebuild](study/apple_wide/rebuild.json) verified the driver and all three timed FTFTLC executables byte for byte.
 
 ![CPU time on Windows Ryzen and Apple M4 Max](study/windows/results/cpu_us.svg)
 
@@ -66,21 +66,21 @@ Each result is median process CPU time in **µs per complete task**. Lower is be
 <!-- apple-native -->
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **8.973** | 9.677 | 11.209 | 11.502 |
-| FIR | **1.474** | 9.676 | 1.838 | 7.638 |
-| Fluid | **15.011** | 22.433 | 18.960 | 18.779 |
-| JSON scan | **3.191** | 11.296 | 10.980 | 12.962 |
-| Lookup | **2.580** | 3.504 | 3.324 | 4.064 |
-| Decimal | **2.294** | 4.797 | 5.869 | 6.383 |
-| Histogram | **2.749** | 3.288 | 3.054 | 3.161 |
-| Gzip | **49.738** | 147.268 | 130.252 | 119.884 |
-| Composite | **0.363** | 2.877 | 0.956 | 2.813 |
-| Varints | **2.891** | 4.830 | 3.331 | 3.751 |
-| Q8 dot | **0.0984** | 0.4542 | 0.1027 | 0.1025 |
-| Sobel | **0.6891** | 4.4099 | 4.1500 | 4.0778 |
-| Block SAD | **0.1393** | 0.2132 | 0.3199 | 0.1618 |
-| NGINX hash | **1.9642** | 4.8484 | 4.1953 | 4.5448 |
-| NGINX escape | **1.1608** | 4.8571 | 5.2828 | 5.6394 |
+| Heapsort | **11.698** | 12.600 | 14.587 | 14.974 |
+| FIR | **1.852** | 11.716 | 2.321 | 9.585 |
+| Fluid | **13.949** | 20.838 | 17.600 | 17.507 |
+| JSON scan | **4.110** | 14.499 | 14.014 | 16.778 |
+| Lookup | **3.234** | 4.573 | 4.336 | 5.296 |
+| Decimal | **2.930** | 6.188 | 7.631 | 8.260 |
+| Histogram | **3.433** | 4.108 | 3.795 | 3.891 |
+| Gzip | **62.738** | 185.904 | 163.868 | 152.454 |
+| Composite | **0.465** | 3.640 | 1.218 | 3.570 |
+| Varints | **3.591** | 6.090 | 4.196 | 4.903 |
+| Q8 dot | **0.1153** | 0.5328 | 0.1211 | 0.1205 |
+| Sobel | **0.6280** | 4.0423 | 3.8223 | 3.7456 |
+| Block SAD | **0.1255** | 0.1924 | 0.2881 | 0.1455 |
+| NGINX hash | **1.7240** | 4.3364 | 3.7407 | 4.0558 |
+| NGINX escape | **1.0891** | 4.5813 | 4.9846 | 5.3176 |
 <!-- apple-native -->
 
 ### Windows x64 on Ryzen 9 9950X3D
@@ -123,9 +123,9 @@ In this earlier suite, physical CPU times come from an Apple M4 Max. The other t
 
 ### Consumer and server workloads
 
-The chart below shows the four [consumer and server workloads](benchmarks/extended/README.md) from the current [15-task run](study/apple_groups/results.md) on the M4 Max. The earlier eleven-target study used a separate worker and rotated the server tests. Its [original chart](benchmarks/extended/results/cpu.svg) and [timing data](benchmarks/extended/results/timings.csv) remain available.
+The chart below shows the four [consumer and server workloads](benchmarks/extended/README.md) from the current [15-task run](study/apple_wide/results.md) on the M4 Max. The earlier eleven-target study used a separate worker and rotated the server tests. Its [original chart](benchmarks/extended/results/cpu.svg) and [timing data](benchmarks/extended/results/timings.csv) remain available.
 
-![CPU microseconds per task for four workloads on Apple M4 Max](study/apple_groups/cpu.svg)
+![CPU microseconds per task for four workloads on Apple M4 Max](study/apple_wide/cpu.svg)
 
 ## ESP32 LX6 and ESP32-S3 LX7
 
