@@ -84,10 +84,12 @@ inline void increments(IRBuilder& loop, Inst* input, Inst* const* bins) {
         if constexpr (banks == 1) {
             // Visit even and odd words in pairs, seven words apart.
             // Advancing each pair by ten modulo sixteen covers every
-            // word of its parity once. Start the next byte one pair ahead.
+            // word of its parity once. Stagger odd byte positions by
+            // another four words to vary the distance between updates.
             static_assert(batch == 32);
-            int word = (5 * k + 2 * (k % 2) + 10 * (k / 16)) % 16;
-            i = 8 * word + k / 16;
+            int pos = k / 16;
+            int word = (5 * k + 2 * (k % 2) + 10 * pos + 4 * (pos % 2)) % 16;
+            i = 8 * word + pos;
         }
         if constexpr (banks == 2) i = 8 * (k / 2 % (batch / 2)) + 2 * (k / batch) + k % 2;
         Inst* byte = raw[i / 8];
@@ -177,12 +179,12 @@ inline void histogram(Function& f, const Plan& p, IRBuilder& init, Block* tail, 
 // Compare corresponding bytes in the first two 64-bit loads. A repeated
 // byte suggests frequent updates to the same counters. This is only a
 // scheduling hint. Both loops count the entire input from the beginning.
-inline Inst* prefer_banks(IRBuilder& init, Inst* src, Inst*& narrow) {
+inline Inst* prefer_banks(IRBuilder& init, Inst* src, Inst*& narrow, Inst*& diff) {
     Inst* a = init.load(Ty::I64, Ty::I64, src);
     Inst* b = init.load(Ty::I64, Ty::I64, init.offset(src, 8));
     a->set_align(1);
     b->set_align(1);
-    Inst* diff = init.make(Op::Xor, Ty::I64, {a, b});
+    diff = init.make(Op::Xor, Ty::I64, {a, b});
     Inst* dec = init.make(Op::Sub, Ty::I64, {diff, init.constant(Ty::I64, 0x0101010101010101LL)});
     Inst* inv = init.make(Op::Xor, Ty::I64, {diff, init.constant(Ty::I64, -1)});
     Inst* bits = init.make(Op::And, Ty::I64, {inv, dec});
@@ -201,8 +203,8 @@ inline void widen(Function& f, const Plan& p) {
     c.pre->take_last();
     IRBuilder ib(f, c.pre), init(f, setup), rest(f, tail);
     Inst* limit = ib.make(Op::And, Ty::I32, {c.bound, ib.constant(Ty::I32, -step)});
-    // Avoid the bank setup and merge on small inputs.
-    Inst* safe = ib.cmp(Op::Uge, c.bound, ib.constant(Ty::I32, p.taps ? step : 512));
+    // The A76 direct histogram needs just one full batch.
+    Inst* safe = ib.cmp(Op::Uge, c.bound, ib.constant(Ty::I32, p.taps || a64_cortex_a76 ? step : 512));
     Inst* size = bytes(ib, c.bound);
     if (p.taps) {
         // The last scalar index is (n - 1) + (taps - 1).
@@ -229,7 +231,27 @@ inline void widen(Function& f, const Plan& p) {
             Block *dense = f.new_block(), *spread = f.new_block();
             Inst* narrow;
             Block *choose = f.new_block(), *medium = f.new_block();
-            init.branch(prefer_banks(init, p.src, narrow), dense, choose);
+            Inst* diff;
+            Inst* repeats = prefer_banks(init, p.src, narrow, diff);
+            Block *large = f.new_block(), *small = f.new_block(), *low = f.new_block();
+            init.branch(init.cmp(Op::Uge, c.bound, init.constant(Ty::I32, 512)), large, small);
+            IRBuilder full(f, large), brief(f, small), decide(f, low);
+            full.branch(repeats, dense, choose);
+
+            // Short, varied inputs benefit from the direct loop. With a
+            // narrow sample the scalar path usually costs less than a
+            // merge, unless the two words match or differ only in the
+            // low bit of each byte and there is enough work to amortize it.
+            brief.branch(narrow, low, spread);
+            Inst* same = decide.cmp(Op::Eq, diff, decide.constant(Ty::I64, 0));
+            Inst* upper = decide.make(Op::And, Ty::I64, {diff, decide.constant(Ty::I64, i64(0xfefefefefefefefeULL))});
+            Inst* few = decide.cmp(Op::Eq, upper, decide.constant(Ty::I64, 0));
+            Inst* enough = decide.cmp(Op::Uge, c.bound, decide.constant(Ty::I32, 128));
+            Inst* banked = decide.make(Op::Or, Ty::I32, {same, decide.make(Op::And, Ty::I32, {few, enough})});
+            Inst* first = decide.constant(Ty::I32, 0);
+            decide.branch(banked, dense, c.body);
+            add_operand(c.iv, first);
+
             IRBuilder select(f, choose), two(f, medium);
             select.branch(narrow, medium, spread);
             IRBuilder four(f, dense), direct(f, spread);
