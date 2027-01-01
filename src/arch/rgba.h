@@ -44,10 +44,10 @@ inline Inst* splat(IRBuilder& ib, Inst* s) {
     return v;
 }
 
-// Blend sixteen pixels at a time on Cortex-A76. TBL broadcasts the
+// Blend four pixels per NEON vector. TBL broadcasts the
 // alpha byte within each pixel. Each halfword product sum is <= 65025.
-inline void blend_a76(const Module& m, IRBuilder& init, IRBuilder& loop, Inst* src, Inst* plane, Inst* dst,
-                      Inst* delta, Inst* opaque) {
+inline void blend_neon(const Module& m, IRBuilder& init, IRBuilder& loop, Inst* src, Inst* plane, Inst* dst,
+                       Inst* delta, Inst* opaque, int groups) {
     constexpr u8 lanes[16] = {3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15};
     Inst* shuffle = init.make(Op::VConst, Ty::V128);
     shuffle->imm = pool_constant(m, init.f, lanes, sizeof(lanes));
@@ -69,11 +69,11 @@ inline void blend_a76(const Module& m, IRBuilder& init, IRBuilder& loop, Inst* s
     };
     Inst *a = plus(loop, src, delta), *b = plus(loop, plane, delta), *out = plus(loop, dst, delta);
     Inst *x[4], *y[4], *t[4][2], *round[4][2];
-    for (int j = 0; j < 4; ++j) {
+    for (int j = 0; j < groups; ++j) {
         x[j] = load(a, j);
         y[j] = load(b, j);
     }
-    for (int j = 0; j < 4; ++j) {
+    for (int j = 0; j < groups; ++j) {
         Inst* alpha = vec(1 << vop_map_shift, {x[j], shuffle}); // byte shuffle
         Inst* inv = logic(Op::Xor, alpha, ones);
         for (int k : {0, 1}) t[j][k] = vec(neon_umull(k), {x[j], alpha});
@@ -81,9 +81,9 @@ inline void blend_a76(const Module& m, IRBuilder& init, IRBuilder& loop, Inst* s
     }
     // URSHR computes (t+128)>>8. RADDHN then produces exactly
     // (t+128+((t+128)>>8))>>8 with no intermediate overflow.
-    for (int j = 0; j < 4; ++j)
+    for (int j = 0; j < groups; ++j)
         for (int k : {0, 1}) round[j][k] = vec(neon_urshr8, {t[j][k]});
-    for (int j = 0; j < 4; ++j) {
+    for (int j = 0; j < groups; ++j) {
         Inst* lo = vec(neon_raddhn(false), {t[j][0], round[j][0]});
         Inst* all = vec(neon_raddhn(true), {lo, t[j][1], round[j][1]});
         loop.store(Ty::V128, loop.offset(out, 16 * j), logic(Op::Or, all, opaque))->set_align(1);
@@ -99,7 +99,11 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     c.pre->take_last();
     IRBuilder ib(f, c.pre), init(f, setup), loop(f, wide), rest(f, tail);
     Inst* size = bytes(ib, c.bound);
-    int step = a64_cortex_a76 ? 16 : 4;
+    // One vector matched four on M4 Max in the widening blend
+    // and leaves at most three scalar pixels. Keep four in flight on A76.
+    const bool neon = a64_cortex_a76 || (arch_info.arch == Arch::A64 && target_os_macos);
+    const int groups = a64_cortex_a76 ? 4 : 1;
+    const int step = 4 * groups;
     Inst* limit = ib.make(Op::And, Ty::I32, {c.bound, ib.constant(Ty::I32, -step)});
     Inst* enough = ib.cmp(Op::Uge, c.bound, ib.constant(Ty::I32, step));
     Inst* valid = ib.cmp(Op::Ule, c.bound, ib.constant(Ty::I32, 0x80000000LL));
@@ -112,8 +116,8 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     Inst* plane = plus(init, p.src, size);
     Inst* i = loop.make(Op::Phi, Ty::I32, {init.constant(Ty::I32, 0)});
     Inst* delta = bytes(loop, i);
-    if (a64_cortex_a76)
-        blend_a76(m, init, loop, p.src, plane, p.dst, delta, opaque);
+    if (neon)
+        blend_neon(m, init, loop, p.src, plane, p.dst, delta, opaque, groups);
     else {
         auto load = [&](Inst* ptr) {
             Inst* v = loop.load(Ty::V128, Ty::V128, plus(loop, ptr, delta));
