@@ -106,22 +106,21 @@ inline void blend_neon(IRBuilder& loop, Inst* src, Inst* plane, Inst* dst, Inst*
         for (int j = 0; j < groups; ++j) loop.store(Ty::V128, loop.offset(out, 16 * j), packed[j])->set_align(1);
 }
 
-// Within each unpacked 128-bit lane, bytes 6 and 14 hold foreground
-// alpha. Give the fourth pair of each pixel zero weights instead of
-// computing a discarded color. The rounding XOR then produces 32768.
-// Its high product with 512 is 256, which VPACKUSWB clamps to opaque.
-constexpr u64 blend_masks[] = {0x0000ff00ff00ff00ULL, 0x8080808080808080ULL,
-                               0x8000800080008000ULL, 0x0200010101010101ULL};
-inline i64 blend_shuffle(const Module& m, Function& f, int bytes) {
-    u8 indices[64];
-    for (int k = 0; k < bytes; ++k) indices[k] = (k & 6) == 6 ? 0x80 : 6 + (k & 8);
-    return pool_constant(m, f, indices, bytes);
-}
+// Zero the two alpha weights in each pixel. After the rounding XOR,
+// the high product of 32768 and 512 packs to opaque alpha. The last
+// four qwords are two lane-local shuffles of the foreground alone.
+constexpr u64 blend_masks[] = {
+    0x00007f807f807f80ULL, 0x8080808080808080ULL, 0x8000800080008000ULL, 0x0200010101010101ULL,
+    0x8080030303030303ULL, 0x8080070707070707ULL, 0x80800b0b0b0b0b0bULL, 0x80800f0f0f0f0f0fULL,
+};
 
 inline void blend_avx2(const Module& m, IRBuilder& init, IRBuilder& loop, Inst* src, Inst* plane, Inst* dst,
                        Inst* delta) {
     Inst* shuffle = init.make(Op::VConst, Ty::V256);
-    shuffle->imm = blend_shuffle(m, init.f, 32);
+    // AVX2 shuffles the interleaved pairs, with alpha at bytes 6 and 14.
+    u8 indices[32];
+    for (int k = 0; k < 32; ++k) indices[k] = (k & 6) == 6 ? 0x80 : 6 + (k & 8);
+    shuffle->imm = pool_constant(m, init.f, indices, sizeof indices);
     shuffle->mem = Ty::I8;
     auto mask = [&](int n) {
         Inst* v = init.make(Op::Splat, Ty::V256, {init.constant(Ty::I64, i64(blend_masks[n]))});
@@ -138,15 +137,18 @@ inline void blend_avx2(const Module& m, IRBuilder& init, IRBuilder& loop, Inst* 
         v->set_align(1);
         return v;
     };
-    Inst *fg = load(src), *bg = load(plane);
     Inst *flip = mask(0), *center = mask(1), *round = mask(2), *scale = mask(3);
+    // Center at the loads so the XOR can use a memory operand. The
+    // shuffled alpha is now a^128. XOR 0x80 restores a, and 0x7f
+    // yields 255-a. The two padding weights remain zero.
+    Inst *fg = bin(0xef, center, load(src)), *bg = bin(0xef, center, load(plane));
     auto half = [&](int unpack) {
         Inst* pair = bin(unpack, fg, bg);
         Inst* alpha = bin(1 << vop_map_shift, pair, shuffle); // VPSHUFB
         Inst* weights = bin(0xef, alpha, flip); // a, 255-a
         // VPMADDUBSW cannot saturate: centered bytes times weights
         // summing to 255 give a sum in [-32640, 32385].
-        Inst* sum = bin((1 << vop_map_shift) | 4, weights, bin(0xef, pair, center));
+        Inst* sum = bin((1 << vop_map_shift) | 4, weights, pair);
         // Toggle bit 15 to add 128*255 + 128. For this biased sum u,
         // high16(257*u) equals (u + (u >> 8)) >> 8 exactly.
         return bin(0xe4, bin(0xef, sum, round), scale); // VPMULHUW
@@ -176,7 +178,13 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     Inst* enough = ib.cmp(Op::Uge, c.bound, ib.constant(Ty::I32, step));
     Inst* valid = ib.cmp(Op::Ule, c.bound, ib.constant(Ty::I32, 0x80000000LL));
     Inst* safe;
-    if constexpr (apple) {
+    if constexpr (avx2) {
+        // With flat Windows addresses, unsigned subtraction also puts
+        // earlier destinations outside both forward hazard intervals.
+        Inst* distance = ib.make(Op::Sub, Ty::I64, {p.dst, p.src});
+        Inst* outside = ib.cmp(Op::Uge, ib.offset(distance, -1), ib.offset(plus(ib, size, size), -1));
+        safe = ib.make(Op::Or, Ty::I32, {outside, ib.cmp(Op::Eq, distance, size)});
+    } else if constexpr (apple) {
         // Both planes advance together. A store at or below the first
         // cursor can only overwrite pixels already read. The same holds
         // at the second cursor exactly. Exclude both forward hazards.
@@ -193,9 +201,9 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     Inst* vectorize = ib.make(Op::And, Ty::I32, {safe, ib.make(Op::And, Ty::I32, {valid, enough})});
     Inst *wide_end = nullptr, *resume = nullptr;
     if (avx2 && private_zmm_bank(m, f)) {
-        // Run pairs of 16-pixel vectors only on the guarded edge. AVX2
+        // Run four 16-pixel vectors only on the guarded edge. AVX2
         // handles leftover octets or the whole span on narrower CPUs.
-        constexpr int bulk = 32;
+        constexpr int bulk = 64;
         Block *dispatch = f.new_block(), *constants = f.new_block(), *body = f.new_block(), *check = f.new_block();
         ib.end(vectorize, dispatch, c.body);
         dispatch->preds = {c.pre};
@@ -208,11 +216,9 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
         wide_end = test.make(Op::And, Ty::I32, {c.bound, test.constant(Ty::I32, -bulk)});
         Inst* use = test.make(Op::And, Ty::I32, {enabled, test.cmp(Op::Ne, wide_end, zero)});
         test.branch(test.cmp(Op::Ne, use, zero), constants, setup);
-        Inst* index = prepare.make(Op::GlobalAddr, Ty::I64);
-        set_imm(index, blend_shuffle(m, f, 64));
         Inst* words = prepare.make(Op::GlobalAddr, Ty::I64);
         set_imm(words, pool_constant(m, f, reinterpret_cast<const u8*>(blend_masks), sizeof blend_masks));
-        prepare.make(Op::VMem, Ty::None, {index, words})->imm = x86_vmem_blend_setup;
+        prepare.make(Op::VMem, Ty::None, {words})->imm = x86_vmem_blend_setup;
         Inst* bg = plus(prepare, p.src, size);
         // Use the byte offset directly in each addressing mode. This
         // avoids zero-extending a 32-bit pixel counter every iteration.

@@ -25,8 +25,8 @@ inspect(
     "benchmarks/native10/worker.c",
     [
         ("decimal", "Load.i8", 11),  # ten guarded lanes and scalar tail
-        ("lookup", "Load.i64", 48),  # first record plus both guarded retries
-        ("lookup", ", 1023\n", 33),  # two per query plus the compact tail
+        ("lookup", "Load.i64", 384),  # 32 first records, 32 masked steps and 320 bounded retries
+        ("lookup", ", 1023\n", 33),  # one wrap step per query plus the compact tail
         ("composite", "Load.v256", 2),
         ("composite", "Store.v256", 1),
     ],
@@ -41,7 +41,7 @@ inspect(
 
 # Only the matching 32-slot hash and wrap mask should combine records.
 ir = sp.check_output([cc, "-O3", "--emit-ir", "study/rpi5/kernels.c"], text=True)
-for name, expected in (("full", 48), ("narrow", 0), ("sparse", 0)):
+for name, expected in (("full", 384), ("narrow", 0), ("sparse", 0)):
     body = re.search(r"^func " + name + r"\b.*?\n}", ir, re.S | re.M)
     if not body or body[0].count("Load.i64") != expected:
         raise RuntimeError(f"Incorrect number of paired loads in {name}")
