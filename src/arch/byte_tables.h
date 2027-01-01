@@ -108,6 +108,59 @@ struct Expansion {
         return digits != nullptr;
     }
 
+    void emit_compress(const Module& m, Function& f, Block* entry, Block* wide, Inst* n, const u8* member) {
+        // A 64-entry lookup indexed by the low six bits stores one
+        // membership bit per quarter of the byte alphabet. Repeated
+        // bit and digit tables ignore adjacent bits from word shifts.
+        u8 data[16][64]{};
+        for (int i = 0; i < 256; ++i)
+            if (member[i]) data[0][i & 63] |= u8(1 << (i >> 6));
+        for (int i = 0; i < 64; ++i) {
+            data[1][i] = u8(1 << (i & 3));
+            data[2][i] = digits[i & 15];
+            data[3][i] = prefix;
+            // Lay out 192 candidate bytes as three consecutive vectors.
+            // Each position indexes its source byte, selects the copy or
+            // high digit, inserts low digits, and keeps every first byte.
+            for (int h = 0; h < 3; ++h) {
+                int j = 64 * h + i, at = 4 + 4 * h;
+                data[at][i] = u8(j / 3);
+                data[at + 1][i] = u8(j / 3 + (j % 3 == 1 ? 64 : 0));
+                data[at + 2][i] = j % 3 == 2 ? 255 : 0;
+                data[at + 3][i] = j % 3 == 0 ? 255 : 0;
+            }
+        }
+        Block *fast = f.new_block(), *finish = f.new_block();
+        IRBuilder test(f, entry), loop(f, fast), rest(f, finish);
+        Inst* addr = test.make(Op::GlobalAddr, Ty::I64);
+        set_imm(addr, m.avx_vnni_flag);
+        Inst* features = test.load(Ty::I32, Ty::I32, addr);
+        Inst* enabled = test.make(Op::And, Ty::I32, {features, test.constant(Ty::I32, 2)});
+        // Leave at least one iteration for the original scalar latches
+        // to compute all live exit values, including the final cursor.
+        Inst* limit = test.make(Op::And, Ty::I64, {test.offset(n, -1), test.constant(Ty::I64, -64)});
+        Inst* stop = WordLoops::plus(test, src, limit);
+        Inst* table = test.make(Op::GlobalAddr, Ty::I64);
+        set_imm(table, pool_constant(m, f, &data[0][0], sizeof(data)));
+        Inst* use = test.cmp(Op::Ne, enabled, test.constant(Ty::I32, 0));
+        Inst* enough = test.cmp(Op::Ne, limit, test.constant(Ty::I64, 0));
+        test.end(test.make(Op::And, Ty::I32, {use, enough}), fast, wide);
+        fast->preds = {entry, fast};
+        Inst* p = loop.make(Op::Phi, Ty::I64, {src});
+        Inst* out = loop.make(Op::Phi, Ty::I64, {dst});
+        Inst* next = loop.make(Op::VMem, Ty::I64, {p, out, table});
+        next->imm = x86_vmem_expand;
+        Inst* end = loop.offset(p, 64);
+        add_operand(p, end);
+        add_operand(out, next);
+        loop.end(loop.cmp(Op::Ne, end, stop), fast, finish);
+        finish->preds = {fast};
+        Inst* len = rest.make(Op::Sub, Ty::I64, {next, dst});
+        add_operand(iv, rest.make(Op::Trunc, Ty::I32, {limit}));
+        add_operand(cursor, rest.make(Op::Trunc, Ty::I32, {len}));
+        rest.branch(nullptr, head);
+    }
+
     void emit(const Module& m, Function& f, const u8* member) {
         using namespace WordLoops;
         u8 packed[256][4];
@@ -137,8 +190,17 @@ struct Expansion {
         // guarantee that the final output distance still fits in 32 bits.
         Inst* stop = plus(init, src, limit);
         Inst* done = init.make(Op::Trunc, Ty::I32, {limit});
-        init.end(safe, wide, head);
-        wide->preds = {pre, wide};
+        Block* entry = pre;
+        if constexpr (target_is_x64) {
+            if (m.dispatch_compress && !f.no_popcnt && private_zmm_bank(m, f)) {
+                entry = f.new_block();
+                init.end(safe, entry, head);
+                entry->preds = {pre};
+                emit_compress(m, f, entry, wide, n, member);
+            }
+        }
+        if (entry == pre) init.end(safe, wide, head);
+        wide->preds = {entry, wide};
         Inst* j = loop.make(Op::Phi, Ty::I64, {src});
         Inst* pos = loop.make(Op::Phi, Ty::I64, {dst});
         Inst* out = pos;

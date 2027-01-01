@@ -2226,6 +2226,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         return n ? k >= 0 && u64(k) <= n : k > -(1 << 24) && k < (1 << 24);
     }
     [[gnu::noinline]] static bool vmem_address(const Inst* u, const Inst* i) {
+        if (x86_difference_store(u->imm)) return i != u->ops[0] && i != u->ops[1];
         return u->ops[0] == i && (u->ops.size() == 1 || (u->ops.size() < 4 && u->ops[1] != i && u->ops.back() != i));
     }
     bool all_addr_uses(Inst* i) {
@@ -7167,7 +7168,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
 
     // Keep ZMM temporaries local to this operation. Ordinary YMM spills
     // and reloads in the enclosing function must stay valid on AVX2.
-    void emit_dot8(Reg base, i32 gap, Reg high, Reg d) {
+    void emit_dot8(Inst* idx, Reg base, i32 gap, Reg high, Reg d) {
         constexpr Reg bias = ZMM16, minus = ZMM17;
         a_.evex_rr(2, 1, 0x58, bias, 0, high, 2); // vpbroadcastd
         a_.evex_rr(3, 1, 0x25, minus, minus, minus, 2);
@@ -7192,17 +7193,112 @@ class FuncGen : public FuncAlloc<FuncGen> {
         pairs(a, b);
         pairs(c, c + 1);
         pairs(a, c);
-        // Lanes now contain the low and high halves of the even dots,
-        // followed by the same halves of the odd dots. Interleave and add.
-        a_.evex_rr(3, 1, 0x3b, a, 0, b, 2, true); // vextracti64x4
+        at_addr(idx, STmp, [&](const Mem& m) { a_.vmovdqu64_rm(Reg(b), m); });
+        a_.evex_rr(2, 1, 0x36, a, b, a, 2); // vpermd
+        a_.evex_rr(3, 1, 0x3b, a, 0, b, 2, true);
         a_.byte(1);
-        a_.evex_rr(1, 1, 0x62, c, a, b, 1); // vpunpckldq
-        a_.evex_rr(1, 1, 0x6a, c + 1, a, b, 1); // vpunpckhdq
-        for (int k = 0; k < 2; ++k) {
-            a_.evex_rr(3, 1, 0x43, a + k, c, c + 1, 1); // vshufi32x4
-            a_.byte(k ? 3 : 0);
-        }
         a_.evex_rr(1, 1, 0xfe, d, a, b, 1);
+    }
+
+    void emit_expand(Inst* i) {
+        constexpr int x = ZMM16, quarter = x + 1, bit = x + 2, mask = x + 3, high = x + 4, low = x + 5;
+        at_addr(i->ops[0], GTmp, [&](const Mem& m) { a_.vmovdqu64_rm(Reg(x), m); });
+        Reg table = get_gpr(i->ops[2], GTmp);
+        auto mem = [&](int k) { return Mem{table, NoReg, 1, 64 * k}; };
+        auto lookup = [&](int d, int idx, int k) {
+            a_.evex_rm(2, 1, 0x8d, d, idx, mem(k), 2, false, 64);
+        };
+        auto shift = [&](int d, int n) {
+            a_.evex_rr(1, 1, 0x71, 2, d, x, 2);
+            a_.byte(u8(n));
+        };
+        // VPERMB ignores all but six index bits. VPTESTMB selects
+        // the escape prefix and also determines which digits to retain.
+        shift(quarter, 6);
+        lookup(bit, quarter, 1);
+        lookup(mask, x, 0);
+        a_.evex_rr(2, 1, 0x26, 1, bit, mask, 2); // vptestmb
+        shift(high, 4);
+        lookup(high, high, 2);
+        lookup(low, x, 2);
+        a_.evex_rm(1, 3, 0x6f, x, 0, mem(3), 2, false, 64, 1);
+        a_.evex_rr(2, 2, 0x28, mask, 0, 1, 2); // vpmovm2b
+        constexpr int data = x + 6, keep = x + 9;
+        for (int k = 0; k < 3; ++k) {
+            int at = 4 + k * 4;
+            a_.vmovdqu64_rm(Reg(quarter), mem(at));
+            a_.vmovdqu64_rm(Reg(data + k), mem(at + 1));
+            a_.vmovdqu64_rm(Reg(bit), mem(at + 2));
+            a_.evex_rr(2, 2, 0x29, 1, 0, bit, 2);
+            a_.evex_rr(2, 1, 0x75, data + k, x, high, 2); // vpermi2b
+            a_.evex_rr(2, 1, 0x8d, data + k, quarter, low, 2, false, 1);
+            a_.evex_rr(2, 1, 0x8d, keep + k, quarter, mask, 2);
+            a_.evex_rm(1, 1, 0xeb, keep + k, keep + k, mem(at + 3), 2, false, 64);
+        }
+        // Consume all sources before writing the result register. Each
+        // compressed store writes exactly popcount(mask) bytes.
+        Reg d = dest(i, STmp), count = scratch2();
+        move_to(d, i->ops[1]);
+        for (int k = 0; k < 3; ++k) {
+            a_.evex_rr(2, 2, 0x29, 1, 0, keep + k, 2);
+            a_.evex_rm(2, 1, 0x63, data + k, 0, Mem{d, NoReg, 1, 0}, 2, false, 1, 1);
+            a_.kmovq_rk(count, 1);
+            a_.rr({0x0F, 0xB8}, count, count, true, false, 0xF3);
+            a_.alu_rr(Alu::Add, d, count, true);
+        }
+        k1_val_ = nullptr;
+        finish(i, d);
+    }
+
+    void emit_differences(Inst* i) {
+        // At most six differences feed the two signed halfword sums.
+        // Keep zmm22 as scratch so either sum can reuse every difference.
+        const int n = int(i->ops.size() - 2) / 2;
+        for (int t = 0; t < n; ++t) {
+            int v = ZMM16 + t;
+            for (int side : {0, 1})
+                at_addr(i->ops[2 + 2 * t + side], GTmp, [&](const Mem& m) {
+                    a_.evex_rm(2, 1, 0x30, side ? ZMM16 + 6 : v, 0, m, 2, false, 32); // vpmovzxbw
+                });
+            a_.evex_rr(1, 1, 0xf9, v, v, ZMM16 + 6, 2); // vpsubw
+        }
+        constexpr int x = ZMM16 + 8, y = x + 1;
+        for (int k : {0, 1}) {
+            int sum = -1;
+            for (int sign : {1, -1})
+                for (int t = 0; t < n; ++t) {
+                    int m = int((i->imm >> (8 * t + 4 * k)) & 15) - 2;
+                    if (sign * m <= 0) continue;
+                    int v = ZMM16 + t;
+                    if (sign * m == 2) {
+                        int tmp = sum < 0 ? x + k : ZMM16 + 6;
+                        a_.evex_rr(1, 1, 0xfd, tmp, v, v, 2);
+                        v = tmp;
+                    }
+                    if (sum < 0) {
+                        sum = v;
+                    } else {
+                        a_.evex_rr(1, 1, sign > 0 ? 0xfd : 0xf9, x + k, sum, v, 2);
+                        sum = x + k;
+                    }
+                }
+            if (sum != x + k) a_.vmovdqa64_rr(Reg(x + k), Reg(sum));
+        }
+        // Interleave sixteen pairs at a time, then sign extend each
+        // half directly into the two adjacent 64-byte output stores.
+        for (int h : {0, 1}) {
+            constexpr int z = ZMM16 + 10;
+            Reg idx = get_gpr(i->ops[1], GTmp);
+            a_.vmovdqu64_rm(Reg(z), Mem{idx, NoReg, 1, h * 64});
+            a_.evex_rr(2, 1, 0x75, z, x, y, 2, true); // vpermi2w
+            a_.evex_rr(3, 1, 0x3b, z, 0, z + 1, 2, true);
+            a_.byte(1);
+            Reg out = get_gpr(i->ops[0], GTmp);
+            for (int j : {0, 1}) {
+                a_.evex_rr(2, 1, 0x23, z + 2, 0, z + j, 2); // vpmovsxwd
+                a_.vmovdqu64_mr(Mem{out, NoReg, 1, 128 * h + 64 * j}, Reg(z + 2));
+            }
+        }
     }
 
     void inst_body(Inst* i, Block* next) {
@@ -7538,11 +7634,19 @@ class FuncGen : public FuncAlloc<FuncGen> {
             }
             case Op::VToInt: vec_to_int(i); return;
             case Op::VMem: {
+                if (i->imm == x86_vmem_expand) {
+                    emit_expand(i);
+                    return;
+                }
+                if (x86_difference_store(i->imm)) {
+                    emit_differences(i);
+                    return;
+                }
                 if ((i->imm & ~i64(0xffffffffu)) == x86_vmem_dot8) {
                     Reg base = get_gpr(i->ops[0], GTmp);
                     Reg high = get_xmm(i->ops[1], XTmp);
                     Reg d = dest(i, XS);
-                    emit_dot8(base, i32(i->imm), high, d);
+                    emit_dot8(i->ops[2], base, i32(i->imm), high, d);
                     finish(i, d);
                     return;
                 }
@@ -8589,6 +8693,7 @@ void Executable::begin(IR::Module& m) {
             IR::Global flag;
             flag.name = ".avx_vnni";
             flag.size = flag.align = 4;
+            m.dispatch_compress = opts_.dispatch_compress;
             m.dispatch_zmm_dots = opts_.dispatch_zmm_dots;
             m.avx_vnni_flag = i32(m.globals.size());
             m.globals.push_back(std::move(flag));
@@ -8810,7 +8915,8 @@ static void init_avx_vnni(Image& img, const Module& m) {
     a.alu_ri(Alu::And, RAX, 1 << 4, false);
     if (m.dispatch_zmm_dots) {
         // Bit 4 permits VEX dots. Bit 0 additionally permits paired ZMM
-        // dots only when the OS saves opmask and the complete ZMM state.
+        // dots and widened gradients when the OS saves the complete
+        // ZMM state. Bit 1 additionally permits byte permute/compress.
         a.mov_rr(R8, RAX, false);
         usize no_vex = a.jcc(CE);
         cpuid(0);
@@ -8820,8 +8926,10 @@ static void init_avx_vnni(Image& img, const Module& m) {
         usize no_zmm = a.jcc(CNE);
         a.test_ri(RCX, 1 << 11); // AVX512_VNNI
         usize no_dot = a.jcc(CE);
+        if (m.dispatch_compress) a.mov_rr(R9, RCX, false);
         a.mov_r_i32(RAX, 1);
         a.byte(0x0F), a.byte(0xA2);
+        if (m.dispatch_compress) a.mov_rr(R10, RCX, false);
         a.test_ri(RCX, 1 << 27); // OSXSAVE
         usize no_os = a.jcc(CE);
         a.mov_r_i32(RCX, 0);
@@ -8830,6 +8938,15 @@ static void init_avx_vnni(Image& img, const Module& m) {
         a.alu_ri(Alu::Cmp, RAX, 0xe6, false);
         usize no_state = a.jcc(CNE);
         a.alu_ri(Alu::Or, R8, 1, false);
+        if (m.dispatch_compress) {
+            a.alu_ri(Alu::And, R9, 0x42, false); // AVX512VBMI and VBMI2
+            a.alu_ri(Alu::Cmp, R9, 0x42, false);
+            usize skip_bytes = a.jcc(CNE);
+            a.test_ri(R10, 1 << 23); // POPCNT
+            usize no_popcnt = a.jcc(CE);
+            a.alu_ri(Alu::Or, R8, 2, false);
+            for (usize p : {skip_bytes, no_popcnt}) a.patch32(p, u32(a.pos() - (p + 4)));
+        }
         for (usize p : {no_vex, no_zmm, no_dot, no_os, no_state})
             a.patch32(p, u32(a.pos() - (p + 4)));
         a.mov_rr(RAX, R8, false);

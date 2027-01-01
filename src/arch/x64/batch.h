@@ -88,12 +88,7 @@ struct Batch {
     }
 
     bool can_pair(const Module& m, Function& f) const {
-        // Keep the high vector register bank private to the guarded operation.
-        if (!m.dispatch_zmm_dots || m.avx512 || f.avx512_target || gap > INT32_MAX - 192)
-            return false;
-        for (Inst* i : insts_of(f))
-            if (i->ty == Ty::V512 || (i->op == Op::VOp && (i->imm & vop_evex))) return false;
-        return true;
+        return gap <= INT32_MAX - 192 && WordLoops::private_zmm_bank(m, f);
     }
 
     void emit(const Module& m, Function& f) {
@@ -158,7 +153,12 @@ struct Batch {
                 test.branch(test.cmp(Op::Ugt, enabled, odd), eight, fast);
                 Inst* a = loop.make(Op::Phi, Ty::I64, {src});
                 Inst* out = loop.make(Op::Phi, Ty::I64, {dst});
-                Inst* dots = loop.make(Op::VMem, Ty::V256, {a, high});
+                // Place partial sums for dots 0..7 in the same order in
+                // both halves, so one extract and add finish all eight.
+                constexpr u32 order[] = {0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15};
+                Inst* index = test.before_terminator(check).make(Op::GlobalAddr, Ty::I64);
+                set_imm(index, pool_constant(m, f, reinterpret_cast<const u8*>(order), sizeof(order)));
+                Inst* dots = loop.make(Op::VMem, Ty::V256, {a, high, index});
                 dots->imm = x86_vmem_dot8 | u32(gap);
                 dots->mem = Ty::I32;
                 loop.store(Ty::V256, out, dots)->set_align(1);
@@ -259,7 +259,7 @@ inline void lower_avx2(const Module& m, Function& f) {
         if (w.match(b)) {
             Differences diffs;
             if (diffs.match(f, w))
-                diffs.emit(f, w);
+                diffs.emit(f, w, &m);
             else
                 w.emit(f);
         } else if (d.match(f, b))
