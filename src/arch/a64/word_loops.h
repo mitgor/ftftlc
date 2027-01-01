@@ -75,19 +75,25 @@ inline void increments(IRBuilder& loop, Inst* input, Inst* const* bins) {
         raw[j] = loop.load(Ty::I64, Ty::I64, loop.offset(input, 8 * j));
         raw[j]->set_align(1);
     }
+    // Expose three independent extracts at a time on the direct path.
+    // Keep each counter load, add and store together: any bins may alias.
+    constexpr int group = banks == 1 ? 3 : 1;
+    Inst* addresses[group];
     for (int k = 0; k < 4 * batch; ++k) {
-        // Visit all input registers before advancing to the next byte
-        // position. With two banks, take a pair to alternate destinations.
         int i = k;
         if constexpr (banks == 1) i = 8 * (k % (batch / 2)) + k / (batch / 2);
         if constexpr (banks == 2) i = 8 * (k / 2 % (batch / 2)) + 2 * (k / batch) + k % 2;
         Inst* byte = raw[i / 8];
         if (i % 8) byte = loop.make(Op::Shr, Ty::I64, {byte, loop.constant(Ty::I64, 8 * (i % 8))});
         if (i % 8 != 7) byte = loop.make(Op::And, Ty::I64, {byte, loop.constant(Ty::I64, 255)});
-        Inst* addr = plus(loop, bins[i % banks], loop.make(Op::Shl, Ty::I64, {byte, loop.constant(Ty::I64, 2)}));
-        Inst* old = loop.load(Ty::I32, Ty::I32, addr);
-        Inst* inc = loop.make(Op::Add, Ty::I32, {old, loop.constant(Ty::I32, 1)});
-        loop.store(Ty::I32, addr, inc);
+        Inst* off = loop.make(Op::Shl, Ty::I64, {byte, loop.constant(Ty::I64, 2)});
+        addresses[k % group] = plus(loop, bins[i % banks], off);
+        if (k % group != group - 1 && k != 4 * batch - 1) continue;
+        for (int j = 0; j <= k % group; ++j) {
+            Inst* old = loop.load(Ty::I32, Ty::I32, addresses[j]);
+            Inst* inc = loop.make(Op::Add, Ty::I32, {old, loop.constant(Ty::I32, 1)});
+            loop.store(Ty::I32, addresses[j], inc);
+        }
     }
 }
 

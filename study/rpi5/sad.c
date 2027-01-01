@@ -4,7 +4,7 @@
 #undef main
 
 // Keep the planes and destination distinct and statically sized. Cover
-// the 16-block loop, four-block cleanup and every possible tail.
+// each eight-block exit, the four-block cleanup and every tail.
 // Hide the test loop bound so the kernel's own range check survives.
 static volatile U requested;
 
@@ -14,9 +14,11 @@ int main(void) {
         input[8192 + i] = (Byte)(i * 41 - i / 128);
     }
     for (U n = 0; n <= 32; ++n) {
-        output[n] = 0xdecafbad;
+        for (U j = 0; j <= 32; ++j) output[j] = 0xdecafbad;
         requested = n;
-        if (sad(input, requested, output) != n || output[n] != 0xdecafbad) return 1;
+        if (sad(input, requested, output) != n) return 1;
+        for (U j = n; j <= 32; ++j)
+            if (output[j] != 0xdecafbad) return 3;
         if (fwrite(output, sizeof(U), n, stdout) != n) return 2;
     }
     return 0;

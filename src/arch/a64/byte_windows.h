@@ -123,8 +123,12 @@ struct Dots {
 
     // Four independent 256-byte reductions. Start the differences two
     // blocks behind the loads and rotate through all four UDOT chains.
-    Inst* sad_four(IRBuilder& loop, Inst* a, Inst* b, int j, Inst* ones) const {
+    Inst* sad_four(IRBuilder& loop, Inst* a, Inst* b, int j, Inst* ones, bool clear_first = false) const {
         Inst* acc[4];
+        auto clear = [&] {
+            for (Inst*& v : acc) v = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
+        };
+        if (clear_first) clear();
         for (int t = 0; t < stride; t += 32) {
             Inst *x[8], *y[8];
             auto difference = [&](int u) {
@@ -137,9 +141,8 @@ struct Dots {
                 if (k >= 2)
                     for (int u : {0, 1}) difference(2 * (k - 2) + u);
             }
-            // Start the first loads and differences before clearing the sums.
-            if (!t)
-                for (Inst*& v : acc) v = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
+            // Later groups start their loads before clearing the sums.
+            if (!t && !clear_first) clear();
             for (int u = 4; u < 8; ++u) difference(u);
             for (int u : {0, 1})
                 for (int k = 0; k < 4; ++k)
@@ -269,8 +272,14 @@ struct Dots {
         // One to three blocks remain.
         if (sad) {
             // The original loop already reduces one full block at a time.
-            c.body->preds.set(c.pre_idx, check);
-            set_operand(c.iv, c.pre_idx, aligned);
+            // The preheader still leads directly here for short runs.
+            if (c.bound->is_const()) {
+                c.body->preds.set(c.pre_idx, check);
+                set_operand(c.iv, c.pre_idx, aligned);
+            } else {
+                c.body->preds.push_back(check);
+                add_operand(c.iv, aligned);
+            }
             IRBuilder(f, check).end(nullptr, c.body);
             return;
         }
@@ -301,6 +310,37 @@ struct Dots {
         store->mem = Ty::F32;
     }
 
+    // For bounded SAD runs, stop after the last complete group of eight.
+    // The final group can only be reached at the proven maximum. No loop
+    // counter, pointer updates or final remainder check are needed there.
+    void bounded_sad(Function& f, Block* head, Block* wide, Block* tail, int maximum) {
+        Block* fallback = f.new_block();
+        IRBuilder init(f, head), rest(f, tail);
+        Inst* end = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -8)});
+        Inst* other = init.offset(src, gap);
+        Inst* ones = init.make(Op::Splat, Ty::V128, {init.constant(Ty::I64, 0x0101010101010101LL)});
+        ones->mem = Ty::I64;
+        Inst* limit = plus(init, dst, bytes(init, end));
+        init.branch(init.cmp(Op::Ne, end, init.constant(Ty::I32, 0)), wide, fallback);
+        Block* current = wide;
+        for (int j = 0; j < maximum; j += 8) {
+            IRBuilder ib(f, current);
+            Inst* x = sad_four(ib, src, other, j, ones, j == 0);
+            Inst* y = sad_four(ib, src, other, j + 4, ones, j == 0);
+            ib.store(Ty::V128, ib.offset(dst, 4 * j), x)->set_align(1);
+            ib.store(Ty::V128, ib.offset(dst, 4 * j + 16), y)->set_align(1);
+            if (j + 8 == maximum) {
+                ib.branch(nullptr, c.exit);
+                break;
+            }
+            Block* next = f.new_block();
+            ib.branch(ib.cmp(Op::Eq, end, ib.constant(Ty::I32, j + 8)), tail, next);
+            current = next;
+        }
+        rest.branch(rest.cmp(Op::Ult, end, c.bound), fallback, c.exit);
+        cleanup(f, fallback, end, limit, ones);
+    }
+
     void emit(Function& f) {
         Block *wide = f.new_block(), *tail = f.new_block();
         c.pre->take_last();
@@ -316,7 +356,19 @@ struct Dots {
         const int group = large ? 32 : long_sad ? 16 : interleave_sad && capacity >= 8 ? 8 :
                           stride > 32 || small ? 4 : capacity >= 16 ? 16 : 8;
         const bool stream = target_os_macos && large;
+        const bool halves = a64_cortex_a76 && large;
         Block* head = c.pre;
+        if (long_sad && !c.bound->is_const()) {
+            // Enter the original block loop before setting up wide cursors.
+            head = f.new_block();
+            IRBuilder test(f, c.pre);
+            test.end(test.cmp(Op::Ult, c.bound, test.constant(Ty::I32, 4)), c.body, head);
+            head->preds = {c.pre};
+        }
+        if (long_sad && bounded_by(32)) {
+            bounded_sad(f, head, wide, tail, bounded_by(16) ? 16 : 32);
+            return;
+        }
         if (stream && !c.bound->is_const()) {
             head = f.new_block();
             Block* single = f.new_block();
@@ -325,7 +377,8 @@ struct Dots {
             single_dot(one);
         }
         IRBuilder init(f, head), loop(f, wide), rest(f, tail);
-        Inst* end = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, stream ? -16 : -group)});
+        const int step = stream || halves ? group / 2 : group;
+        Inst* end = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -step)});
         // The aligned count is zero exactly when no full group fits.
         Inst* safe = init.cmp(Op::Ne, end, init.constant(Ty::I32, 0));
         auto require = [&](Inst* test) { safe = init.make(Op::And, Ty::I32, {safe, test}); };
@@ -347,7 +400,7 @@ struct Dots {
         Inst* limit = plus(init, dst, bytes(init, end));
         Block* fallback = large || long_sad ? f.new_block() : c.body;
         Block* dispatch = stream ? f.new_block() : head;
-        Block* last = stream ? f.new_block() : wide;
+        Block* last = stream || halves ? f.new_block() : wide;
         if (stream) {
             init.end(safe, dispatch, fallback);
             dispatch->preds = {head};
@@ -393,7 +446,32 @@ struct Dots {
             next = half.make(Op::Phi, Ty::I64, {dst, next});
             sixteen(half);
         }
-        for (int j = 0; !stream && j < group; j += 4) {
+        if (halves) {
+            // Stop after the first sixteen Q8 results when
+            // that is the last full half. The second half still uses
+            // constant offsets from the same three pointers.
+            auto emit_half = [&](IRBuilder& ib, int start) {
+                for (int j = start; j < start + step; j += 4) {
+                    results[j / 4] = paired_dots(ib, a, b, j);
+                    // Issue the first Q8 pair before the last quartet of
+                    // dots. Overlap the store with independent input loads.
+                    if (j == start + 8)
+                        for (int k : {0, 4})
+                            ib.store(Ty::V128, ib.offset(out, 4 * (start + k)), results[(start + k) / 4])->set_align(1);
+                }
+                for (int k : {step - 8, step - 4})
+                    ib.store(Ty::V128, ib.offset(out, 4 * (start + k)), results[(start + k) / 4])->set_align(1);
+            };
+            emit_half(loop, 0);
+            loop.end(loop.cmp(Op::Eq, loop.offset(out, 4 * step), limit), tail, last);
+            last->preds = {wide};
+            IRBuilder half(f, last);
+            emit_half(half, step);
+            pa = half.offset(a, group * stride);
+            pb = half.offset(b, group * stride);
+            next = half.offset(out, 4 * group);
+        }
+        for (int j = 0; !stream && !halves && j < group; j += 4) {
             if (streaming) {
                 if (immediate) store_dots(loop, a, b, out, j);
                 else results[j / 4] = paired_dots(loop, a, b, j);
@@ -438,10 +516,10 @@ struct Dots {
             }
             results[j / 4] = reduce_pair(loop, reduce_pair(loop, acc[0], acc[1]), reduce_pair(loop, acc[2], acc[3]));
         }
-        if (!immediate)
+        if (!immediate && !halves)
             for (int i = 0; i < group / 4; ++i)
                 loop.store(Ty::V128, loop.offset(out, 16 * i), results[i])->set_align(1);
-        if (!stream) {
+        if (!stream && !halves) {
             pa = loop.offset(a, group * stride);
             pb = loop.offset(b, group * stride);
             next = loop.offset(out, 4 * group);
@@ -452,10 +530,22 @@ struct Dots {
         IRBuilder latch(f, last);
         latch.end(latch.cmp(Op::Ne, next, limit), wide, tail);
         tail->preds = {last};
+        if (halves) tail->preds.push_back(wide);
         if (large || long_sad) {
             fallback->preds = {head};
             rest.branch(rest.cmp(Op::Ult, end, c.bound), fallback, c.exit);
-            cleanup(f, fallback, end, limit, ones);
+            if (halves) {
+                // A single residual block starts exactly at end. Skip
+                // all quartet and pair setup, including when n == 1.
+                Block* clean = f.new_block();
+                IRBuilder test(f, fallback);
+                Inst* rem = test.make(Op::And, Ty::I32, {c.bound, test.constant(Ty::I32, step - 1)});
+                test.end(test.cmp(Op::Eq, rem, test.constant(Ty::I32, 1)), c.body, clean);
+                clean->preds = {fallback};
+                cleanup(f, clean, end, limit, ones);
+                c.body->preds.push_back(fallback);
+                add_operand(c.iv, end);
+            } else cleanup(f, fallback, end, limit, ones);
             return;
         }
         rest.branch(rest.cmp(Op::Ult, end, c.bound), c.body, c.exit);

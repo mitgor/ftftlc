@@ -54,7 +54,7 @@ for profile in rpi5 rpi5+nodotprod+nocrc+nolse; do
              END { if (diff!=8 || n!=8) exit 1
                    for (i=1;i<=4;i++) if (seen[r[i]]++ || r[i]!=r[i+4]) exit 1 }' "$d/kernels.c.s"
     else
-        if grep -Ew 'sdot|udot|crc32[bx]' "$d"/*.s; then exit 1; fi
+        if grep -Ew 'sdot|udot|crc32[bx]' "$d/runtime.c.s" "$d/kernels.c.s" "$d/kernels.cpp.s" "$d/check.c.s"; then exit 1; fi
         grep -qw ldaxr "$d/runtime.c.s"
         cmp "$d/rpi5.gz" "$d/$profile.gz"
     fi
@@ -81,7 +81,7 @@ for src in study/rpi5/kernels.c study/rpi5/sad.c study/rpi5/q8.cpp benchmarks/co
             esac
             case "$src" in
                 study/rpi5/q8.cpp) test "$(grep -cw sdot "$d/lengths.s")" -ge 64 ;;
-                study/rpi5/sad.c) test "$(grep -cw udot "$d/lengths.s")" -ge 256 ;;
+                study/rpi5/sad.c) test "$(grep -cw udot "$d/lengths.s")" -ge 512 ;;
             esac
         fi
         if [ "$src" = study/rpi5/kernels.c ] && [ "$opt" = -O3 ]; then

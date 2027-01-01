@@ -17,7 +17,7 @@ static U short_filter(U *p, U n, U *out, U *w) {
 typedef U (*kernel)(U *, U, U *, U *);
 static kernel volatile filters[] = {short_filter, fir};
 static kernel volatile decode = varints, channel = fluid;
-static kernel volatile count_bytes = histogram;
+static kernel volatile count_bytes = histogram, long_probe = lookup;
 static kernel volatile blend = composite;
 
 // All three start in a 32-slot table. Only the first can compute
@@ -94,8 +94,17 @@ int main(void) {
         if (channel(src, t, out, NULL) != 2304 || emit(2304)) return 3;
     }
 
-    // Include empty keys, hits, and collisions that wrap after more
-    // than one unrolled group. Empty slots have distinct payloads.
+    // A single empty record forces up to 1,023 retries, covering the
+    // back edge of the unrolled lookup and wrap around the table.
+    for (U j = 0; j < 1024; ++j) {
+        src[2 * j] = j == 17 ? 0 : 1;
+        src[2 * j + 1] = 100 + j;
+    }
+    for (U i = 0; i < 256; ++i) src[2048 + i] = i + 2;
+    out[256] = 0xdecafbad;
+    if (long_probe(src, 256, out, NULL) != 256 || emit(256)) return 10;
+
+    // Include empty keys, hits and collisions on smaller tables.
     for (U i = 0; i < 32; ++i) {
         src[2 * i] = i % 16 ? 1 : 0;
         src[2 * i + 1] = 100 + i;
@@ -106,8 +115,7 @@ int main(void) {
         if (probes[i](src, 256, out, NULL) != 256 || emit(256)) return 4;
     }
 
-    // One empty slot forces up to 31 probes, including a trip past
-    // the 20th retry. Exercise every possible starting hash position.
+    // Move the empty slot through all possible positions.
     for (U empty = 0; empty < 32; ++empty) {
         for (U j = 0; j < 32; ++j) src[2 * j] = j == empty ? 0 : 1;
         out[256] = 0xdecafbad;

@@ -25,15 +25,15 @@ inline Inst* address(Block* pred, Inst* base, Inst* slot) {
     return nullptr;
 }
 
-// For zero-based query loops, carry the biased 32-bit subscript and
-// advance the destination separately. Comparing for equality after
-// increment handles wrap in bias + count, including a zero limit.
-inline bool stream_queries(Function& f, Inst* origin, Block* end) {
+// Use two post-indexed cursors when all biased subscripts fit in 32
+// bits. A wrap needs the original indexing, including when a result
+// overwrites a later query. Neither path moves a load across a store.
+inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end) {
     Inst* hash = origin->ops[0];
     if (hash->op != Op::Mul) return false;
     Inst* key = hash->ops[0];
     Block* head = origin->block;
-    if (key->op != Op::Load || key->block != head || head->preds.size() != 2 || head->preds[1] != end ||
+    if (hash->block != head || key->op != Op::Load || key->block != head || head->preds.size() != 2 || head->preds[1] != end ||
         end->terminator()->op != Op::CondBr || end->succs[0] != head)
         return false;
     Inst* pos = WordLoops::index_of(key->ops[0]);
@@ -58,16 +58,52 @@ inline bool stream_queries(Function& f, Inst* origin, Block* end) {
     if (uses_in(f, addr) != 1 || uses_in(f, addr->ops[1]) != 1 || uses_in(f, addr->ops[1]->ops[0]) != 1 ||
         uses_in(f, pos) != 1 || uses_in(f, cmp) != 1)
         return false;
-    auto setup = IRBuilder(f).before_terminator(pre);
-    Inst* bias = setup.constant(Ty::I32, pos->ops[1]->imm);
-    Inst* limit = setup.make(Op::Add, Ty::I32, {count, bias});
-    set_operand(iv, 0, bias);
-    iv->ops[1]->drop_ub_flags();
-    set_operand(key->ops[0]->ops[1]->ops[0], 0, iv);
-    set_form(cmp, Op::Ne, {iv->ops[1], limit});
+    Block* entry = retry->preds[0];
+    Block* exit = end->succs[1];
+    Inst* input = key->ops[0]->ops[0];
+    u32 bias = u32(pos->ops[1]->imm);
+    if (!bias || input->op != Op::Arg || pre->succs.size() != 1 || head->succs.size() != 2 ||
+        head->succs[0] != entry || head->succs[1] != end || entry->preds.size() != 1 ||
+        entry->succs.size() != 1 || entry->succs[0] != retry || end->preds.size() != 2)
+        return false;
+    Vec<Block*> body = {head, entry, retry, end};
+    auto inside = [&](Block* b) { return b == head || b == entry || b == retry || b == end; };
+    if (inside(pre) || inside(exit)) return false;
+    for (Block* b : body) {
+        if (b->in_handler || b->insts.size() > 32) return false;
+        for (Inst* i : b->insts)
+            if (i != b->terminator() && i->op != Op::Phi && i->op != Op::Load && i != store && !is_pure(i->op))
+                return false;
+    }
+    for (Inst* i : insts_of(f))
+        if (!inside(i->block))
+            for (usize j = 0; j < i->ops.size(); ++j)
+                if (inside(i->ops[j]->block) && (i->block != exit || i->op != Op::Phi || exit->preds[j] != end))
+                    return false;
+
+    // Copy only the compact loop, before unrolling the retries.
+    Vec<Block*> map(f.blocks.size(), nullptr);
+    ValueMap vm(usize(f.next_id));
+    clone_region(f, body, map, vm);
+    usize edge = pred_index(exit, end);
+    exit->preds.push_back(map[end->id]);
+    for (Inst* i : exit->phis()) add_operand(i, vm.get(i->ops[edge]));
+    for (Block* b : body) map[b->id]->hint_cold = true;
+
+    pre->take_last();
+    IRBuilder setup(f, pre);
     Inst* out = IRBuilder(f).after_phis(head).make(Op::Phi, Ty::I64, {addr->ops[0]});
+    Inst* first = setup.offset(input, 4 * i64(bias));
+    Inst* stop = WordLoops::plus(setup, addr->ops[0], WordLoops::bytes(setup, count));
+    Inst* finish = IRBuilder(f).before(iv->ops[1]).offset(out, 4);
     set_operand(store, 0, out);
-    add_operand(out, IRBuilder(f).before(iv->ops[1]).offset(out, 4));
+    add_operand(out, finish);
+    set_form(cmp, Op::Ne, {finish, stop});
+    Inst* query = IRBuilder(f).after_phis(head).make(Op::Phi, Ty::I64, {first});
+    set_operand(key, 0, query);
+    add_operand(query, IRBuilder(f).before(hash).offset(query, 4));
+    // The last subscript is bias + count - 1. Equality here is safe.
+    setup.end(setup.cmp(Op::Ule, count, setup.constant(Ty::I32, -bias)), head, map[head->id]);
     // Place the query load through the first mismatch branch in one
     // aligned 32-byte span for the common multiply/shift hash.
     f.align = max<u32>(32, f.align);
@@ -150,9 +186,9 @@ inline void lower(Function& f) {
         Inst* carry = next;
         // Give the retry group its own aligned entry. Separating more
         // collision depths on A76 reduces misses on long probe chains.
-        const bool streaming = independent && stream_queries(f, origin, end);
+        const bool streaming = independent && stream_queries(f, origin, loop, end);
         if (streaming) loop->align_loop32 = true;
-        const int probes = streaming ? 20 : 5;
+        const int probes = streaming ? 32 : 5;
         for (int j = 1; j < probes; ++j) {
             Block* copy = f.new_block();
             copy->hint_cold = true;
