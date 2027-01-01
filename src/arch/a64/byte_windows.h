@@ -107,7 +107,7 @@ struct Dots {
         return vec(loop, neon_vop(false, 2, 23), {x, y}, Ty::I32); // ADDP.4S
     }
 
-    // On A76 load both planes for two consecutive blocks, then clear
+    // Load both planes for two consecutive blocks, then clear
     // each accumulator just before its first dot. Alternate the two
     // chains so both low halves start before the high halves.
     Inst* paired_dots(IRBuilder& loop, Inst* a, Inst* b, int j) const {
@@ -168,20 +168,14 @@ struct Dots {
     // Enter with the first two A blocks already loaded. Alternate two
     // register groups so the next A load precedes the current B load.
     // The last pair must not fetch beyond this trip, even in cleanup.
-    Inst* stream_dots(IRBuilder& loop, Inst*& a, Inst*& b, Inst* x[2][4], bool more, bool early_clear) const {
+    Inst* stream_dots(IRBuilder& loop, Inst*& a, Inst*& b, Inst* x[2][4], bool more) const {
         Inst *y[4], *acc[4];
         Inst* lo = nullptr;
         for (int pair : {0, 1}) {
             if (!pair || more) load_four(loop, a, x[1 - pair]);
             int k = 2 * pair;
-            auto clear = [&] {
-                for (int i : {0, 1}) acc[k + i] = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
-            };
-            // In the eight-block tail, start the sums before the B reads.
-            // Keep consecutive load registers available in the full loop.
-            if (early_clear) clear();
             load_four(loop, b, y);
-            if (!early_clear) clear();
+            for (int i : {0, 1}) acc[k + i] = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
             for (int h : {0, 1}) {
                 for (int i : {0, 1}) {
                     Inst*& sum = acc[k + i];
@@ -446,19 +440,20 @@ struct Dots {
         add_operand(c.iv, end);
     }
 
-    // Each group has its own entry. Stop lookahead at the group boundary
-    // so even the last partial trip reads exactly the requested inputs.
-    void stream_group(IRBuilder& ib, Inst*& a, Inst*& b, Inst* out, int count) const {
+    // Each half has its own entry. Stop lookahead at the boundary
+    // so the last trip reads exactly the requested inputs.
+    void stream_group(IRBuilder& ib, Inst*& a, Inst*& b, Inst* out) const {
+        constexpr int count = 16;
         Inst *x[2][4], *results[4];
         load_four(ib, a, x[0]);
         for (int i = 0; i < count; i += 4)
-            results[i / 4] = stream_dots(ib, a, b, x, i + 4 < count, count == 8);
+            results[i / 4] = stream_dots(ib, a, b, x, i + 4 < count);
         for (int i = 0; i < count; i += 4)
             ib.store(Ty::V128, ib.offset(out, 4 * i), results[i / 4])->set_align(1);
     }
 
-    // The two wide entries leave at most 15 blocks. Each set bit runs
-    // one group, forwarding its post-indexed cursors to the next test.
+    // The two wide entries leave at most 15 blocks. Use fixed offsets
+    // within each group so both input planes can use independent LDPs.
     void stream_tail(Function& f, Block* entry, Inst* end, Inst* out) {
         IRBuilder init(f, entry);
         Inst* offset = init.make(Op::Shl, Ty::I64, {init.make(Op::ZExt, Ty::I64, {end}), init.constant(Ty::I64, 5)});
@@ -474,18 +469,23 @@ struct Dots {
             test.branch(any(test, n), work, next);
             if (n == 2) {
                 store_dots(ib, a, b, out, 0, 2);
+                ib.branch(nullptr, next);
             } else {
-                work->stream_vectors = true;
-                Inst *pa = a, *pb = b;
-                stream_group(ib, pa, pb, out, n);
-                Inst* po = ib.offset(out, 4 * n);
-                a = merge.make(Op::Phi, Ty::I64, {a, pa});
-                b = merge.make(Op::Phi, Ty::I64, {b, pb});
-                out = merge.make(Op::Phi, Ty::I64, {out, po});
+                work->stream_vectors = true; // Keep adjacent halves together for LDP.
+                Inst* lo = paired_dots(ib, a, b, 0);
+                Inst* hi = n == 8 ? paired_dots(ib, a, b, 4) : nullptr;
+                ib.store(Ty::V128, out, lo)->set_align(1);
+                if (hi) ib.store(Ty::V128, ib.offset(out, 16), hi)->set_align(1);
+
+                // An exact group needs no pointer updates or smaller tests.
+                Block* advance = f.new_block();
+                ib.branch(any(ib, n - 1), advance, c.exit);
+                IRBuilder post(f, advance);
+                a = merge.make(Op::Phi, Ty::I64, {a, post.offset(a, n * stride)});
+                b = merge.make(Op::Phi, Ty::I64, {b, post.offset(b, n * stride)});
+                out = merge.make(Op::Phi, Ty::I64, {out, post.offset(out, n * 4)});
+                post.branch(nullptr, next);
             }
-            // Exit an exact group of eight or four before testing smaller groups.
-            if (n > 2) ib.branch(any(ib, n - 1), next, c.exit);
-            else ib.branch(nullptr, next);
             entry = next;
         }
         IRBuilder test(f, entry);
@@ -593,7 +593,7 @@ struct Dots {
             // Enter the second half directly for odd multiples of 16.
             // This leaves at most 15 blocks without duplicating any dots.
             wide->stream_vectors = last->stream_vectors = true;
-            stream_group(loop, pa, pb, next, 16);
+            stream_group(loop, pa, pb, next);
             next = loop.offset(next, 64);
             loop.branch(nullptr, last);
             last->preds = {dispatch, wide};
@@ -601,7 +601,7 @@ struct Dots {
             pa = half.make(Op::Phi, Ty::I64, {src, pa});
             pb = half.make(Op::Phi, Ty::I64, {second, pb});
             next = half.make(Op::Phi, Ty::I64, {dst, next});
-            stream_group(half, pa, pb, next, 16);
+            stream_group(half, pa, pb, next);
             next = half.offset(next, 64);
         }
         if (halves) {
