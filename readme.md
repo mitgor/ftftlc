@@ -8,9 +8,9 @@
 
 On the Pi running 64-bit Linux, on Apple Silicon macOS or on Linux x86-64, run `sh build.sh --rpi5` and then `build/ftftlc-rpi5 -O3 hello.c -o hello`. Run the resulting ARM64 Linux executable on the Pi. The [Cortex-A76 guide](study/rpi5/README.md) covers the native driver, NEON scheduling, feature overrides and all 15 correctness checks.
 
-On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC at `d815bc9` had the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup was **1.87×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload.
+On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC at `227fc00` had the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup was **1.88×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload.
 
-In [hardware counter trials](study/rpi5/results/latest/summary.md#dense-lookup-histogram-and-sad) against `513a923`, the two-bin histogram used 47.7% fewer cycles and SAD at 24 blocks used 0.74% fewer. Lookup used 1.35–2.11% fewer cycles at the three highest table densities. [Q8 dot](study/rpi5/results/latest/summary.md#q8-short-inputs-and-wide-loop-remainders) used 9.27%, 6.52% and 1.15% fewer cycles at 4, 7 and 20 blocks respectively. The [Cortex-A76 guide](study/rpi5/README.md#q8-early-loads-and-sad-layout) covers the tradeoffs at other input sizes.
+In [hardware counter trials](study/rpi5/results/latest/summary.md#dense-lookup-histogram-and-sad) against `c484305`, lookup used 2.35–9.14% fewer cycles across eight table occupancies. One-bin and sixteen-bin histograms used 38.31% and 27.88% fewer cycles. [Q8 dot](study/rpi5/results/latest/summary.md#q8-short-inputs-and-wide-loop-remainders) saved 1.64% at 19 blocks and 1.27% at 26. SAD saved 1.98% at one block and 1.09% at four blocks but cost 0.51% more at 24 blocks. The [Cortex-A76 guide](study/rpi5/README.md#batched-lookup-and-vector-histograms) covers the other input sizes and tradeoffs.
 
 ## Standard native benchmarks
 
@@ -35,15 +35,15 @@ The [0.4.0 control](study/windows/results/release-macos.json) and [Apple build c
 
 ## All 15 workloads on Windows and Apple Silicon
 
-[Timing, instruction and cycle tables](study/windows/results/summary.md) · [Apple ARM64 assembly and reproduction](study/apple_runs/README.md) · [Windows x64 assembly](study/windows/README.md) · [Raw timing and variability CSV](study/windows/results/native.csv)
+[Timing, instruction and cycle tables](study/windows/results/summary.md) · [Apple ARM64 assembly and reproduction](study/apple_spans/README.md) · [Windows x64 assembly](study/windows/README.md) · [Raw timing and variability CSV](study/windows/results/native.csv)
 
 ### Apple Silicon
 
-On the M4 Max, FTFTLC recorded the lowest median process CPU time, cycles and retired instructions on **15 of 15 workloads** against FTLC 0.5.9, Apple Clang 21 and GNU GCC 16.2. The [full run](study/apple_runs/results.md) included the merged PR #24 compiler alongside the four builds at plain `-O3`. Geometric mean CPU speedups were **2.01× over Clang**, **2.38× over GCC** and **2.70× over FTLC**.
+On the M4 Max, FTFTLC recorded the lowest median process CPU time, cycles and retired instructions on **15 of 15 workloads** against FTLC 0.5.9, Apple Clang 21 and GNU GCC 16.2. The [full run](study/apple_spans/results.md) included the merged PR #26 compiler alongside all four builds at plain `-O3`. Geometric mean CPU speedups were **2.02× over Clang**, **2.39× over GCC** and **2.71× over FTLC**.
 
-* **Lookup** took 2.9678 µs per 2,048 queries versus 3.3986 µs for PR #24 and 4.7536 µs for Clang. [Larger groups and fewer register moves](study/apple_runs/README.md#key-value-lookup) saved 12.68% CPU time, 13.03% cycles and 5.48% instructions against PR #24. A [repeat](study/apple_runs/results.md#separate-repeat-and-table-occupancy) measured a 12.30% time saving. The lookup function grew by 10,624 bytes.
-* **Alpha compositing** took 0.5356 µs per 2,048 pixels versus 0.5360 µs for PR #24 and 1.4016 µs for Clang. The [64-pixel NEON loop](study/apple_runs/README.md#alpha-compositing) retired 3.03% fewer instructions with essentially unchanged CPU time and cycles. The [in-place measurement](study/apple_runs/results.md#foreground-as-output) is separate from the standard chart.
-* **Core placement** varied during the run. The performance-core filter retained 68.3% of batches. FTFTLC also led all 15 tasks by [unfiltered CPU time](study/apple_runs/results.md#cpu-time-including-all-batches-in-µs). Compare timings within this run because frequency and load differed from earlier studies.
+* **Lookup** took 2.5655 µs per 2,048 queries versus 2.7852 µs for PR #26 and 4.5264 µs for Clang. [Larger groups and longer retry sequences](study/apple_spans/README.md#key-value-lookup) saved 7.89% CPU time, 8.02% cycles and 0.92% instructions against PR #26. A [repeat](study/apple_spans/results.md#separate-repeat-and-table-occupancy) measured a 9.97% time saving. The lookup function grew by 26,880 bytes.
+* **Alpha compositing** took 0.5971 µs per 2,048 pixels versus 0.6008 µs for PR #26 and 1.5665 µs for Clang. The [128-pixel NEON loop](study/apple_spans/README.md#alpha-compositing) lowered CPU time by 0.62% and retired instructions by 0.43%. A repeat took 0.15% more CPU time. In the separate [forward overlap test](study/apple_spans/results.md#output-16-pixels-into-the-background), vectorization lowered CPU time by 71.14% from 3.3414 to 0.9644 µs.
+* **Core placement** varied during the run. The performance-core filter retained 48.4% of batches. FTFTLC also led all 15 tasks by [unfiltered CPU time](study/apple_spans/results.md#cpu-time-including-all-batches-in-µs). Including migrations, lookup saved 7.47% CPU time and compositing saved 0.43% against PR #26. Compare timings within this run because frequency and load differed from earlier studies.
 
 See the [Q8 remainder study](benchmarks/apple/q8-31/README.md), earlier [Q8 results at ten lengths](benchmarks/apple/q8-tail/README.md), [NGINX escaping and Sobel](study/apple_compress/README.md), [SAD scheduling](benchmarks/apple/sad/README.md) and [header hashing](benchmarks/apple/hash/README.md).
 
@@ -54,11 +54,15 @@ On a Ryzen 9 9950X3D, FTFTLC recorded the lowest median process CPU time and the
 * **Alpha compositing** took 0.0982 µs per 2,048 pixels versus 1.5129 µs for Clang and 3.8141 µs for GCC. The [AVX-512BW path](study/windows/blend.md#alpha-compositing) now processes 128 pixels per main iteration and keeps complete 16-pixel vectors on the wide path. Against PR #25, [short spans](study/windows/results/summary.md#short-spans) took 30.44% less CPU time at 48 pixels and 29.23% less at 112 pixels. At 64 pixels CPU time rose 2.80%. Standard compositing saved 1.77% of instructions with essentially unchanged time.
 * **Lookup** took 1.3843 µs per 2,048 queries versus 2.3616 µs for Clang and 2.5337 µs for GCC. The [range check](study/windows/blend.md#key-value-lookup) covers up to 16 further records. In a [paired comparison with PR #25](study/windows/results/summary.md#windows-compositing-and-lookup), the CPU median fell 0.47% and estimated instructions fell 0.82%. The native worker grew from 89,600 to 94,208 bytes.
 
-The [Windows NGINX server study](study/windows/nginx/README.md) compares official NGINX 1.31.11 with two x64 builds made from the same upstream sources using FTFTLC and FTLC. Across three static HTTP workloads, the FTFTLC server handled **2.04–2.47×** the requests per second of the official x86 build. The builds differ in runtime, bitness and modules. Neither compiler consistently led the matched x64 pair. See the [server chart](study/windows/nginx/server.svg) and [trial variability](study/windows/nginx/results.md) separately from the hash and escape kernels.
+The [x64 NGINX study](study/windows/nginx/x64/README.md) compares Windows 11 and Ubuntu on WSL 2 on the same Ryzen. Across two rounds, FTFTLC throughput was within 0.8% of FTLC on Windows and 27–51% above a native Clang/Win32 build with a different runtime. The [round-by-round data](study/windows/nginx/x64/results.md#throughput-by-round) show substantial variation on two inputs. A native Linux Xeon reference is listed separately.
+
+![NGINX throughput and server CPU time](study/windows/nginx/x64/servers.svg)
+
+The earlier [Windows NGINX server study](study/windows/nginx/README.md) compares official NGINX 1.31.11 with two x64 builds made from the same upstream sources using FTFTLC and FTLC. Across three static HTTP workloads, the FTFTLC server handled **2.04–2.47×** the requests per second of the official x86 build. The builds differ in runtime, bitness and modules. Neither compiler consistently led the matched x64 pair. See the [server chart](study/windows/nginx/server.svg) and [trial variability](study/windows/nginx/results.md) separately from the hash and escape kernels.
 
 FTFTLC and FTLC require AVX2 and BMI2 on x64. This Ryzen also supports the AVX-512 paths that FTFTLC selects at runtime. See the earlier [Zen 5 comparison](study/windows/results/summary.md#windows-zen-5-comparison) for Clang and GCC with `-march=znver5` and an additional FTFTLC worker forced to AVX2. The [Q8 instruction set comparison](study/windows/results/summary.md#windows-q8-instruction-sets) measures all three FTFTLC paths. The [five-task AVX2 comparison](study/windows/results/summary.md#windows-avx2-comparison) enables AVX2 and BMI2 for Clang and GCC.
 
-Each chart row has its own scale. The Windows data combine [ten native tasks](study/windows/results/windows.json) and [five byte workloads](study/windows/results/compute.json). Each M4 Max sample includes at least two CPU seconds from batches with 99% or more of their instructions on performance cores. The [Apple rebuild](study/apple_runs/rebuild.json) verified the driver and all three timed FTFTLC executables byte for byte.
+Each chart row has its own scale. The Windows data combine [ten native tasks](study/windows/results/windows.json) and [five byte workloads](study/windows/results/compute.json). Each M4 Max sample includes at least two CPU seconds from batches with 99% or more of their instructions on performance cores. The [Apple rebuild](study/apple_spans/rebuild.json) verified the driver and all three timed FTFTLC executables byte for byte.
 
 ![CPU time on Windows Ryzen and Apple M4 Max](study/windows/results/cpu_us.svg)
 
@@ -69,21 +73,21 @@ Each result is median process CPU time in **µs per complete task**. Lower is be
 <!-- apple-native -->
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **12.815** | 13.966 | 16.112 | 16.526 |
-| FIR | **2.178** | 13.807 | 2.736 | 11.246 |
-| Fluid | **15.958** | 23.835 | 20.149 | 19.979 |
-| JSON scan | **4.452** | 15.927 | 15.423 | 18.402 |
-| Lookup | **2.968** | 5.025 | 4.754 | 5.827 |
-| Decimal | **3.404** | 7.163 | 8.793 | 9.561 |
-| Histogram | **4.035** | 4.822 | 4.448 | 4.569 |
-| Gzip | **68.519** | 203.335 | 179.626 | 166.630 |
-| Composite | **0.536** | 4.207 | 1.402 | 4.119 |
-| Varints | **4.122** | 6.986 | 4.763 | 5.527 |
-| Q8 dot | **0.1390** | 0.6418 | 0.1462 | 0.1455 |
-| Sobel | **0.7229** | 4.6240 | 4.3580 | 4.2764 |
-| Block SAD | **0.1400** | 0.2143 | 0.3213 | 0.1620 |
-| NGINX hash | **2.0158** | 5.0298 | 4.3421 | 4.7107 |
-| NGINX escape | **1.0242** | 4.3429 | 4.6884 | 4.9844 |
+| Heapsort | **14.714** | 15.847 | 18.371 | 18.943 |
+| FIR | **2.375** | 15.093 | 2.973 | 12.290 |
+| Fluid | **15.781** | 23.459 | 19.841 | 19.654 |
+| JSON scan | **5.042** | 17.824 | 17.264 | 20.765 |
+| Lookup | **2.566** | 4.790 | 4.526 | 5.535 |
+| Decimal | **3.719** | 7.837 | 9.533 | 10.457 |
+| Histogram | **4.399** | 5.241 | 4.811 | 4.950 |
+| Gzip | **82.760** | 243.544 | 215.355 | 200.030 |
+| Composite | **0.597** | 4.704 | 1.567 | 4.619 |
+| Varints | **3.817** | 6.447 | 4.428 | 5.166 |
+| Q8 dot | **0.1499** | 0.6913 | 0.1571 | 0.1569 |
+| Sobel | **0.7331** | 4.7225 | 4.4772 | 4.3686 |
+| Block SAD | **0.1489** | 0.2276 | 0.3406 | 0.1726 |
+| NGINX hash | **2.1398** | 5.2836 | 4.5669 | 4.9620 |
+| NGINX escape | **1.4199** | 5.9753 | 6.4782 | 6.9328 |
 <!-- apple-native -->
 
 ### Windows x64 on Ryzen 9 9950X3D
@@ -126,9 +130,9 @@ In this earlier suite, physical CPU times come from an Apple M4 Max. The other t
 
 ### Consumer and server workloads
 
-The chart below shows the four [consumer and server workloads](benchmarks/extended/README.md) from the current [15-task run](study/apple_runs/results.md) on the M4 Max. The earlier eleven-target study used a separate worker and rotated the server tests. Its [original chart](benchmarks/extended/results/cpu.svg) and [timing data](benchmarks/extended/results/timings.csv) remain available.
+The chart below shows the four [consumer and server workloads](benchmarks/extended/README.md) from the current [15-task run](study/apple_spans/results.md) on the M4 Max. The earlier eleven-target study used a separate worker and rotated the server tests. Its [original chart](benchmarks/extended/results/cpu.svg) and [timing data](benchmarks/extended/results/timings.csv) remain available.
 
-![CPU microseconds per task for four workloads on Apple M4 Max](study/apple_runs/cpu.svg)
+![CPU microseconds per task for four workloads on Apple M4 Max](study/apple_spans/cpu.svg)
 
 ## ESP32 LX6 and ESP32-S3 LX7
 

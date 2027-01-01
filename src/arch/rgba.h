@@ -178,32 +178,25 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     Inst* enough = ib.cmp(Op::Uge, c.bound, ib.constant(Ty::I32, step));
     Inst* valid = ib.cmp(Op::Ule, c.bound, ib.constant(Ty::I32, 0x80000000LL));
     Inst* safe;
-    if constexpr (avx2) {
-        // A wide operation reads both input vectors before writing its
-        // 16 pixels. Only a destination strictly inside either forward
-        // vector can clobber a later input of that same operation.
-        // Each VMem is ordered with the next, so a later vector sees
-        // earlier stores just as in the scalar loop. Short spans only
-        // use eight pixels at a time. Unsigned subtraction admits exact
-        // aliasing and destinations below the corresponding input.
+    if constexpr (avx2 || apple) {
+        // Both paths read 16 pixels from both planes before writing
+        // them. Each group stores before the next group loads. Only
+        // a positive gap strictly below the group width is unsafe.
+        // On shorter spans the largest group is eight pixels on x64
+        // and four on Apple. Ignore top-byte tags for comparison only.
+        auto address = [&](Inst* ptr) {
+            if constexpr (apple)
+                return ib.make(Op::And, Ty::I64, {ptr, ib.constant(Ty::I64, 0x00ffffffffffffffLL)});
+            return ptr;
+        };
+        Inst *src = address(p.src), *dst = address(p.dst);
         Inst* wide = ib.cmp(Op::Uge, c.bound, ib.constant(Ty::I32, 16));
-        Inst* hazard = ib.make(Op::Select, Ty::I64, {wide, ib.constant(Ty::I64, 63), ib.constant(Ty::I64, 31)});
-        auto clear = [&](Inst* src) {
-            Inst* gap = ib.make(Op::Sub, Ty::I64, {p.dst, src});
+        Inst* hazard = ib.make(Op::Select, Ty::I64, {wide, ib.constant(Ty::I64, 63), ib.constant(Ty::I64, 4 * step - 1)});
+        auto clear = [&](Inst* plane) {
+            Inst* gap = ib.make(Op::Sub, Ty::I64, {dst, plane});
             return ib.cmp(Op::Uge, ib.offset(gap, -1), hazard);
         };
-        safe = ib.make(Op::And, Ty::I32, {clear(p.src), clear(plus(ib, p.src, size))});
-    } else if constexpr (apple) {
-        // Both planes advance together. A store at or below the first
-        // cursor can only overwrite pixels already read. The same holds
-        // at the second cursor exactly. Exclude both forward hazards.
-        Inst* addr = ib.constant(Ty::I64, 0x00ffffffffffffffLL);
-        Inst* src = ib.make(Op::And, Ty::I64, {p.src, addr});
-        Inst* dst = ib.make(Op::And, Ty::I64, {p.dst, addr});
-        Inst* diff = ib.make(Op::Sub, Ty::I64, {dst, src});
-        Inst* outer = ib.make(Op::Or, Ty::I32, {ib.cmp(Op::Ule, dst, src),
-                                                ib.cmp(Op::Uge, diff, plus(ib, size, size))});
-        safe = ib.make(Op::Or, Ty::I32, {outer, ib.cmp(Op::Eq, diff, size)});
+        safe = ib.make(Op::And, Ty::I32, {clear(src), clear(plus(ib, src, size))});
     } else {
         safe = separate(ib, p.src, plus(ib, size, size), p.dst, size);
     }
@@ -271,15 +264,16 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     }
     Inst* start = resume ? resume : init.constant(Ty::I32, 0);
     if constexpr (apple) {
-        // Four 16-pixel groups share one loop branch. Keep a
-        // single-group loop for short spans and the last 16..63 pixels.
+        // Eight 16-pixel groups share one loop branch. Keep a
+        // single-group loop for short spans and the last 16..127 pixels.
         Block* small = f.new_block();
-        for (int groups_per_loop : {4, 1}) {
+        constexpr int bulk_groups = 8;
+        for (int groups_per_loop : {bulk_groups, 1}) {
             Block *bulk = f.new_block(), *check = f.new_block();
-            IRBuilder enter(f, groups_per_loop == 4 ? setup : small), batch(f, bulk), cleanup(f, check);
+            IRBuilder enter(f, groups_per_loop == bulk_groups ? setup : small), batch(f, bulk), cleanup(f, check);
             Inst* stop = enter.make(Op::And, Ty::I32, {c.bound, enter.constant(Ty::I32, -16 * groups_per_loop)});
             Inst* end = plus(enter, p.dst, bytes(enter, stop));
-            Inst* offset = groups_per_loop == 4 ? nullptr : bytes(enter, start);
+            Inst* offset = groups_per_loop == bulk_groups ? nullptr : bytes(enter, start);
             auto cursor = [&](Inst* ptr) {
                 return batch.make(Op::Phi, Ty::I64, {offset ? plus(enter, ptr, offset) : ptr});
             };
@@ -294,7 +288,7 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
             add_operand(fg, next[0]);
             add_operand(bg, next[1]);
             add_operand(dst, advance);
-            Block* remainder = groups_per_loop == 4 ? small : wide;
+            Block* remainder = groups_per_loop == bulk_groups ? small : wide;
             enter.branch(enter.cmp(Op::Ne, stop, start), bulk, remainder);
             batch.branch(batch.cmp(Op::Ne, advance, end), bulk, check);
             cleanup.branch(cleanup.cmp(Op::Ult, stop, limit), remainder, tail);

@@ -1,6 +1,6 @@
 # NGINX on Windows
 
-[Rates, CPU cost and latency](results.md) · [Raw histograms and build identities](run.json) · [Code comparison](code.json) · [15 compiler workloads](../results/summary.md)
+[New x64 Windows and WSL comparison](x64/README.md) · [Rates, CPU cost and latency](results.md) · [Raw histograms and build identities](run.json) · [Code comparison](code.json) · [15 compiler workloads](../results/summary.md)
 
 ![NGINX throughput and server CPU per request](server.svg)
 
