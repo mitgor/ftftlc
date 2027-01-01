@@ -893,6 +893,7 @@ struct Module {
     bool zmm = false;
     bool popcnt = false;
     bool fma = false;
+    bool lane_masks = false;
     bool avx512 = false;
     u64 isa = 0;
     bool null_checks = false;

@@ -1153,7 +1153,7 @@ bool remove_empty_counted_loops(Function& f) {
     return did;
 }
 
-bool evaluate_constant_loops(Function& f) {
+bool evaluate_constant_loops(Function& f, bool narrow_ext) {
     constexpr int max_trips = 256;
     constexpr usize max_steps = 8192;
     auto is_int = [](Ty t) { return t == Ty::I32 || t == Ty::I64; };
@@ -1178,6 +1178,8 @@ bool evaluate_constant_loops(Function& f) {
             else if (i->op == Op::Phi)
                 ok = np++ == k && i->ops.size() == 2 && i->ops[1 - back]->is_const() && inside(i->ops[back]);
             else if (i->op == Op::Select || (i->ops.size() == 1 && (i->op == Op::SExt || i->op == Op::ZExt
+                         || (narrow_ext && (i->op == Op::ZExt8 || i->op == Op::SExt8
+                                            || i->op == Op::ZExt16 || i->op == Op::SExt16))
                          || i->op == Op::Trunc || i->op == Op::Neg || i->op == Op::Not))
                      || (i->ops.size() == 2 && ((i->op >= Op::Add && i->op <= Op::Rotl) || is_int_compare(i->op))))
                 for (const Inst* o : i->ops) ok &= inside(o);

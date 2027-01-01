@@ -211,7 +211,7 @@ bool fold_vector_constants(const Module& m, Function& f);
 bool vector_shift_immediates(const Module& m, Function& f);
 bool propagate_loop_constants(Function& f);
 bool remove_empty_counted_loops(Function& f);
-bool evaluate_constant_loops(Function& f);
+bool evaluate_constant_loops(Function& f, bool narrow_ext);
 bool fold_counting_loops(Function& f);
 bool count_up_loops(Function& f);
 void propagate_constant_arguments(Module& m);

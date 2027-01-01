@@ -74,8 +74,9 @@ class FloatVectorizer : public LoopDriver<FloatVectorizer> {
     static constexpr const char* facts_name = "float lanes";
 
    public:
-    FloatVectorizer(Function& f, bool wide, bool zmm, bool fma, Vec<Block*>* rest = nullptr, bool single = false)
-        : f_(f), wide_(wide), zmm_(zmm), fma_(fma), single_(single), rest_(rest) {}
+    FloatVectorizer(Function& f, bool wide, bool zmm, bool fma, Vec<Block*>* rest = nullptr, bool single = false,
+                    bool mixed_words = false)
+        : f_(f), wide_(wide), zmm_(zmm), fma_(fma), single_(single), mixed_words_(mixed_words), rest_(rest) {}
 
    private:
     static i64 cmppd_pred(Op op, bool negated) {
@@ -94,10 +95,11 @@ class FloatVectorizer : public LoopDriver<FloatVectorizer> {
     i64 steps_ = 0;
     int unroll_ = unroll;
     i64 shift_ = 3;
-    bool wide_, zmm_, fma_, single_;
+    bool wide_, zmm_, fma_, single_, mixed_words_;
     Vec<Block*>* rest_;
     Ty vt_ = Ty::None;
     bool f32_ = false;
+    bool word_inputs_ = false;
     bool unsigned_ = false;
     bool walk_ = false;
     bool rev_ = false;
@@ -145,6 +147,10 @@ class FloatVectorizer : public LoopDriver<FloatVectorizer> {
     bool small_address(Inst* a, Inst* iv, Block* body, i64 shift, Inst** base) const {
         IndexAddr d = decompose(a, iv, body);
         return target_has_neon && f32_ && !walk_ && !rev_ && d.take(d.fwd(shift), base);
+    }
+    bool word_arithmetic(const Inst* i) const {
+        return word_inputs_ && !walk_ && !rev_ && i->ty == Ty::I32
+            && (i->op == Op::Mul || i->op == Op::Add || i->op == Op::Sub);
     }
     bool int_lanes() const { return target_has_neon && !f32_ && !walk_ && !rev_; }
     bool match_sum(Inst* phi, Block* b, const CountedLoop& c) {
@@ -256,6 +262,18 @@ class FloatVectorizer : public LoopDriver<FloatVectorizer> {
                 floats = true, f32 = i->mem == Ty::F32;
                 break;
             }
+        // An integer-to-integer loop can use float lanes internally. An
+        // explicit conversion to float determines the width in that case.
+        word_inputs_ = false;
+        if (mixed_words_ && !floats && !walk_ && b->count_leading(Op::Phi) == 1) {
+            bool narrow = false, convert = false, store = false;
+            for (Inst* i : b->insts) {
+                narrow |= is_small(i);
+                convert |= i->op == Op::SIToF && i->ty == Ty::F32;
+                store |= i->op == Op::Store && i->mem == Ty::I32 && i->ops[1]->op == Op::FToSI;
+            }
+            f32 = word_inputs_ = narrow && convert && store;
+        }
         if (!arms_.arm && floats) offset_addresses(b, c);
         stores_.clear();
         uni_loads_.clear(), uni_bases_.clear();
@@ -314,7 +332,7 @@ class FloatVectorizer : public LoopDriver<FloatVectorizer> {
             refused_at_ = i;
             if constexpr (!target_has_x86_vector_ops)
                 if ((i->op != Op::Shl && i->op != Op::Add && i->op != Op::Sub && !(f32 && i->op == Op::FRound32) && !sum_part(i)
-                     && !(int_lanes() && (int_lane_op(i) || i->op == Op::Trunc || i->op == Op::SIToF))
+                     && !word_arithmetic(i) && !(int_lanes() && (int_lane_op(i) || i->op == Op::Trunc || i->op == Op::SIToF))
                      && !abs_piece[i] && !(any_abs && (i->op == Op::Bitcast || i->op == Op::FExt))
                      && !(f32 && target_has_neon && (i->op == Op::FExt || i->op == Op::FTrunc || i->op == Op::SIToF || i->op == Op::FToSI || small_source(i)))
                      && !target_vector_op(i->op, f32 ? Ty::V128 : Ty::V2F64, mem))
@@ -343,6 +361,11 @@ class FloatVectorizer : public LoopDriver<FloatVectorizer> {
                 if ((i != arms_.cond && i != arms_.cond2) || i->ops[0]->ty != Ty::F64 || !vec_or_invariant(i->ops[0])
                     || !vec_or_invariant(i->ops[1]) || (!vec[i->ops[0]] && !vec[i->ops[1]]))
                     return false;
+                continue;
+            }
+            if (word_arithmetic(i)) {
+                if (!int32_lane[i->ops[0]] || !int32_lane[i->ops[1]]) return false;
+                int32_lane[i] = 1;
                 continue;
             }
             if (int_lanes() && (int_lane_op(i) || (i->op == Op::Trunc && i->ops[0] == c.iv && i->ty == Ty::I32))) {
@@ -758,6 +781,13 @@ class FloatVectorizer : public LoopDriver<FloatVectorizer> {
                         Inst* st = vb.make(Op::VMem, Ty::None, {a, mk, get(i->ops[1])});
                         st->imm = x86_vop_maskmov(true, !f32_);
                     }
+                    continue;
+                }
+                if (word_arithmetic(i)) {
+                    Inst* r = vb.make(i->op == Op::Mul ? Op::VOp : i->op, Ty::V128, {get(i->ops[0]), get(i->ops[1])});
+                    r->mem = Ty::I32;
+                    if (i->op == Op::Mul) r->imm = x86_vop_pmull(false, false);
+                    put(i, r);
                     continue;
                 }
                 if (int_lanes() && i->ty == Ty::I32 && (int_lane_op(i) || i->op == Op::Trunc || i->op == Op::Load)) {
@@ -5893,7 +5923,9 @@ bool vectorize_loops(Function& f, bool avx2, bool zmm, bool fma, bool size, cons
     if (avx2) merged |= choose_addends(f);
     if (merged) eliminate_dead_code(f);
     Vec<Block*> rest, byte_rest, float_rest;
-    bool float_changed = FloatVectorizer(f, avx2, zmm, fma, target_has_neon && !size ? &float_rest : nullptr).run();
+    const bool mixed_words = a64_cortex_a76 && !size && m && m->lane_masks;
+    bool float_changed = FloatVectorizer(f, avx2, zmm, fma, target_has_neon && !size ? &float_rest : nullptr,
+                                         false, mixed_words).run();
     bool pattern_changed = SadVectorizer(f, avx2).run();
     if (avx2 && !size) pattern_changed |= vectorize_permutations(f);
     if (avx2 || (target_has_neon && !size)) pattern_changed |= InterleaveVectorizer(f).run();
