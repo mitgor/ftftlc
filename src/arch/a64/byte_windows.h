@@ -625,12 +625,45 @@ struct Dots {
             ib.store(Ty::V128, ib.offset(out, 4 * i), results[i / 4])->set_align(1);
     }
 
-    // Carry blocks 12 and 13 into the final triple. Each
-    // plane ends with just one 32-byte block, so read it with a pair.
-    void stream_fifteen(IRBuilder& ib, Inst* a, Inst* b, Inst* out) const {
+    // A standalone fifteen starts at the original arrays. After a full
+    // half the stream cursors already point to the remaining fifteen.
+    // Load the first four A blocks on each edge so the short entry can
+    // keep the original base live without changing the long entry's LD1s.
+    void stream_fifteen(Function& f, Block* small, Block* check, Block* fallback, Inst* second,
+                        Inst* pa, Inst* pb, Inst* next) const {
+        Block *join = f.new_block(), *early = f.new_block(), *full = f.new_block();
+        IRBuilder start(f, small), test(f, check), ib(f, join);
+        start.branch(start.cmp(Op::Eq, c.bound, start.constant(Ty::I32, 15)), early, fallback);
+        Inst* mask = test.constant(Ty::I32, 15);
+        Inst* rem = test.make(Op::And, Ty::I32, {c.bound, mask});
+        test.branch(test.cmp(Op::Eq, rem, mask), full, fallback);
+        join->stream_vectors = early->stream_vectors = full->stream_vectors = true;
+        auto enter = [&](Block* entry, Inst*& a, Inst* first[2][4]) {
+            IRBuilder pre(f, entry);
+            load_four(pre, a, first[0]);
+            load_four(pre, a, first[1]);
+            pre.branch(nullptr, join);
+        };
+        Inst *base = src, *initial[2][4], *advanced[2][4];
+        enter(early, base, initial);
+        enter(full, pa, advanced);
+        auto merge = [&](Inst* first, Inst* later) {
+            return ib.make(Op::Phi, first->ty, {first, later});
+        };
+        Inst *a = merge(base, pa), *b = merge(second, pb), *out = merge(dst, next);
         Inst *x[2][4], *results[3], *left[6], *right[6];
-        load_four(ib, a, x[0]);
-        for (Inst*& result : results) result = stream_dots(ib, a, b, x, true);
+        for (int k : {0, 1})
+            for (int i = 0; i < 4; ++i) x[k][i] = merge(initial[k][i], advanced[k][i]);
+
+        // Both pairs are ready for the first quartet. From the second
+        // pair onward, read one pair ahead through blocks 12 and 13.
+        results[0] = dot_quartet(ib, [&](int pair, Inst** y) {
+            if (pair) load_four(ib, a, x[0]);
+            load_four(ib, b, y);
+            return x[pair];
+        });
+        for (int i : {1, 2}) results[i] = stream_dots(ib, a, b, x, true);
+        // Only one 32-byte block remains after the last complete pair.
         for (int i = 0; i < 4; ++i) left[i] = x[0][i];
         for (int h : {0, 1}) left[4 + h] = read_vector(ib, a, 16 * h);
         load_four(ib, b, right);
@@ -639,6 +672,7 @@ struct Dots {
         for (int i = 0; i < 3; ++i)
             ib.store(Ty::V128, ib.offset(out, 16 * i), results[i])->set_align(1);
         store_loaded_dots(ib, left, right, out, 12, 3);
+        ib.branch(nullptr, c.exit);
     }
 
     // The wide entries leave at most 15 blocks. Keep four-block
@@ -769,9 +803,9 @@ struct Dots {
         Block* dispatch = stream ? f.new_block() : head;
         Block* lead = stream ? f.new_block() : nullptr;
         Block* last = stream || halves ? f.new_block() : wide;
-        Block* short_run = halves ? f.new_block() : fallback;
+        Block* short_run = halves || stream ? f.new_block() : fallback;
         if (stream) {
-            init.end(safe, dispatch, fallback);
+            init.end(safe, dispatch, short_run);
             dispatch->preds = {head};
             IRBuilder choose(f, dispatch);
             Inst* odd = choose.make(Op::And, Ty::I32, {c.bound, choose.constant(Ty::I32, 16)});
@@ -906,18 +940,9 @@ struct Dots {
         if (large || long_sad) {
             short_run->preds = {head};
             if (stream) {
-                // Check only after a full half with more input. The longest
-                // remainder can keep the live stream cursors through twelve
-                // results, then finish three without another count test.
-                Block *check = f.new_block(), *longest = f.new_block();
+                Block* check = f.new_block();
                 rest.branch(rest.cmp(Op::Ult, end, c.bound), check, c.exit);
-                IRBuilder test(f, check), finish(f, longest);
-                Inst* mask = test.constant(Ty::I32, step - 1);
-                Inst* rem = test.make(Op::And, Ty::I32, {c.bound, mask});
-                test.branch(test.cmp(Op::Eq, rem, mask), longest, fallback);
-                longest->stream_vectors = true;
-                stream_fifteen(finish, pa, pb, next);
-                finish.branch(nullptr, c.exit);
+                stream_fifteen(f, short_run, check, fallback, second, pa, pb, next);
                 stream_tail(f, fallback, end, limit);
             } else {
                 rest.branch(rest.cmp(Op::Ult, end, c.bound), fallback, c.exit);
