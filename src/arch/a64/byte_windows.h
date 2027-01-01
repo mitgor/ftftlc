@@ -616,11 +616,11 @@ struct Dots {
         IRBuilder check(f, partial), pick(f, more), single(f, one), two(f, pair), three(f, triple);
         if (j == 4) pair->stream_vectors = triple->stream_vectors = true;
         // A nonempty partial group is guaranteed here. In the first
-        // two groups of the second half, overlap the first block's
+        // three groups of the second half, overlap the first block's
         // paired loads with selection of the one-, two- or three-dot exit.
         DotPrefix loaded;
         const DotPrefix* prefix = nullptr;
-        if (j == 16 || j == 20) {
+        if (j >= 16 && j < 28) {
             partial->stream_vectors = true;
             loaded = load_dot(check, a, b, j);
             prefix = &loaded;
@@ -984,6 +984,11 @@ struct Dots {
                 if (halves) {
                     dot_tail(f, short_run, fallback, end, limit, second);
                     partial_half(f, partial, a, b, out);
+                    // The single branch at a split exit forwards to the
+                    // common continuation. Align the actual target so a
+                    // short run can return in one fetch group.
+                    if (c.exit->insts.size() == 1 && c.exit->succs.size() == 1)
+                        c.exit->succs[0]->align_loop32 = true;
                 } else sad_quartets(f, fallback, end, limit, ones);
             }
             if (direct) {
