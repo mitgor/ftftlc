@@ -9,7 +9,7 @@ from statistics import median
 from batches import DEST, FIELDS, NAMES, combine, run
 from publish import HEADER, HERE, LABELS, RULE, check_inputs, summarize, tables
 from q8_control import SCHEDULES, add_studies, by_length
-from q8_lengths import COMPILERS, LENGTHS, prefixes
+from q8_lengths import CLEANUP, COMPILERS, LENGTHS, prefixes
 
 
 def verify_task(folder, data, name, labels=LABELS):
@@ -143,26 +143,29 @@ def continuous_rows(control, focus, workload):
     return lines
 
 
-def length_rows(folder, data):
-    extra = json.loads((folder / "lengths.json").read_text())
+def length_rows(folder, data, *, cleanup=False):
+    lengths = CLEANUP if cleanup else LENGTHS
+    path = "cleanup.json" if cleanup else "lengths.json"
+    extra = json.loads((folder / path).read_text())
     assert extra["binaries"] == {k: data["binaries"][k]["cpp"] for k in COMPILERS}
     inputs = {
         f"q8_{n}": [run.sha(raw), run.sha(ref)]
         for n, raw, ref in prefixes(data)
-        if n in LENGTHS
+        if n in lengths
     }
     assert inputs == extra["inputs"]
     assert set(extra["results"]) == set(extra["batches"]) == set(inputs)
     lines = [
         "",
-        "## Q8 by block count",
+        "## Q8 cleanup groups" if cleanup else "## Q8 by block count",
         "",
-        "Separate [four-worker comparison](lengths.json) with the same P-core rule. The 256-block row repeats the full input. Times are median CPU ns per call.",
+        "Supplemental [four-worker comparison](cleanup.json) with the same P-core rule. Times are median CPU ns per call."
+        if cleanup else "Separate [four-worker comparison](lengths.json) with the same P-core rule. The 256-block row repeats the full input. Times are median CPU ns per call.",
         "",
         "| Blocks | FTFTLC | Prior FTFTLC | Clang | GCC | FTFTLC cycles | Prior cycles | FTFTLC instructions | Prior instructions |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
-    for n in LENGTHS:
+    for n in lengths:
         name = f"q8_{n}"
         verify_task(folder, extra, name, COMPILERS)
         stats = [summarize(extra, name, k) for k in COMPILERS]
@@ -231,13 +234,44 @@ def check_ahead(body):
     assert a != b and loads == [a] + [a, b] * 15 + [b]
 
 
-def check_wide(folder, data, ahead):
-    if ahead:
-        source = HERE.parents[1] / "study/apple_release"
+def check_middle(body):
+    code = [line.split() for line in body]
+    ops = [row[1] for row in code]
+    assert code[3][1:] == ["cmp", "w1,", "#0x1"] and ops[4] == "b.eq"
+    assert code[5][1:] == ["cmp", "w1,", "#0x3"]
+    assert ops[6:8] == ["b.ls", "and"]
+    addresses = {int(row[0], 16): i for i, row in enumerate(code)}
+    pair = addresses[int(code[6][2], 16)]
+    # The short path stores exactly two words. Only a third block
+    # falls through to the same final dot as the odd-length cleanup.
+    assert ops[pair : pair + 16] == (
+        ["add"]
+        + 4 * ["ldp"]
+        + 2 * ["movi.2d"]
+        + 4 * ["sdot.4s"]
+        + ["addp.4s", "addp.4s", "str", "b.ne", "mov"]
+    )
+    assert code[pair + 13][2].startswith("d")
+    assert code[pair + 14][-1] == code[2][-1]  # Same exit as the zero case.
+    odd = next(row for row in code if row[1] == "tbnz" and row[3] == "#0x0,")
+    assert addresses[int(odd[-1], 16)] == pair + 16
+    tail = code[ops.index("b.ne") + 1 : pair]
+    assert [row[3] for row in tail if row[1] == "tbz"] == ["#0x3,", "#0x2,", "#0x1,"]
+    assert sum(row[1] == "ld1.16b" for row in tail) == 12
+    assert sum(row[1] == "sdot.4s" for row in tail) == 28
+
+
+def check_wide(folder, data, focus):
+    middle = focus == "q8-middle"
+    ahead = focus == "q8-ahead"
+    if ahead or middle:
+        source = HERE.parents[1] / "study" / ("apple_compress" if middle else "apple_release")
         prior = json.loads((source / "run.json").read_text())
         assert data["sources"] == prior["sources"]
         assert data["compilers"]["previous"]["sha256"] == (
-            "f38fc4231bee6924b3b09ac92199ccd067e2fb382ac7d108c97632b341d84a0d"
+            "00c753563809f52b1bfec1ec42950b8dda4ed1016c6238fc2ef245522fdd7f09"
+            if middle
+            else "f38fc4231bee6924b3b09ac92199ccd067e2fb382ac7d108c97632b341d84a0d"
         )
         for worker in ("native", "c"):
             assert (
@@ -255,9 +289,15 @@ def check_wide(folder, data, ahead):
 
     # The control must execute the preceding study's Q8 code even if
     # its executable name changed. Match each loop to its timed worker.
-    old = (source / "loops.asm").read_text().split("\n\n")[0]
     sections = (folder / "loops.asm").read_text().split("\n\n")
-    assert sections[1].splitlines()[2:] == old.splitlines()[2:]
+    if middle:
+        # The PR #15 merge combines the half-loop entry and staggered loads.
+        assert data["binaries"]["previous"]["cpp"] == (
+            "9998740b73c433dff2b1948acb3a2149182b47f0bee0c6cba242202d3267bd82"
+        )
+    else:
+        old = (source / "loops.asm").read_text().split("\n\n")[0]
+        assert sections[1].splitlines()[2:] == old.splitlines()[2:]
     counts = {}
     for label, section in zip(COMPILERS, sections, strict=True):
         header, digest, *body = section.splitlines()
@@ -266,8 +306,19 @@ def check_wide(folder, data, ahead):
         ops = [line.split()[1] for line in body if line.startswith("0")]
         if ahead and label == "ftftlc":
             check_ahead(body)
+        if middle and label == "ftftlc":
+            check_middle(body)
         start = "ld1.16b" if "ld1.16b" in ops else "ldp"
         loop = ops[ops.index(start) : ops.index("b.ne") + 1]
+        if middle and label in ("ftftlc", "previous"):
+            # Compare register assignments and operands up to the relocated back edge.
+            timed = [
+                row.split()[1:] for row in body[ops.index(start) : ops.index("b.ne")]
+            ]
+            if label == "ftftlc":
+                full_loop = timed
+            else:
+                assert timed == full_loop
         trips = 256 if label in ("clang", "gcc") else 8
         assert loop.count("sdot.4s") * trips == 512
         counts[label] = len(loop) * trips
@@ -276,7 +327,7 @@ def check_wide(folder, data, ahead):
             assert loop.count("ld1.16b") == 32 and loop.count("st1.16b") == 2
     assert counts == {
         "ftftlc": 1248,
-        "previous": 1248 if ahead else 1576,
+        "previous": 1248 if ahead or middle else 1576,
         "clang": 2816,
         "gcc": 2816,
     }
@@ -287,6 +338,7 @@ def render(folder, archived, focus):
         "q8": ("Q8", "Q8 store scheduling"),
         "q8-loads": ("Q8", "Q8 loads and cleanup"),
         "q8-wide": ("Q8", "Q8 four-register transfers"),
+        "q8-middle": ("Q8", "Q8 short inputs and cleanup"),
         "q8-ahead": ("Q8", "Q8 single block and load order"),
         "nginx_hash": ("NGINX hash", "NGINX header hashing"),
         "sobel": ("OpenCV Sobel", "OpenCV Sobel halfword accumulation"),
@@ -295,11 +347,11 @@ def render(folder, archived, focus):
     data = json.loads((folder / "run.json").read_text())
     check_inputs(data, archived, focus=focus)
     wide = focus == "q8-wide"
-    ahead = focus == "q8-ahead"
-    lengths = wide or ahead or focus == "q8-loads"
+    middle = focus == "q8-middle"
+    lengths = wide or middle or focus in ("q8-ahead", "q8-loads")
     if lengths:
-        if archived and (wide or ahead):
-            check_wide(folder, data, ahead)
+        if archived and focus != "q8-loads":
+            check_wide(folder, data, focus)
         elif archived:
             prior = json.loads(
                 (HERE.parents[1] / "study/apple_pair/run.json").read_text()
@@ -378,6 +430,8 @@ def render(folder, archived, focus):
         extra.extend(control_rows(folder, data, focus, title, archived))
     if lengths:
         extra.extend(length_rows(folder, data))
+    if middle:
+        extra.extend(length_rows(folder, data, cleanup=True))
     if archived and wide:
         extra.extend(gzip_repeat(folder, rebuild))
     extra.extend(
@@ -413,6 +467,13 @@ if __name__ == "__main__":
         "--local", action="store_true", help="summarize the local batch run"
     )
     studies = add_studies(parser)
+    studies.add_argument(
+        "--q8-middle",
+        action="store_const",
+        const="q8-middle",
+        dest="focus",
+        help="check the Q8 short input and cleanup study",
+    )
     studies.add_argument(
         "--q8-ahead",
         action="store_const",

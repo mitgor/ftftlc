@@ -21,11 +21,11 @@ if not __debug__ or sys.platform != "darwin":
     sys.exit("Run on Apple Silicon with assertions enabled")
 data = json.loads((OUT / "smoke.json").read_text())
 asm = inspect(data, "cpp")
-# Two planes per group, two groups of 16 results, then one cleanup quartet.
-assert sum("ld1.16b" in s and s.endswith("#64") for s in asm.splitlines()) == 36
+# Two planes per group, two groups of 16 results, then groups of eight and four.
+assert sum("ld1.16b" in s and s.endswith("#64") for s in asm.splitlines()) == 44
 assert sum("st1.16b" in s and s.endswith("#64") for s in asm.splitlines()) == 2
-# The one-block shortcut adds two dots and its own horizontal sum.
-assert asm.count("sdot.4s") == 80
+# Two dots per block in the main loop, 8+4+2+1 cleanup and direct pair and single.
+assert asm.count("sdot.4s") == 100
 assert asm.count("addv.4s") == 2
 # All bytes above the low word are extracted from the original 64-bit load.
 c = inspect(data, "c")
