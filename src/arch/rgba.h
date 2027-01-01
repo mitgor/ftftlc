@@ -46,12 +46,8 @@ inline Inst* splat(IRBuilder& ib, Inst* s) {
 
 // Blend four pixels per NEON vector. TBL broadcasts the
 // alpha byte within each pixel. Each halfword product sum is <= 65025.
-inline void blend_neon(const Module& m, IRBuilder& init, IRBuilder& loop, Inst* src, Inst* plane, Inst* dst,
-                       Inst* delta, Inst* opaque, int groups) {
-    constexpr u8 lanes[16] = {3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15};
-    Inst* shuffle = init.make(Op::VConst, Ty::V128);
-    shuffle->imm = pool_constant(m, init.f, lanes, sizeof(lanes));
-    Inst* ones = splat(init, init.constant(Ty::I32, -1));
+inline void blend_neon(IRBuilder& loop, Inst* src, Inst* plane, Inst* dst, Inst* delta,
+                       Inst* opaque, Inst* shuffle, Inst* ones, int groups) {
     auto vec = [&](i64 enc, InitList<Inst*> ops) {
         Inst* v = loop.make(Op::VOp, Ty::V128, ops);
         v->imm = enc;
@@ -69,9 +65,14 @@ inline void blend_neon(const Module& m, IRBuilder& init, IRBuilder& loop, Inst* 
     };
     Inst *a = plus(loop, src, delta), *b = plus(loop, plane, delta), *out = plus(loop, dst, delta);
     Inst *x[4], *y[4], *t[4][2], *round[4][2];
-    for (int j = 0; j < groups; ++j) {
-        x[j] = load(a, j);
-        y[j] = load(b, j);
+    if constexpr (target_os_macos) {
+        for (int j = 0; j < groups; ++j) x[j] = load(a, j);
+        for (int j = 0; j < groups; ++j) y[j] = load(b, j);
+    } else {
+        for (int j = 0; j < groups; ++j) {
+            x[j] = load(a, j);
+            y[j] = load(b, j);
+        }
     }
     for (int j = 0; j < groups; ++j) {
         Inst* alpha = vec(1 << vop_map_shift, {x[j], shuffle}); // byte shuffle
@@ -83,11 +84,15 @@ inline void blend_neon(const Module& m, IRBuilder& init, IRBuilder& loop, Inst* 
     // (t+128+((t+128)>>8))>>8 with no intermediate overflow.
     for (int j = 0; j < groups; ++j)
         for (int k : {0, 1}) round[j][k] = vec(neon_urshr8, {t[j][k]});
+    Inst* packed[4];
     for (int j = 0; j < groups; ++j) {
         Inst* lo = vec(neon_raddhn(false), {t[j][0], round[j][0]});
         Inst* all = vec(neon_raddhn(true), {lo, t[j][1], round[j][1]});
-        loop.store(Ty::V128, loop.offset(out, 16 * j), logic(Op::Or, all, opaque))->set_align(1);
+        packed[j] = logic(Op::Or, all, opaque);
+        if constexpr (!target_os_macos) loop.store(Ty::V128, loop.offset(out, 16 * j), packed[j])->set_align(1);
     }
+    if constexpr (target_os_macos)
+        for (int j = 0; j < groups; ++j) loop.store(Ty::V128, loop.offset(out, 16 * j), packed[j])->set_align(1);
 }
 
 // Interleave foreground and background bytes. Each 128-bit half of
@@ -144,9 +149,9 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     c.pre->take_last();
     IRBuilder ib(f, c.pre), init(f, setup), loop(f, wide), rest(f, tail);
     Inst* size = bytes(ib, c.bound);
-    // One vector matched four on M4 Max in the widening blend
-    // and leaves at most three scalar pixels. Keep four in flight on A76.
-    const bool neon = a64_cortex_a76 || (arch_info.arch == Arch::A64 && target_os_macos);
+
+    constexpr bool apple = arch_info.arch == Arch::A64 && target_os_macos;
+    const bool neon = a64_cortex_a76 || apple;
     const int groups = a64_cortex_a76 ? 4 : 1;
     constexpr bool avx2 = target_is_x64 && target_os_windows;
     const int step = avx2 ? 8 : 4 * groups;
@@ -160,12 +165,38 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     Inst* bias = splat(init, init.constant(Ty::I32, 0x00800080));
     Inst* opaque = splat(init, init.constant(Ty::I32, 0xff000000));
     Inst* plane = plus(init, p.src, size);
-    Inst* i = loop.make(Op::Phi, Ty::I32, {init.constant(Ty::I32, 0)});
+    Inst *shuffle = nullptr, *ones = nullptr;
+    if (neon) {
+        constexpr u8 lanes[16] = {3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15};
+        shuffle = init.make(Op::VConst, Ty::V128);
+        shuffle->imm = pool_constant(m, init.f, lanes, sizeof(lanes));
+        ones = splat(init, init.constant(Ty::I32, -1));
+    }
+    // On Apple, run groups of four vectors first. Enter the single
+    // vector loop only for a remaining group of four or more pixels.
+    Inst* start = init.constant(Ty::I32, 0);
+    if constexpr (apple) {
+        Block* bulk = f.new_block();
+        IRBuilder batch(f, bulk);
+        Inst* stop = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -16)});
+        Inst* pos = batch.make(Op::Phi, Ty::I32, {start});
+        blend_neon(batch, p.src, plane, p.dst, bytes(batch, pos), opaque, shuffle, ones, 4);
+        Inst* advance = batch.make(Op::Add, Ty::I32, {pos, batch.constant(Ty::I32, 16)});
+        add_operand(pos, advance);
+        start = stop;
+        init.branch(init.cmp(Op::Ne, stop, init.constant(Ty::I32, 0)), bulk, wide);
+        Block* check = f.new_block();
+        batch.branch(batch.cmp(Op::Ult, advance, stop), bulk, check);
+        IRBuilder cleanup(f, check);
+        cleanup.branch(cleanup.cmp(Op::Ult, stop, limit), wide, tail);
+    }
+    Inst* i = loop.make(Op::Phi, Ty::I32, {start});
+    if constexpr (apple) add_operand(i, start); // Both setup and cleanup start at the rounded limit.
     Inst* delta = bytes(loop, i);
     if constexpr (avx2)
         blend_avx2(m, init, loop, p.src, plane, p.dst, delta);
     else if (neon)
-        blend_neon(m, init, loop, p.src, plane, p.dst, delta, opaque, groups);
+        blend_neon(loop, p.src, plane, p.dst, delta, opaque, shuffle, ones, groups);
     else {
         auto load = [&](Inst* ptr) {
             Inst* v = loop.load(Ty::V128, Ty::V128, plus(loop, ptr, delta));
@@ -204,10 +235,11 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
         Inst* result = op(Op::Or, op(Op::Or, rb, g), opaque);
         loop.store(Ty::V128, plus(loop, p.dst, delta), result)->set_align(1);
     }
-    init.branch(nullptr, wide);
+    if constexpr (!apple) init.branch(nullptr, wide);
     Inst* next = loop.make(Op::Add, Ty::I32, {i, loop.constant(Ty::I32, step)});
     add_operand(i, next);
     loop.branch(loop.cmp(Op::Ult, next, limit), wide, tail);
+    if constexpr (apple) next = rest.make(Op::Phi, Ty::I32, {start, next});
     rest.branch(rest.cmp(Op::Ult, next, c.bound), c.body, c.exit);
     add_operand(c.iv, next);
     compute_rpo(f);

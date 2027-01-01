@@ -7,6 +7,10 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+GROUPS = "--groups" in sys.argv
+BASE = 18 if GROUPS else 16
+if GROUPS:
+    HERE = ROOT / "study/apple_groups"
 sys.path.insert(0, str(ROOT / "benchmarks/apple"))
 from batch_report import (
     FIELDS,
@@ -31,15 +35,33 @@ def verify(run):
         if path.startswith("benchmarks/"):
             assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest, path
     assert run["cpu"] == "Apple M4 Max" and tuple(run["fields"]) == FIELDS
-    # Pin the driver and all workers built from the PR #16 merge.
-    assert run["compilers"]["previous"]["sha256"] == (
-        "2f95796657929ec79512023ddcd15da6ede2a4c72b8293adc4555c7a4d78de1f"
-    )
-    assert run["binaries"]["previous"] == {
-        "c": "952c8d8b39eb283b3603a1bc9cfd1053b899937b9ce9566497f3d02051c92672",
-        "cpp": "e1e9daa0e9e92682e40af2f6751a6c83da226eeb72d7fba469c2bf1bb6de6961",
-        "native": "bd2c2ea6725d3db7f943bcbffb1a797a9958e3bce9bc34ab59c77c98d27c47d3",
-    }
+    # Pin each control to its own merge and all three worker binaries.
+    if GROUPS:
+        assert run["compilers"]["previous"]["sha256"] == (
+            "275b11496f25ff53483ce4b4d74bfdb7cff7e45a8f84522a04b172959f473bd2"
+        )
+        assert run["binaries"]["previous"] == {
+            "c": "952c8d8b39eb283b3603a1bc9cfd1053b899937b9ce9566497f3d02051c92672",
+            "cpp": "b3b8f9b0fbb153ec592ebd516e256e958945f4c97b90bf0c1a3bdfc0a8a528ec",
+            "native": "3f81fee1acaf21ba28f163bfc83137603ae455e2c88ba86ed3b3c2c03c4e1e2a",
+        }
+        prior = json.loads((ROOT / "study/apple_extended/run.json").read_text())
+        assert prior["sources"] == run["sources"]
+        assert run["binaries"]["ftftlc"]["native"] != run["binaries"]["previous"]["native"]
+        # The integrated build includes the separate Q8 change. Its two
+        # application workers must match the measured Q8 executables.
+        q8 = json.loads((ROOT / "benchmarks/apple/q8-31/run.json").read_text())
+        for lang in ("c", "cpp"):
+            assert run["binaries"]["ftftlc"][lang] == q8["binaries"]["ftftlc"][lang]
+    else:
+        assert run["compilers"]["previous"]["sha256"] == (
+            "2f95796657929ec79512023ddcd15da6ede2a4c72b8293adc4555c7a4d78de1f"
+        )
+        assert run["binaries"]["previous"] == {
+            "c": "952c8d8b39eb283b3603a1bc9cfd1053b899937b9ce9566497f3d02051c92672",
+            "cpp": "e1e9daa0e9e92682e40af2f6751a6c83da226eeb72d7fba469c2bf1bb6de6961",
+            "native": "bd2c2ea6725d3db7f943bcbffb1a797a9958e3bce9bc34ab59c77c98d27c47d3",
+        }
     assert run["compilers"]["ftftlc"]["version"].startswith("ftftlc 0.5.9-ftftlc.3 ")
     rebuild = load("rebuild")
     assert rebuild["smoke"] and rebuild["flags"] == run["flags"]
@@ -53,6 +75,38 @@ def verify(run):
     for label in LABELS:
         assert run["binaries"][label]["native"] in asm
     return {n: verify_task(HERE, run, n) for n in NAMES}
+
+
+def verify_repeat(run):
+    folder = HERE / "repeat"
+    repeat = json.loads((folder / "run.json").read_text())
+    windows = json.loads((ROOT / "study/windows/results/blend-control.json").read_text())
+    assert repeat["sources"] == windows["sources"]
+    assert repeat["binaries"] == {k: v["native"] for k, v in run["binaries"].items()}
+    cases = {
+        "lookup": "Lookup, 75% full",
+        "composite": "Compositing",
+        "lookup-256": "Lookup, 25% full",
+        "lookup-896": "Lookup, 87.5% full",
+    }
+    assert set(repeat["results"]) == set(repeat["batches"]) == set(cases)
+    lines = [
+        "## Separate repeat and table occupancy",
+        "",
+        "These [additional samples](repeat/run.json) use the original five executables and the same timing protocol. They are excluded from the main tables. Each row links to the compressed batch log. The standard lookup has 75% hits. Both [additional fixtures](../windows/probes.py) have 50% hits. All three query 1,024 slots 2,048 times. Compare builds within each row.",
+        "",
+        "| Input | FTFTLC µs | PR #18 µs | FTLC µs | Clang µs | GCC µs | Time change | FTFTLC batches retained |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for name, title in cases.items():
+        verify_task(folder, repeat, name)
+        times = {k: summarize(repeat, name, k)["cpu_us"] for k in LABELS}
+        delta = 100 * (times["ftftlc"] / times["previous"] - 1)
+        samples = repeat["results"][name]["ftftlc"]["samples"]
+        kept = 100 * sum(r["accepted"] for r in samples) / sum(r["attempted"] for r in samples)
+        cells = " | ".join(f"{t:.4f}" for t in times.values())
+        lines.append(f"| [{title}](repeat/{name}.json.gz) | {cells} | {delta:+.2f}% | {kept:.1f}% |")
+    return lines
 
 
 def render():
@@ -73,14 +127,14 @@ def render():
         "",
         "[Assembly and method](README.md) · [Raw samples](run.json) · [Rebuild check](rebuild.json) · [Windows comparison](../windows/results/summary.md)",
         "",
-        f"All 15 workloads used plain `-O3`. Prior FTFTLC is the merge of PR #16. Each of the {len(samples)} samples includes at least two CPU seconds from batches with at least 99% of instructions on performance cores. The controller accepted {accepted:,} of {attempted:,} batches in chronological order. The table below also reports CPU time including migrations.",
+        f"All 15 workloads used plain `-O3`. Prior FTFTLC is the merge of PR #{BASE}. Each of the {len(samples)} samples includes at least two CPU seconds from batches with at least 99% of instructions on performance cores. The controller accepted {accepted:,} of {attempted:,} batches in chronological order. The table below also reports CPU time including migrations.",
     ]
     report = tables(lines, stats, "composite")
     extra = [
         "",
-        "## Changes from PR #16",
+        f"## Changes from PR #{BASE}",
         "",
-        "Negative percentages indicate reductions from PR #16. The last column counts paired samples where the new build used less CPU time. All five workers started each numbered sample together.",
+        f"Negative percentages indicate reductions from PR #{BASE}. The last column counts paired samples where the new build used less CPU time. All five workers started each numbered sample together.",
         "",
         "| Workload | CPU time | Cycles | Retired instructions | Lower CPU time |",
         "|---|---:|---:|---:|---:|",
@@ -129,6 +183,8 @@ def render():
                 f"{100*sum(s['accepted'] for s in group)/sum(s['attempted'] for s in group):.1f}"
             )
         extra.append(f"| [{NAMES[n]}]({n}.json.gz) | " + " | ".join(parts) + " |")
+    if GROUPS:
+        extra += ["", *verify_repeat(data)]
     return report + "\n".join(extra) + "\n"
 
 

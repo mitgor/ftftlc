@@ -2,9 +2,9 @@
 
 ## Current Apple Silicon results
 
-The [15-workload M4 Max run](../../study/apple_extended/results.md) measures these four kernels alongside eleven others. The [assembly study](../../study/apple_extended/README.md) covers the NEON blend and guarded lookup changes. The chart uses the standard suite’s concurrent workers and performance-core samples.
+The [15-workload M4 Max run](../../study/apple_groups/results.md) measures these four kernels alongside eleven others. The [assembly study](../../study/apple_groups/README.md) covers the NEON blend and guarded lookup changes. The chart uses the standard suite’s concurrent workers and performance-core samples.
 
-![Apple M4 Max median CPU time for the four extended workloads](../../study/apple_extended/cpu.svg)
+![Apple M4 Max median CPU time for the four extended workloads](../../study/apple_groups/cpu.svg)
 
 ## Original nine-workload study
 

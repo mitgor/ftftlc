@@ -25,10 +25,49 @@ inline Inst* address(Block* pred, Inst* base, Inst* slot) {
     return nullptr;
 }
 
+// A short group of consecutive queries can share one loop test. Each
+// copy still reads its key after the preceding payload store. This also
+// gives the predictor a separate collision branch for each position.
+constexpr int query_group = 8;
+inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, Block* end) {
+    Vec<Block*> region = {head, entry, retry, end};
+    for (Block* b = retry->succs[0]; b != retry; b = b->succs[0]) region.push_back(b);
+    Vec<Inst*> next;
+    for (Inst* p : head->phis()) next.push_back(p->ops[1]);
+    Block* last = end;
+    Block* exit = end->succs[1];
+    Block* joins[query_group - 1];
+    for (int j = 1; j < query_group; ++j) {
+        Vec<Block*> map(f.blocks.size(), nullptr);
+        ValueMap vm(usize(f.next_id));
+        usize ix = 0;
+        for (Inst* p : head->phis()) vm.set(p, next[ix++]);
+        clone_region(f, region, map, vm, head);
+        for (Block* b : region) map[b->id]->hint_cold = b->hint_cold;
+        Block* h = map[head->id];
+        h->preds = {last};
+        joins[j - 1] = h;
+        last = map[end->id];
+        last->succs.set(0, head);
+        ix = 0;
+        for (Inst* p : head->phis()) next[ix++] = vm.get(p->ops[1]);
+    }
+    // Keep the original region intact until all copies are made.
+    for (Block* h : joins) {
+        Block* pred = h->preds[0];
+        pred->take_last();
+        IRBuilder(f, pred).end(nullptr, h);
+    }
+    exit->preds.replace(end, last);
+    head->preds.replace(end, last);
+    usize ix = 0;
+    for (Inst* p : head->phis()) set_operand(p, 1, next[ix++]);
+}
+
 // Use two post-indexed cursors when all biased subscripts fit in 32
 // bits. A wrap needs the original indexing, including when a result
 // overwrites a later query. Neither path moves a load across a store.
-inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end) {
+inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end, bool& grouped) {
     Inst* hash = origin->ops[0];
     if (hash->op != Op::Mul) return false;
     Inst* key = hash->ops[0];
@@ -81,6 +120,9 @@ inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end) 
                 if (inside(i->ops[j]->block) && (i->block != exit || i->op != Op::Phi || exit->preds[j] != end))
                     return false;
 
+    // The compact loop can take a tail index only if it has no
+    // other loop-carried state and the exit needs no merged result.
+    grouped = target_os_macos && !exit->count_leading(Op::Phi) && head->count_leading(Op::Phi) == 1;
     // Copy only the compact loop, before unrolling the retries.
     Vec<Block*> map(f.blocks.size(), nullptr);
     ValueMap vm(usize(f.next_id));
@@ -94,7 +136,8 @@ inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end) 
     IRBuilder setup(f, pre);
     Inst* out = IRBuilder(f).after_phis(head).make(Op::Phi, Ty::I64, {addr->ops[0]});
     Inst* first = setup.offset(input, 4 * i64(bias));
-    Inst* stop = WordLoops::plus(setup, addr->ops[0], WordLoops::bytes(setup, count));
+    Inst* limit = grouped ? setup.make(Op::And, Ty::I32, {count, setup.constant(Ty::I32, -query_group)}) : count;
+    Inst* stop = WordLoops::plus(setup, addr->ops[0], WordLoops::bytes(setup, limit));
     Inst* finish = IRBuilder(f).before(iv->ops[1]).offset(out, 4);
     set_operand(store, 0, out);
     add_operand(out, finish);
@@ -103,7 +146,19 @@ inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end) 
     set_operand(key, 0, query);
     add_operand(query, IRBuilder(f).before(hash).offset(query, 4));
     // The last subscript is bias + count - 1. Equality here is safe.
-    setup.end(setup.cmp(Op::Ule, count, setup.constant(Ty::I32, -bias)), head, map[head->id]);
+    Inst* safe = setup.cmp(Op::Ule, count, setup.constant(Ty::I32, -bias));
+    if (grouped) {
+        safe = setup.make(Op::And, Ty::I32, {safe, setup.cmp(Op::Uge, count, setup.constant(Ty::I32, query_group))});
+        Block* tail = f.new_block();
+        tail->preds = {end};
+        end->succs.set(1, tail);
+        exit->preds.replace(end, tail);
+        IRBuilder rest(f, tail);
+        rest.end(rest.cmp(Op::Ne, limit, count), map[head->id], exit);
+        map[head->id]->preds.push_back(tail);
+        add_operand(vm.get(iv), limit);
+    }
+    setup.end(safe, head, map[head->id]);
     // Place the query load through the first mismatch branch in one
     // aligned 32-byte span for the common multiply/shift hash.
     f.align = max<u32>(32, f.align);
@@ -185,10 +240,11 @@ inline void lower(Function& f) {
         Block* prev = loop;
         Inst* offset = next;
         Inst* carry = next;
-        // Align the hot query loop only. Use eight independent retries
-        // on Apple Silicon and keep the longer A76 collision schedule.
-        const bool streaming = independent && stream_queries(f, origin, loop, end);
-        const int probes = streaming ? (a64_cortex_a76 ? 58 : 8) : 5;
+        bool grouped = false;
+        Block* entry = loop->preds[0];
+        const bool streaming = independent && stream_queries(f, origin, loop, end, grouped);
+        // Keep code growth bounded when cloning the outer query loop.
+        const int probes = streaming ? (a64_cortex_a76 ? 58 : grouped ? 4 : 8) : 5;
         for (int j = 1; j < probes; ++j) {
             Block* copy = f.new_block();
             copy->hint_cold = true;
@@ -213,6 +269,7 @@ inline void lower(Function& f) {
         }
         loop->preds.replace(loop, prev);
         set_operand(byte, 1, carry);
+        if (grouped) group_queries(f, entry->preds[0], entry, loop, end);
         f.cfg_changed();
         compute_rpo(f);
         compute_dominators(f);
