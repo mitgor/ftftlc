@@ -117,10 +117,22 @@ awk '
     $2 == "b.eq" && check && check == NR - 1 { exact++ }
     groups >= 8 && $2 == "tbz" { tests[$4]++ }
     groups >= 8 && $2 == "tbnz" && $4 == "#0x0," { odd++ }
+    !groups && $2 == "tbnz" && $3 == count && $4 == "#0x4," { entry = substr($5, 3) }
+    entry && $1 ~ (entry "$") {
+        if ($2 != "ld1.16b" || $NF != "#64") exit 1
+        preload = 1
+        next
+    }
+    preload && !join && $2 == "b" { join = substr($3, 3) }
+    join && $1 ~ (join "$") {
+        if (groups != 4 || NR != midpoint + 1) exit 1
+        joined = 1
+    }
     $2 == "ld1.16b" && $NF == "#64" { reads++ }
     $2 == "st1.16b" && $NF == "#64" {
-        # Each independently entered half loads exactly 16 groups.
-        if (reads != 16 || dots != 32 || pairs != 12) exit 1
+        # The full entry carries one read across the first store.
+        if (reads != (groups ? 15 : 17) || dots != 32 || pairs != 12) exit 1
+        if (!groups) midpoint = NR
         reads = dots = pairs = 0
         groups += 4
     }
@@ -158,7 +170,7 @@ awk '
         if (++tail == 2) exit
     }
     END {
-        if (!complete || exact != 2 || !short_pair || !tests["#0x3,"] || !tests["#0x2,"] || !tests["#0x1,"] ||
+        if (!joined || !complete || exact != 2 || !short_pair || !tests["#0x3,"] || !tests["#0x2,"] || !tests["#0x1,"] ||
             !odd || tail != 2) exit 1
     }
 ' "$dir/q8-schedule.s"
