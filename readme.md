@@ -14,6 +14,15 @@ In the board study before this release on a [Raspberry Pi 5 Model B](study/rpi5/
 
 The [standard suite](benchmarks/README.md#standard-native-suite) runs **15 workloads**. It combines the original ten with OpenCV Sobel, NGINX header hashing and URI escaping, llama.cpp Q8 dot products and FFmpeg block SAD. On Apple Silicon use `sh benchmarks/run.sh --native` to build and measure, or append `--smoke` for correctness checks.
 
+### Apple M4 Max Q8 after 0.3.0
+
+The [load scheduling run](benchmarks/apple/q8-ahead/results.md) measured lower median CPU time, cycles and retired instructions for FTFTLC than for FTLC, Apple Clang and GCC on **all 15 workloads**. The [Q8 assembly study](benchmarks/apple/q8-ahead/README.md) compares the new build with [9d5240b](https://github.com/mitgor/ftftlc/commit/9d5240b000f25fa56f429a6f2f67fd72b4cab8e6).
+
+* At **256 blocks**, starting the next input load early reduced CPU time from 109.28 to **107.73 ns**, against 112.84 ns for Clang and 112.29 ns for GCC. The new build used fewer cycles in all ten paired samples.
+* At **one block**, a direct path cut the median from 6.03 to **3.01 cycles** in the [separate length tests](benchmarks/apple/q8-ahead/results.md#q8-by-block-count). It took 1.02 ns against 1.36 ns for both Clang and GCC.
+
+The Windows and Apple comparison below uses the separate PR #15 Apple measurements. The merged compiler combines the one-block shortcut and staggered loads with PR #15’s 16-block entry point. The combined Apple build passed all 256 length checks. The two timing studies cover their respective builds.
+
 ## All 15 workloads on Windows and Apple Silicon
 
 [Timing, instruction and cycle tables](study/windows/results/summary.md) · [Apple ARM64 assembly and reproduction](study/apple_compress/README.md) · [Windows x64 assembly](study/windows/README.md) · [Raw timing and variability CSV](study/windows/results/native.csv)

@@ -204,17 +204,58 @@ def gzip_repeat(folder, rebuild):
     return lines
 
 
-def check_wide(folder, data):
-    prior = json.loads((HERE / "q8-loads/run.json").read_text())
-    for key, digest in prior["sources"].items():
-        if key not in ("benchmarks/native10/run.py", "benchmarks/standard.py"):
-            assert data["sources"][key] == digest, key
+def check_ahead(body):
+    # The single-block branch must precede alignment and land on the
+    # two paired loads, with no reads from the next block.
+    code = [line.split() for line in body]
+    assert code[3][1:] == ["cmp", "w1,", "#0x1"] and code[4][1] == "b.eq"
+    assert code[5][1] == "and"
+    target = int(code[4][2], 16)
+    first = next(i for i, row in enumerate(code) if int(row[0], 16) == target)
+    ops = [row[1] for row in code]
+    assert ops[first : first + 9] == [
+        "add",
+        "ldp",
+        "ldp",
+        "movi.2d",
+        "sdot.4s",
+        "sdot.4s",
+        "addv.4s",
+        "str",
+        "b",
+    ]
+    loop = code[ops.index("ld1.16b") : ops.index("b.ne")]
+    loads = [row[-2] for row in loop if row[1] == "ld1.16b"]
+    # One group from A, then fifteen A/B pairs and one final B.
+    a, b = loads[0], loads[-1]
+    assert a != b and loads == [a] + [a, b] * 15 + [b]
+
+
+def check_wide(folder, data, ahead):
+    if ahead:
+        source = HERE.parents[1] / "study/apple_release"
+        prior = json.loads((source / "run.json").read_text())
+        assert data["sources"] == prior["sources"]
+        assert data["compilers"]["previous"]["sha256"] == (
+            "f38fc4231bee6924b3b09ac92199ccd067e2fb382ac7d108c97632b341d84a0d"
+        )
+        for worker in ("native", "c"):
+            assert (
+                data["binaries"]["ftftlc"][worker]
+                == prior["binaries"]["ftftlc"][worker]
+            )
+    else:
+        source = HERE / "q8-loads"
+        prior = json.loads((source / "run.json").read_text())
+        for key, digest in prior["sources"].items():
+            if key not in ("benchmarks/native10/run.py", "benchmarks/standard.py"):
+                assert data["sources"][key] == digest, key
     for label in ("clang", "gcc", "ftlc"):
         assert data["binaries"][label] == prior["binaries"][label]
 
     # The control must execute the preceding study's Q8 code even if
     # its executable name changed. Match each loop to its timed worker.
-    old = (HERE / "q8-loads/loops.asm").read_text().split("\n\n")[0]
+    old = (source / "loops.asm").read_text().split("\n\n")[0]
     sections = (folder / "loops.asm").read_text().split("\n\n")
     assert sections[1].splitlines()[2:] == old.splitlines()[2:]
     counts = {}
@@ -223,7 +264,9 @@ def check_wide(folder, data):
         assert header.startswith(f"; {label} |")
         assert digest == "; SHA-256 " + data["binaries"][label]["cpp"]
         ops = [line.split()[1] for line in body if line.startswith("0")]
-        start = "ld1.16b" if label == "ftftlc" else "ldp"
+        if ahead and label == "ftftlc":
+            check_ahead(body)
+        start = "ld1.16b" if "ld1.16b" in ops else "ldp"
         loop = ops[ops.index(start) : ops.index("b.ne") + 1]
         trips = 256 if label in ("clang", "gcc") else 8
         assert loop.count("sdot.4s") * trips == 512
@@ -231,7 +274,12 @@ def check_wide(folder, data):
         if label == "ftftlc":
             assert loop.count("addp.4s") == 24 and loop.count("movi.2d") == 32
             assert loop.count("ld1.16b") == 32 and loop.count("st1.16b") == 2
-    assert counts == {"ftftlc": 1248, "previous": 1576, "clang": 2816, "gcc": 2816}
+    assert counts == {
+        "ftftlc": 1248,
+        "previous": 1248 if ahead else 1576,
+        "clang": 2816,
+        "gcc": 2816,
+    }
 
 
 def render(folder, archived, focus):
@@ -239,6 +287,7 @@ def render(folder, archived, focus):
         "q8": ("Q8", "Q8 store scheduling"),
         "q8-loads": ("Q8", "Q8 loads and cleanup"),
         "q8-wide": ("Q8", "Q8 four-register transfers"),
+        "q8-ahead": ("Q8", "Q8 single block and load order"),
         "nginx_hash": ("NGINX hash", "NGINX header hashing"),
         "sobel": ("OpenCV Sobel", "OpenCV Sobel halfword accumulation"),
         "sad": ("FFmpeg SAD", "FFmpeg SAD load scheduling"),
@@ -246,10 +295,11 @@ def render(folder, archived, focus):
     data = json.loads((folder / "run.json").read_text())
     check_inputs(data, archived, focus=focus)
     wide = focus == "q8-wide"
-    lengths = focus in ("q8-loads", "q8-wide")
+    ahead = focus == "q8-ahead"
+    lengths = wide or ahead or focus == "q8-loads"
     if lengths:
-        if archived and wide:
-            check_wide(folder, data)
+        if archived and (wide or ahead):
+            check_wide(folder, data, ahead)
         elif archived:
             prior = json.loads(
                 (HERE.parents[1] / "study/apple_pair/run.json").read_text()
@@ -363,6 +413,13 @@ if __name__ == "__main__":
         "--local", action="store_true", help="summarize the local batch run"
     )
     studies = add_studies(parser)
+    studies.add_argument(
+        "--q8-ahead",
+        action="store_const",
+        const="q8-ahead",
+        dest="focus",
+        help="check the Q8 single-block and load order study",
+    )
     studies.add_argument(
         "--q8-wide",
         action="store_const",

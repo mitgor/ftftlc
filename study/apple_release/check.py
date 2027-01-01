@@ -1,10 +1,10 @@
 """Check all signed dot prefixes against the standard reference and inspect the workers."""
 
-from pathlib import Path
 import json
 import os
 import subprocess as sp
 import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 sys.path.insert(0, "benchmarks/apple")
@@ -24,7 +24,9 @@ asm = inspect(data, "cpp")
 # Two planes per group, two groups of 16 results, then one cleanup quartet.
 assert sum("ld1.16b" in s and s.endswith("#64") for s in asm.splitlines()) == 36
 assert sum("st1.16b" in s and s.endswith("#64") for s in asm.splitlines()) == 2
-assert asm.count("sdot.4s") == 78
+# The one-block shortcut adds two dots and its own horizontal sum.
+assert asm.count("sdot.4s") == 80
+assert asm.count("addv.4s") == 2
 # All bytes above the low word are extracted from the original 64-bit load.
 c = inspect(data, "c")
 for offset in (32, 40, 48):

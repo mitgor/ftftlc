@@ -48,5 +48,15 @@ int main(void) {
         output[2] != 32 || output[3] != 0x7e889922) return 3;
     if (kernels[1](3) != 3 || output[0] != 255 || output[1] != 128 * 127 * 32 ||
         output[2] != 255 * 255 * 32 || output[3] != 0x7e889922) return 4;
+    // A one-block call must write exactly one word, even at the
+    // signed minimum or unsigned maximum product for every byte.
+    output[1] = 0x7e889922;
+    for (U i = 0; i < 32; ++i) {
+        input[i] = 128;
+        input[gap + i] = 127;
+    }
+    if (kernels[0](1) != 1 || output[0] != (U)(-128 * 127 * 32) || output[1] != 0x7e889922) return 5;
+    for (U i = 0; i < 32; ++i) input[i] = input[gap + i] = 255;
+    if (kernels[1](1) != 1 || output[0] != 255 * 255 * 32 || output[1] != 0x7e889922) return 6;
     return 0;
 }

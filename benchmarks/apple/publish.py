@@ -32,12 +32,13 @@ def check_inputs(data, archived, *, focus="nginx_escape"):
             "q8": "q8/loops.asm",
             "q8-loads": "q8-loads/loops.asm",
             "q8-wide": "q8-wide/loops.asm",
+            "q8-ahead": "q8-ahead/loops.asm",
             "nginx_hash": "hash/loops.asm",
             "sad": "sad/loops.asm",
             "sobel": "sobel/loops.asm",
         }
         asm = (HERE / path[focus]).read_text()
-        if focus in ("q8-loads", "q8-wide"):
+        if focus in ("q8-loads", "q8-wide", "q8-ahead"):
             focus = "q8"
     for label in LABELS:
         assert set(data["binaries"][label]) == {"native", "cpp", "c"}

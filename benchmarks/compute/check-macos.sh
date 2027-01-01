@@ -90,6 +90,7 @@ otool -tvV "$dir/q8-schedule" > "$dir/q8-schedule.s"
 awk '
     $2 == "ld1.16b" && $NF == "#64" { reads++ }
     $2 == "st1.16b" && $NF == "#64" {
+        # Each independently entered half loads exactly 16 groups.
         if (reads != 16 || dots != 32 || pairs != 12) exit 1
         reads = dots = pairs = 0
         groups += 4
