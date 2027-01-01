@@ -627,8 +627,8 @@ struct Dots {
 
     // A standalone fifteen starts at the original arrays. After a full
     // half the stream cursors already point to the remaining fifteen.
-    // Load the first four A blocks on each edge so the short entry can
-    // keep the original base live without changing the long entry's LD1s.
+    // Load the first A pair on each edge so the short entry can
+    // keep the original base live without changing the long entry's LD1.
     void stream_fifteen(Function& f, Block* small, Block* check, Block* fallback, Inst* second,
                         Inst* pa, Inst* pb, Inst* next) const {
         Block *join = f.new_block(), *early = f.new_block(), *full = f.new_block();
@@ -638,13 +638,12 @@ struct Dots {
         Inst* rem = test.make(Op::And, Ty::I32, {c.bound, mask});
         test.branch(test.cmp(Op::Eq, rem, mask), full, fallback);
         join->stream_vectors = early->stream_vectors = full->stream_vectors = true;
-        auto enter = [&](Block* entry, Inst*& a, Inst* first[2][4]) {
+        auto enter = [&](Block* entry, Inst*& a, Inst* first[4]) {
             IRBuilder pre(f, entry);
-            load_four(pre, a, first[0]);
-            load_four(pre, a, first[1]);
+            load_four(pre, a, first);
             pre.branch(nullptr, join);
         };
-        Inst *base = src, *initial[2][4], *advanced[2][4];
+        Inst *base = src, *initial[4], *advanced[4];
         enter(early, base, initial);
         enter(full, pa, advanced);
         auto merge = [&](Inst* first, Inst* later) {
@@ -652,17 +651,8 @@ struct Dots {
         };
         Inst *a = merge(base, pa), *b = merge(second, pb), *out = merge(dst, next);
         Inst *x[2][4], *results[3], *left[6], *right[6];
-        for (int k : {0, 1})
-            for (int i = 0; i < 4; ++i) x[k][i] = merge(initial[k][i], advanced[k][i]);
-
-        // Both pairs are ready for the first quartet. From the second
-        // pair onward, read one pair ahead through blocks 12 and 13.
-        results[0] = dot_quartet(ib, [&](int pair, Inst** y) {
-            if (pair) load_four(ib, a, x[0]);
-            load_four(ib, b, y);
-            return x[pair];
-        });
-        for (int i : {1, 2}) results[i] = stream_dots(ib, a, b, x, true);
+        for (int i = 0; i < 4; ++i) x[0][i] = merge(initial[i], advanced[i]);
+        for (Inst*& result : results) result = stream_dots(ib, a, b, x, true);
         // Only one 32-byte block remains after the last complete pair.
         for (int i = 0; i < 4; ++i) left[i] = x[0][i];
         for (int h : {0, 1}) left[4 + h] = read_vector(ib, a, 16 * h);
