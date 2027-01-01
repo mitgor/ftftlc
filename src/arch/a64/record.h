@@ -28,7 +28,7 @@ inline Inst* record_key(Block* pred, Inst* base, Inst* slot) {
 // A longer retry sequence saves range checks on dense A76 tables. Keep
 // the shorter group when the final wrap region would exceed a quarter
 // of the table, or when records cannot be read as a single doubleword.
-constexpr int long_span = 36;
+constexpr int long_span = 44;
 inline bool wide_probes(u32 mask) { return a64_cortex_a76 && mask + 1 >= 4 * long_span; }
 // Group sizes must be powers of two for the tail mask.
 inline int query_group(u32 mask, bool packed) {
@@ -38,10 +38,11 @@ inline int query_group(u32 mask, bool packed) {
     return packed && wide_probes(mask) ? 32 : 16;
 }
 
-// A short group of consecutive queries can share one loop test. Each
-// copy still reads its key after the preceding payload store. This also
-// gives the predictor a separate collision branch for each position.
-inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, Block* end, Block* guard, int count) {
+// Copy a short group of queries under a single loop test. By default
+// each copy reads its key after the preceding payload store. On the A76
+// the disjoint path can instead load one cache line of keys together.
+inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, Block* end, Block* guard,
+                          int count, Inst* key) {
     Vec<Block*> region = {head, entry, retry, end};
     if (guard) {
         region.push_back(guard);
@@ -54,6 +55,8 @@ inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, 
     Block* last = end;
     Block* exit = end->succs[1];
     Vec<Block*> joins;
+    Vec<Inst*> keys;
+    if (key) keys.push_back(key);
     for (int j = 1; j < count; ++j) {
         Vec<Block*> map(f.blocks.size(), nullptr);
         ValueMap vm(usize(f.next_id));
@@ -62,6 +65,7 @@ inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, 
         clone_region(f, region, map, vm, head);
         for (Block* b : region) map[b->id]->hint_cold = b->hint_cold;
         Block* h = map[head->id];
+        if (key) keys.push_back(vm.get(key));
         h->preds = {last};
         joins.push_back(h);
         last = map[end->id];
@@ -79,13 +83,32 @@ inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, 
     head->preds.replace(end, last);
     usize ix = 0;
     for (Inst* p : head->phis()) set_operand(p, 1, next[ix++]);
+    if (key) {
+        // Use fixed offsets from one cursor. Only query loads move.
+        // Table reads stay behind all preceding stores and probe tests.
+        Inst* cursor = key->ops[0];
+        constexpr int batch = 16;
+        for (int j = 1; j < count; ++j) {
+            Inst* load = keys[j];
+            if (j % batch == 0) {
+                set_operand(load, 0, IRBuilder(f).before(load).offset(cursor, 4 * j));
+                continue;
+            }
+            auto ib = IRBuilder(f).before_terminator(keys[j - j % batch]->block);
+            Inst* word = ib.load(Ty::I32, Ty::I32, ib.offset(cursor, 4 * j));
+            word->set_align(1);
+            load->mem = Ty::None;
+            set_form(load, Op::Copy, {word});
+        }
+        set_operand(cursor, 1, IRBuilder(f).before_terminator(last).offset(cursor, 4 * count));
+    }
 }
 
 // Use two post-indexed cursors when all biased subscripts fit in 32
 // bits. A wrap needs the original indexing, including when a result
 // overwrites a later query. Neither path moves a load across a store.
 inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end, Inst* base, u32 mask,
-                           bool& grouped, bool& packed) {
+                           bool& grouped, bool& packed, Inst*& preload) {
     Inst* hash = origin->ops[0];
     if (hash->op != Op::Mul) return false;
     Inst* key = hash->ops[0];
@@ -174,6 +197,15 @@ inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end, 
     if (grouped) {
         safe = setup.make(Op::And, Ty::I32, {safe, setup.cmp(Op::Uge, count, setup.constant(Ty::I32, group))});
         if (packed) {
+            // The compact loop preserves dependencies when results can
+            // overwrite future queries. Compare the full tagged ranges
+            // before reading any key from the next part of the group.
+            if (wide_probes(mask) && key->ty == Ty::I32 && key->mem == Ty::I32) {
+                Inst* size = WordLoops::bytes(setup, count);
+                Inst* disjoint = WordLoops::separate(setup, first, size, addr->ops[0], size);
+                safe = setup.make(Op::And, Ty::I32, {safe, disjoint});
+                preload = key;
+            }
             // Keep each widened access within one aligned doubleword.
             Inst* bits = setup.make(Op::And, Ty::I64, {input, setup.constant(Ty::I64, 7)});
             safe = setup.make(Op::And, Ty::I32, {safe, setup.cmp(Op::Eq, bits, setup.constant(Ty::I64, 0))});
@@ -342,7 +374,8 @@ inline void lower(Function& f) {
         bool grouped = false, packed = false;
         const u32 mask = u32(next->ops[1]->imm) >> 3;
         Block* entry = loop->preds[0];
-        const bool streaming = independent && stream_queries(f, origin, loop, end, base, mask, grouped, packed);
+        Inst* preload = nullptr;
+        const bool streaming = independent && stream_queries(f, origin, loop, end, base, mask, grouped, packed, preload);
         Inst* pair = nullptr;
         if (packed && !a->dead && !b->dead && load->ty == Ty::I32 && a->ty == Ty::I32 && b->ty == Ty::I32 &&
             uses_in(f, init_addr) == 1 && uses_in(f, loop_addr) == 1) {
@@ -400,7 +433,7 @@ inline void lower(Function& f) {
             loop->preds.replace(loop, prev);
             set_operand(byte, 1, carry);
         }
-        if (grouped) group_queries(f, entry->preds[0], entry, loop, end, guard, query_group(mask, packed));
+        if (grouped) group_queries(f, entry->preds[0], entry, loop, end, guard, query_group(mask, packed), preload);
         f.cfg_changed();
         compute_rpo(f);
         compute_dominators(f);

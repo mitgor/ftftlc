@@ -204,17 +204,34 @@ inline void repeated_words(Function& f, const Plan& p, Block* entry, Block* dens
     Block *scan = f.new_block(), *more = f.new_block(), *done = f.new_block();
     IRBuilder setup(f, entry), check(f, scan), advance(f, more), finish(f, done);
     Inst* stop = plus(setup, p.src, bytes(setup, limit));
+    Inst* expected = setup.make(Op::Splat, Ty::V128, {pattern});
+    expected->mem = Ty::I64;
     setup.branch(nullptr, scan);
+    scan->align_loop32 = scan->stream_vectors = true;
     Inst* ptr = check.make(Op::Phi, Ty::I64, {p.src});
-    Inst* diff = nullptr;
-    for (int j = 0; j < 4; ++j) {
-        Inst* x = check.load(Ty::I64, Ty::I64, check.offset(ptr, 8 * j));
+
+    // One whole 32-word batch is in bounds. Reduce the equality masks
+    // as a tree. The four lanes sum to -4 only if all 32 words match.
+    Inst* masks[8];
+    for (int i = 0; i < 8; ++i) {
+        Inst* x = check.load(Ty::V128, Ty::V128, check.offset(ptr, 16 * i));
         x->set_align(1);
-        Inst* changed = check.make(Op::Xor, Ty::I64, {pattern, x});
-        diff = diff ? check.make(Op::Or, Ty::I64, {diff, changed}) : changed;
+        masks[i] = check.make(Op::VOp, Ty::V128, {x, expected});
+        masks[i]->imm = neon_vop(true, 2, neon_eq);
+        masks[i]->mem = Ty::I32;
     }
-    check.branch(check.cmp(Op::Ne, diff, check.constant(Ty::I64, 0)), dense, more);
-    Inst* next = advance.offset(ptr, 32);
+    for (int n : {4, 2, 1})
+        for (int i = 0; i < n; ++i) {
+            masks[i] = check.make(Op::And, Ty::V128, {masks[i], masks[i + n]});
+            masks[i]->mem = Ty::I32;
+        }
+    Inst* sum = check.make(Op::VOp, Ty::V128, {masks[0]});
+    sum->imm = neon_sum_words;
+    sum->mem = Ty::I32;
+    Inst* matched = check.make(Op::VToInt, Ty::I32, {sum});
+    matched->imm = i64(VToIntKind::Low32);
+    check.branch(check.cmp(Op::Ne, matched, check.constant(Ty::I32, -4)), dense, more);
+    Inst* next = advance.offset(ptr, 128);
     add_operand(ptr, next);
     advance.branch(advance.cmp(Op::Ne, next, stop), scan, done);
 
@@ -237,7 +254,7 @@ template<int bins>
 inline void count_range(Function& f, const Plan& p, Block* entry, Block* normal, Block* tail,
                         Inst* base, Inst* key, Inst* limit) {
     Block *scan = f.new_block(), *check = f.new_block(), *done = f.new_block();
-    IRBuilder setup(f, entry), loop(f, scan), verify(f, check), finish(f, done);
+    IRBuilder setup(f, entry), verify(f, check), finish(f, done);
     if constexpr (bins > 2) {
         constexpr i64 mask = 256 - bins;
         base = setup.make(Op::And, Ty::I64, {base, setup.constant(Ty::I64, mask)});
@@ -246,39 +263,62 @@ inline void count_range(Function& f, const Plan& p, Block* entry, Block* normal,
     Inst* stop = plus(setup, p.src, bytes(setup, limit));
     Inst* minus = splat(setup, setup.constant(Ty::I32, -1));
     Inst* zero = splat(setup, setup.constant(Ty::I32, 0));
-    Inst *keys[bins], *acc[bins], *sum[bins];
-    Inst* ptr = loop.make(Op::Phi, Ty::I64, {p.src});
-    for (int k = 0; k < bins; ++k) {
-        Inst* x = setup.make(Op::Add, Ty::I64, {key, setup.constant(Ty::I64, k * 0x0101010101010101LL)});
-        keys[k] = setup.make(Op::Splat, Ty::V128, {x});
-        keys[k]->mem = Ty::I64;
-        sum[k] = acc[k] = loop.make(Op::Phi, Ty::V128, {zero});
-    }
-    setup.branch(nullptr, scan);
-    scan->stream_vectors = true;
-    Inst* x = loop.load(Ty::V128, Ty::V128, ptr);
-    x->set_align(1);
-    for (int k = 0; k < bins; ++k) {
-        Inst* mask = loop.make(Op::VOp, Ty::V128, {x, keys[k]});
-        mask->imm = neon_vop(true, 0, neon_eq);
-        mask->mem = Ty::I8;
-        sum[k] = loop.make(Op::VOp, Ty::V128, {sum[k], mask, minus});
-        sum[k]->imm = neon_byte_dot(false);
-        sum[k]->mem = Ty::I32;
-    }
-    Inst* next = loop.offset(ptr, 16);
-    add_operand(ptr, next);
-    for (int k = 0; k < bins; ++k) add_operand(acc[k], sum[k]);
-    loop.branch(loop.cmp(Op::Ne, next, stop), scan, check);
-
-    Inst *count[bins], *total = verify.constant(Ty::I32, 0);
-    for (int k = 0; k < bins; ++k) {
-        Inst* reduced = verify.make(Op::VOp, Ty::V128, {sum[k]});
-        reduced->imm = neon_sum_words;
-        reduced->mem = Ty::I32;
-        count[k] = verify.make(Op::VToInt, Ty::I32, {reduced});
-        count[k]->imm = i64(VToIntKind::Low32);
-        total = verify.make(Op::Add, Ty::I32, {total, count[k]});
+    Inst *count[bins], *total = setup.constant(Ty::I32, 0);
+    // Keep at most eight broadcast keys and eight accumulators live.
+    // For sixteen bins, reduce the first eight to scalars before the
+    // second pass. Neither pass updates memory until both are verified.
+    constexpr int width = bins > 8 ? 8 : bins;
+    constexpr int group = width == 8 ? 2 : 4;
+    Block* begin = entry;
+    for (int first_bin = 0; first_bin < bins; first_bin += width) {
+        Block* end = first_bin + width == bins ? check : f.new_block();
+        Block* body = first_bin ? f.new_block() : scan;
+        IRBuilder init(f, begin), loop(f, body), reduce(f, end);
+        Inst *keys[width], *acc[width], *sum[width];
+        Inst* ptr = loop.make(Op::Phi, Ty::I64, {p.src});
+        for (int k = 0; k < width; ++k) {
+            Inst* delta = init.constant(Ty::I64, (first_bin + k) * 0x0101010101010101LL);
+            Inst* x = init.make(Op::Add, Ty::I64, {key, delta});
+            keys[k] = init.make(Op::Splat, Ty::V128, {x});
+            keys[k]->mem = Ty::I64;
+            sum[k] = acc[k] = loop.make(Op::Phi, Ty::V128, {zero});
+        }
+        init.branch(nullptr, body);
+        body->stream_vectors = true;
+        if constexpr (bins == 4) body->align_loop32 = true;
+        Inst* data[group];
+        for (int i = 0; i < group; ++i) {
+            data[i] = loop.load(Ty::V128, Ty::V128, loop.offset(ptr, i * 16));
+            data[i]->set_align(1);
+        }
+        // Issue independent compares before the dependent dot products.
+        for (Inst* x : data) {
+            Inst* masks[width];
+            for (int k = 0; k < width; ++k) {
+                masks[k] = loop.make(Op::VOp, Ty::V128, {x, keys[k]});
+                masks[k]->imm = neon_vop(true, 0, neon_eq);
+                masks[k]->mem = Ty::I8;
+            }
+            for (int k = 0; k < width; ++k) {
+                sum[k] = loop.make(Op::VOp, Ty::V128, {sum[k], masks[k], minus});
+                sum[k]->imm = neon_byte_dot(false);
+                sum[k]->mem = Ty::I32;
+            }
+        }
+        Inst* next = loop.offset(ptr, 16 * group);
+        add_operand(ptr, next);
+        for (int k = 0; k < width; ++k) add_operand(acc[k], sum[k]);
+        loop.branch(loop.cmp(Op::Ne, next, stop), body, end);
+        for (int k = 0; k < width; ++k) {
+            Inst* reduced = reduce.make(Op::VOp, Ty::V128, {sum[k]});
+            reduced->imm = neon_sum_words;
+            reduced->mem = Ty::I32;
+            Inst* value = reduce.make(Op::VToInt, Ty::I32, {reduced});
+            value->imm = i64(VToIntKind::Low32);
+            count[first_bin + k] = value;
+            total = reduce.make(Op::Add, Ty::I32, {total, value});
+        }
+        begin = end;
     }
     Inst* expected = verify.make(Op::Shl, Ty::I32, {limit, verify.constant(Ty::I32, 2)});
     verify.branch(verify.cmp(Op::Eq, total, expected), done, normal);
@@ -292,9 +332,8 @@ inline void count_range(Function& f, const Plan& p, Block* entry, Block* normal,
     finish.branch(nullptr, tail);
 }
 
-// The sample selects an aligned range of two, four or eight bins.
-// Bits two and one tell us which ranges the sample crosses. The full
-// count check above still catches outliers beyond the sample.
+// The highest changed bit in the sample selects an aligned range of
+// two to sixteen bins. Validate all bytes before updating the counters.
 inline Block* narrow_bins(Function& f, const Plan& p, Block* classify, Block* tail,
                           Inst* pattern, Inst* diff, Inst* limit) {
     Block *normal = f.new_block(), *choose = f.new_block();
@@ -304,10 +343,15 @@ inline Block* narrow_bins(Function& f, const Plan& p, Block* classify, Block* ta
     Inst* key = test.make(Op::Mul, Ty::I64, {base, test.constant(Ty::I64, 0x0101010101010101LL)});
     Inst* changed = test.make(Op::Xor, Ty::I64, {pattern, key});
     Inst* bits = test.make(Op::Or, Ty::I64, {changed, diff});
-    Inst* upper = test.make(Op::And, Ty::I64, {bits, test.constant(Ty::I64, i64(0xf8f8f8f8f8f8f8f8ULL))});
+    Inst* upper = test.make(Op::And, Ty::I64, {bits, test.constant(Ty::I64, i64(0xf0f0f0f0f0f0f0f0ULL))});
     Inst* match = test.cmp(Op::Eq, upper, test.constant(Ty::I64, 0));
     Inst* fits = test.cmp(Op::Ult, limit, test.constant(Ty::I32, 1 << 30));
-    test.branch(test.make(Op::And, Ty::I32, {match, fits}), choose, normal);
+    Block *more = f.new_block(), *sixteen = f.new_block();
+    test.branch(test.make(Op::And, Ty::I32, {match, fits}), more, normal);
+    IRBuilder range(f, more);
+    Inst* high = range.make(Op::And, Ty::I64, {bits, range.constant(Ty::I64, 0x0808080808080808LL)});
+    range.branch(range.cmp(Op::Eq, high, range.constant(Ty::I64, 0)), choose, sixteen);
+    count_range<16>(f, p, sixteen, normal, tail, base, key, limit);
     Inst* bit = select.make(Op::And, Ty::I64, {bits, select.constant(Ty::I64, 0x0404040404040404LL)});
     Block *two = f.new_block(), *small = f.new_block();
     select.branch(select.cmp(Op::Eq, bit, select.constant(Ty::I64, 0)), small, eight);
