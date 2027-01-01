@@ -7,7 +7,7 @@ namespace Ftl::Backend::ByteWindows {
 // Pairwise adds form [sum0, sum1, sum2, sum3] entirely in SIMD registers.
 struct Dots {
     CountedLoop c{};
-    Inst *src, *dst;
+    Inst *src, *dst, *store;
     i64 enc, gap;
     int stride;
     bool sad;
@@ -17,7 +17,7 @@ struct Dots {
         if (!a64_dotprod || !counted_loop(b, c) || c.pre->terminator()->op != Op::Br || c.cmp->op != Op::Ult ||
             c.step != 1 || !c.start->is_const(0) || c.iv->ty != Ty::I32 || b->count_leading(Op::Phi) != 1 ||
             c.exit->count_leading(Op::Phi)) return false;
-        Inst* store = nullptr;
+        store = nullptr;
         int loads = 0;
         for (Inst* i : b->insts) {
             if (i->op == Op::Store) {
@@ -99,24 +99,35 @@ struct Dots {
         return vec(loop, neon_vop(false, 2, 23), {x, y}, Ty::I32); // ADDP.4S
     }
 
-    void store_dots(IRBuilder& loop, Inst* a, Inst* b, Inst* out, int j) const {
-        Inst* acc[4];
-        for (Inst*& v : acc) v = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
-        // Start all four independent dots before consuming their
-        // high halves. Collapse each pair as soon as both finish.
+    void store_dots(IRBuilder& loop, Inst* a, Inst* b, Inst* out, int j, int count = 4) const {
+        // Start both planes' paired loads before clearing accumulators.
+        // Four results need 16 input registers and four accumulators.
         Inst *x[4][2], *y[4][2], *half[2];
-        for (int k = 0; k < 4; ++k) {
+        for (int k = 0; k < count; ++k) {
             int at = (j + k) * stride;
             for (int h = 0; h < 2; ++h) x[k][h] = read_vector(loop, a, at + 16 * h);
             for (int h = 0; h < 2; ++h) y[k][h] = read_vector(loop, b, at + 16 * h);
         }
-        for (int k = 0; k < 4; ++k)
+        Inst* acc[4];
+        for (int k = 0; k < count; ++k) acc[k] = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
+        // Start independent dots before consuming their
+        // high halves. Collapse each pair as soon as both finish.
+        for (int k = 0; k < count; ++k)
             acc[k] = vec(loop, enc, {acc[k], x[k][0], y[k][0]}, Ty::I32);
-        for (int k = 0; k < 4; ++k) {
+        for (int k = 0; k < count; ++k) {
             acc[k] = vec(loop, enc, {acc[k], x[k][1], y[k][1]}, Ty::I32);
             if (k & 1) half[k / 2] = reduce_pair(loop, acc[k - 1], acc[k]);
         }
-        loop.store(Ty::V128, loop.offset(out, 4 * j), reduce_pair(loop, half[0], half[1]))->set_align(1);
+        if (count == 2) {
+            // ADDP duplicates the pair in the high half. Store only
+            // the two low words so the following output stays intact.
+            Inst* pair = reduce_pair(loop, half[0], half[0]);
+            Inst* low = loop.make(Op::VToInt, Ty::F64, {pair});
+            low->imm = i64(VToIntKind::LowF64);
+            loop.store(Ty::F64, out, low)->set_align(1);
+        } else {
+            loop.store(Ty::V128, loop.offset(out, 4 * j), reduce_pair(loop, half[0], half[1]))->set_align(1);
+        }
     }
 
     // Large, statically disjoint planes can bypass the scalar loop
@@ -129,22 +140,48 @@ struct Dots {
         Inst* offset = init.make(Op::Shl, Ty::I64, {init.make(Op::ZExt, Ty::I64, {end}), init.constant(Ty::I64, 5)});
         Inst* first = plus(init, src, offset);
         Inst* other = init.offset(first, gap);
-        init.end(init.cmp(Op::Ne, aligned, end), four, c.body);
-        c.body->preds.set(c.pre_idx, entry);
-        set_operand(c.iv, c.pre_idx, end);
+        Block *check = f.new_block(), *pair = f.new_block();
+        init.end(init.cmp(Op::Ne, aligned, end), four, check);
+        check->preds = {entry};
         four->preds = {entry, four};
         Inst* a = loop.make(Op::Phi, Ty::I64, {first});
         Inst* b = loop.make(Op::Phi, Ty::I64, {other});
         Inst* out = loop.make(Op::Phi, Ty::I64, {limit});
         store_dots(loop, a, b, out, 0);
-        add_operand(a, loop.offset(a, 128));
-        add_operand(b, loop.offset(b, 128));
+        Inst *next_a = loop.offset(a, 128), *next_b = loop.offset(b, 128);
+        add_operand(a, next_a);
+        add_operand(b, next_b);
         Inst* next = loop.offset(out, 16);
         add_operand(out, next);
         loop.end(loop.cmp(Op::Ne, next, stop), four, tail);
         tail->preds = {four};
-        rest.branch(rest.cmp(Op::Ult, aligned, c.bound), c.body, c.exit);
-        add_operand(c.iv, aligned);
+        rest.branch(rest.cmp(Op::Ult, aligned, c.bound), check, c.exit);
+
+        // One to three blocks remain. Reuse the two advancing input
+        // pointers, or their initial values when no quartet ran.
+        IRBuilder test(f, check), two(f, pair);
+        Inst* pa = test.make(Op::Phi, Ty::I64, {first, next_a});
+        Inst* pb = test.make(Op::Phi, Ty::I64, {other, next_b});
+        Inst* even = test.make(Op::And, Ty::I32, {c.bound, test.constant(Ty::I32, -2)});
+        test.end(test.cmp(Op::Ne, even, aligned), pair, c.body);
+        pair->preds = {check};
+        store_dots(two, pa, pb, stop, 0, 2);
+
+        // Both edges to the original body now carry exactly one
+        // block at index n & ~1. Drop its back edge and store ADDV's
+        // low word directly. LowF32 preserves the integer bits.
+        c.body->preds.set(c.pre_idx, check);
+        set_operand(c.iv, c.pre_idx, even);
+        remove_pred(c.body, c.body);
+        c.body->take_last();
+        IRBuilder(f, c.body).end(nullptr, c.exit);
+        two.branch(two.cmp(Op::Ult, even, c.bound), c.body, c.exit);
+        add_operand(c.iv, even);
+        Inst* sum = store->ops[1]->ops[0];
+        Inst* low = IRBuilder(f).before(store).make(Op::VToInt, Ty::F32, {sum});
+        low->imm = i64(VToIntKind::LowF32);
+        set_operand(store, 1, low);
+        store->mem = Ty::F32;
     }
 
     void emit(Function& f) {
