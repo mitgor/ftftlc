@@ -17,8 +17,8 @@ done
 build/ftftlc -O3 study/apple_pair/remainders.c -o "$d/dots"
 otool -tvV "$d/dots" > "$d/dots.s"
 for op in sdot udot; do
-    # 32 blocks, then four, two and one. Two dot products per block.
-    test "$(grep -c "[[:space:]]$op[.]4s" "$d/dots.s")" -ge 78
+    # 32 blocks, four, two, one and a direct single. Two dot products per block.
+    test "$(grep -c "[[:space:]]$op[.]4s" "$d/dots.s")" -ge 80
 done
 # Two full loops, one for each signedness. Each consumes 2 KiB
 # and writes 128 bytes per trip, in 64-byte transfers. Each quartet

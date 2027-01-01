@@ -148,30 +148,49 @@ struct Dots {
         return reduce_pair(loop, reduce_pair(loop, acc[0], acc[1]), reduce_pair(loop, acc[2], acc[3]));
     }
 
-    // Four 32-byte blocks from each plane. Read A first, then consume
-    // B in two halves so the fourth load can reuse A's first registers.
-    Inst* stream_dots(IRBuilder& loop, Inst*& a, Inst*& b) const {
-        auto load_four = [&](Inst*& cursor, Inst** values) {
-            for (int i = 0; i < 4; ++i) values[i] = read_vector(loop, cursor, 16 * i);
-            cursor = loop.offset(cursor, 64);
-        };
-        Inst *x[8], *y[4], *acc[4];
-        load_four(a, x);
-        load_four(a, x + 4);
+    // Two 32-byte blocks per plane fit one four-register LD1.
+    static void load_four(IRBuilder& loop, Inst*& cursor, Inst** values) {
+        for (int i = 0; i < 4; ++i) values[i] = read_vector(loop, cursor, 16 * i);
+        cursor = loop.offset(cursor, 64);
+    }
+
+    // Enter with the first two A blocks already loaded. Alternate two
+    // register groups so the next A load precedes the current B load.
+    // The last pair must not fetch beyond this trip, even in cleanup.
+    Inst* stream_dots(IRBuilder& loop, Inst*& a, Inst*& b, Inst* x[2][4], bool more) const {
+        Inst *y[4], *acc[4];
         Inst* lo = nullptr;
-        for (int k : {0, 2}) {
-            load_four(b, y);
+        for (int pair : {0, 1}) {
+            if (!pair || more) load_four(loop, a, x[1 - pair]);
+            load_four(loop, b, y);
+            int k = 2 * pair;
             for (int i : {0, 1}) acc[k + i] = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
             for (int h : {0, 1}) {
                 for (int i : {0, 1}) {
                     Inst*& sum = acc[k + i];
-                    sum = vec(loop, enc, {sum, x[2 * (k + i) + h], y[2 * i + h]}, Ty::I32);
+                    sum = vec(loop, enc, {sum, x[pair][2 * i + h], y[2 * i + h]}, Ty::I32);
                 }
                 // Fill the gap between the last two dependent dot pairs.
-                if (k == 2 && !h) lo = reduce_pair(loop, acc[0], acc[1]);
+                if (pair && !h) lo = reduce_pair(loop, acc[0], acc[1]);
             }
         }
         return reduce_pair(loop, lo, reduce_pair(loop, acc[2], acc[3]));
+    }
+
+    // A one-block run needs neither an aligned count nor cleanup cursors.
+    // Load only the two halves of each plane and keep the sum in SIMD.
+    void single_dot(IRBuilder& one) const {
+        Inst* other = one.offset(src, gap);
+        Inst *x[2], *y[2];
+        for (int h : {0, 1}) x[h] = read_vector(one, src, 16 * h);
+        for (int h : {0, 1}) y[h] = read_vector(one, other, 16 * h);
+        Inst* acc = WordLoops::splat(one, one.constant(Ty::I32, 0));
+        for (int h : {0, 1}) acc = vec(one, enc, {acc, x[h], y[h]}, Ty::I32);
+        Inst* sum = vec(one, neon_sum_words, {acc}, Ty::I32);
+        Inst* low = one.make(Op::VToInt, Ty::F32, {sum});
+        low->imm = i64(VToIntKind::LowF32);
+        one.store(Ty::F32, dst, low)->set_align(1);
+        one.branch(nullptr, c.exit);
     }
 
     void store_dots(IRBuilder& loop, Inst* a, Inst* b, Inst* out, int j, int count = 4) const {
@@ -229,7 +248,9 @@ struct Dots {
             // Advance each input by 128 bytes and pass the updated cursors
             // to the two-block cleanup, including on the loop back edge.
             four->stream_vectors = true;
-            Inst* result = stream_dots(loop, next_a, next_b);
+            Inst* x[2][4];
+            load_four(loop, next_a, x[0]);
+            Inst* result = stream_dots(loop, next_a, next_b, x, false);
             loop.store(Ty::V128, out, result)->set_align(1);
         } else {
             if (sad) loop.store(Ty::V128, out, sad_four(loop, a, b, 0, ones))->set_align(1);
@@ -283,7 +304,6 @@ struct Dots {
     void emit(Function& f) {
         Block *wide = f.new_block(), *tail = f.new_block();
         c.pre->take_last();
-        IRBuilder init(f, c.pre), loop(f, wide), rest(f, tail);
         // Use one result vector per trip for runs known to be short.
         const bool small = !sad && stride == 32 && bounded_by(15);
         // Only grow the loop with a proven capacity and no dynamic
@@ -295,6 +315,16 @@ struct Dots {
                               bounded_by(min(capacity, i64{1} << 24));
         const int group = large ? 32 : long_sad ? 16 : interleave_sad && capacity >= 8 ? 8 :
                           stride > 32 || small ? 4 : capacity >= 16 ? 16 : 8;
+        const bool stream = target_os_macos && large;
+        Block* head = c.pre;
+        if (stream && !c.bound->is_const()) {
+            head = f.new_block();
+            Block* single = f.new_block();
+            IRBuilder test(f, c.pre), one(f, single);
+            test.branch(test.cmp(Op::Eq, c.bound, test.constant(Ty::I32, 1)), single, head);
+            single_dot(one);
+        }
+        IRBuilder init(f, head), loop(f, wide), rest(f, tail);
         Inst* end = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -group)});
         // The aligned count is zero exactly when no full group fits.
         Inst* safe = init.cmp(Op::Ne, end, init.constant(Ty::I32, 0));
@@ -317,7 +347,7 @@ struct Dots {
         Inst* limit = plus(init, dst, bytes(init, end));
         Block* fallback = large || long_sad ? f.new_block() : c.body;
         init.end(safe, wide, fallback);
-        wide->preds = {c.pre, wide};
+        wide->preds = {head, wide};
         Inst* a = loop.make(Op::Phi, Ty::I64, {src});
         Inst* b = loop.make(Op::Phi, Ty::I64, {second});
         Inst* out = loop.make(Op::Phi, Ty::I64, {dst});
@@ -333,12 +363,14 @@ struct Dots {
         Inst* results[8];
         // Only Apple uses post-indexed four-register transfers.
         // On A76, even the 32-block case uses paired loads and stores.
-        const bool stream = target_os_macos && large;
         wide->stream_vectors = stream;
         Inst *pa = a, *pb = b, *next = out;
+        Inst* x[2][4];
+        if (stream) load_four(loop, pa, x[0]);
         for (int j = 0; j < group; j += stream ? 16 : 4) {
             if (stream) {
-                for (int i = 0; i < 4; ++i) results[i] = stream_dots(loop, pa, pb);
+                for (int i = 0; i < 4; ++i)
+                    results[i] = stream_dots(loop, pa, pb, x, j + 4 * (i + 1) < group);
                 for (int i = 0; i < 4; ++i)
                     loop.store(Ty::V128, loop.offset(next, 16 * i), results[i])->set_align(1);
                 next = loop.offset(next, 64);
@@ -402,7 +434,7 @@ struct Dots {
         loop.end(loop.cmp(Op::Ne, next, limit), wide, tail);
         tail->preds = {wide};
         if (large || long_sad) {
-            fallback->preds = {c.pre};
+            fallback->preds = {head};
             rest.branch(rest.cmp(Op::Ult, end, c.bound), fallback, c.exit);
             cleanup(f, fallback, end, limit, ones);
             return;
