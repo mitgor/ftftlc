@@ -53,7 +53,7 @@ These [short trials](histogram.csv) restrict each input byte to its low bits to 
 | 2 | 28,675 | 33,704 | 27,710 |
 | 1 | 28,795 | 46,128 | 28,198 |
 
-The adaptive loop samples the first 16 bytes. It can choose a slower schedule if the start of the buffer is unrepresentative. Both schedules count every byte.
+The adaptive loop samples the first 16 bytes. It can choose a slower schedule if the start of the buffer is unrepresentative. All three schedules count every byte.
 
 ## Measurement conditions
 
