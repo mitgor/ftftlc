@@ -17,6 +17,17 @@ static U short_filter(U *p, U n, U *out, U *w) {
 typedef U (*kernel)(U *, U, U *, U *);
 static kernel volatile filters[] = {short_filter, fir};
 static kernel volatile decode = varints, channel = fluid;
+static U accumulate(U *input, U n, U *out, U *unused) {
+    for (U i = 0; i < n; ++i) {
+        U v = input[i];
+        ++out[v & 255];
+        ++out[(v >> 8) & 255];
+        ++out[(v >> 16) & 255];
+        ++out[v >> 24];
+    }
+    return 256;
+}
+static kernel volatile add_bytes = accumulate;
 static kernel volatile count_bytes = histogram, long_probe = lookup;
 static kernel volatile blend = composite;
 
@@ -142,6 +153,23 @@ int main(void) {
             out[256] = 0xdecafbad;
             if (count_bytes(src, n, out, NULL) != 256 || emit(256)) return 5;
             if (mode == 3 && out[254] != 4 * n) return 5;
+        }
+    }
+
+    // Exercise every aligned quartet with preexisting counters near
+    // wraparound. Flip one high bit at each byte of a complete prefix
+    // and its scalar tail. A failed validation must leave no updates.
+    for (U base = 0; base < 256; base += 4) {
+        U n = 64 + (base / 4) % 32;
+        for (U i = 0; i < n; ++i)
+            src[i] = 0x01010101u * (base + (i & 3)) ^ 0x03020100u;
+        for (U k = 0; k <= 4 * n; ++k) {
+            U flip = 4u << (8 * (k % 4));
+            if (k < 4 * n) src[k / 4] ^= flip;
+            for (U i = 0; i < 256; ++i) out[i] = 0xfffffff0u + (i & 7);
+            out[256] = 0xdecafbad;
+            if (add_bytes(src, n, out, NULL) != 256 || emit(256)) return 12;
+            if (k < 4 * n) src[k / 4] ^= flip;
         }
     }
 

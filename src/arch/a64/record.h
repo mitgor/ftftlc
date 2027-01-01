@@ -28,7 +28,7 @@ inline Inst* record_key(Block* pred, Inst* base, Inst* slot) {
 // A short group of consecutive queries can share one loop test. Each
 // copy still reads its key after the preceding payload store. This also
 // gives the predictor a separate collision branch for each position.
-constexpr int query_group = target_os_macos ? 16 : 8;
+constexpr int query_group = 16;
 inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, Block* end) {
     Vec<Block*> region = {head, entry, retry, end};
     for (Block* b = retry->succs[0]; b != retry; b = b->succs[0]) region.push_back(b);
@@ -298,7 +298,7 @@ inline void lower(Function& f) {
         }
         // Keep 32 unrolled Apple retries, spread over twice as many
         // independent branch sites. Long probe chains still loop.
-        const int probes = grouped ? (a64_cortex_a76 ? 6 : 2) : streaming ? (a64_cortex_a76 ? 58 : 8) : 5;
+        const int probes = grouped ? (a64_cortex_a76 ? 5 : 2) : streaming ? (a64_cortex_a76 ? 58 : 8) : 5;
         for (int j = 1; j < probes; ++j) {
             Block* copy = f.new_block();
             copy->hint_cold = true;

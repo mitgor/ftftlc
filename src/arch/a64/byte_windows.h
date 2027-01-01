@@ -385,9 +385,15 @@ struct Dots {
         short_run.store(Ty::V128, dst, first)->set_align(1);
         short_run.branch(short_run.cmp(Op::Eq, c.bound, quartet), c.exit, cleanup);
 
+        // Start the full eight-block path on a fetch boundary after
+        // the first quartet's short-run branch.
+        wide->align_loop32 = true;
         Block* current = wide;
         for (int j = 0; j < maximum; j += 8) {
             IRBuilder ib(f, current);
+            // Keep the loads and independent differences interleaved
+            // once the plane offsets exceed the paired-load range.
+            current->stream_vectors = true;
             Inst* x = j ? sad_four(ib, src, other, j, ones) : first;
             Inst* y = sad_four(ib, src, other, j + 4, ones, j == 0);
             ib.store(Ty::V128, ib.offset(dst, 4 * j), x)->set_align(1);
@@ -474,6 +480,12 @@ struct Dots {
             Block *triple = f.new_block(), *doublet = f.new_block();
             IRBuilder pick(f, select), three(f, triple), both(f, doublet);
             pick.branch(pick.cmp(Op::Eq, rem, pick.constant(Ty::I32, j + 3)), triple, doublet);
+            // Preserve the load order and align the first triple.
+            // Short inputs land here without a preceding quartet.
+            if (!j) {
+                triple->stream_vectors = true;
+                triple->align_loop32 = true;
+            }
             store_dots(three, x, y, out, j, 3);
             three.branch(nullptr, c.exit);
             doublet->stream_vectors = true;
