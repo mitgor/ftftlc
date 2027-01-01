@@ -16,15 +16,15 @@ The [standard suite](benchmarks/README.md#standard-native-suite) runs **15 workl
 
 ## All 15 workloads on Windows and Apple Silicon
 
-[Timing, instruction and cycle tables](study/windows/results/summary.md) · [Apple ARM64 assembly and reproduction](study/apple_release/README.md) · [Windows x64 assembly](study/windows/README.md) · [Raw timing and variability CSV](study/windows/results/native.csv)
+[Timing, instruction and cycle tables](study/windows/results/summary.md) · [Apple ARM64 assembly and reproduction](study/apple_compress/README.md) · [Windows x64 assembly](study/windows/README.md) · [Raw timing and variability CSV](study/windows/results/native.csv)
 
 ### Apple Silicon
 
-On the Apple M4 Max, FTFTLC recorded the lowest median process CPU time, cycles and retired instructions on **15 of 15 workloads** against FTLC 0.5.9, Apple Clang 21 and GNU GCC 16.2 at `-O3`. The [five-way run](study/apple_release/results.md) includes the PR #12 build as a control. Other work was running on this Mac, so compare the concurrent builds within this run. The report also includes unfiltered results.
+On the Apple M4 Max, FTFTLC recorded the lowest median process CPU time, cycles and retired instructions on **15 of 15 workloads** against FTLC 0.5.9, Apple Clang 21 and GNU GCC 16.2 at `-O3`. The [five-way run](study/apple_compress/results.md) includes the PR #14 build as a control. Other work was running on this Mac, so compare the concurrent builds within this run. The report also includes unfiltered results.
 
-* **Q8** took 127.92 ns per 256 blocks versus 131.86 ns for Clang and 131.96 ns for GCC. [Four-register transfers](benchmarks/apple/q8-wide/README.md) cut retired instructions by 20.54% from PR #12. Cycles were effectively unchanged. The new [cleanup path](study/apple_release/README.md#q8) saves six instructions for each remaining quartet on shorter inputs.
-* **Sobel** took 0.6492 µs for both gradients of a 64 × 64 image. [Pairing adjacent windows](study/apple_release/README.md#sobel) saved 372 instructions per image. The time difference of 0.12% is smaller than the variation between samples.
-* **NGINX escaping** took 1.7582 µs per 8 KiB versus 1.7950 µs for PR #12. [Extracting indices from a single register](study/apple_release/README.md#nginx-escaping) reduced median CPU time by 2.05%, cycles by 1.87% and retired instructions by 2.49%.
+* **NGINX escaping** took 1.0374 µs per 8 KiB versus 1.6619 µs for PR #14. [NEON table lookups](study/apple_compress/README.md#nginx-escaping) reduced CPU time by 37.58%, cycles by 37.59% and retired instructions by 55.91%. The packing table costs 8 KiB.
+* **Q8** took 103.67 ns per 256 blocks versus 108.20 ns for Clang and 107.26 ns for GCC. The [new entry point](study/apple_compress/README.md#q8) shortens cleanup for some [other lengths](study/apple_compress/results.md#q8-by-block-count). At 256 blocks PR #14 took 103.50 ns.
+* **Sobel** took 0.5643 µs for both gradients of a 64 × 64 image. The [row check](study/apple_compress/README.md#sobel) reduced retired instructions by 0.55%. The 0.26% increase in median CPU time was smaller than the variation between samples.
 
 See the [SAD load scheduling study](benchmarks/apple/sad/README.md), [earlier header hash study](benchmarks/apple/hash/README.md), [Q8 store scheduling](benchmarks/apple/q8/README.md), [URI escape study](benchmarks/apple/README.md) and [ARM64 target settings](benchmarks/compute/README.md#apple-silicon-and-linux).
 
@@ -40,7 +40,7 @@ Times below come from the four-compiler run. Percentages come from a [separate c
 
 FTFTLC and FTLC require AVX2 and BMI2 on x64. This Ryzen also supports the AVX-512 paths that FTFTLC selects at runtime. See the [Zen 5 comparison](study/windows/results/summary.md#windows-zen-5-comparison) for Clang and GCC with `-march=znver5` and an additional FTFTLC worker forced to AVX2. The [Q8 instruction set comparison](study/windows/results/summary.md#windows-q8-instruction-sets) measures all three FTFTLC paths. The [five-task AVX2 comparison](study/windows/results/summary.md#windows-avx2-comparison) enables AVX2 and BMI2 for Clang and GCC.
 
-Each chart row has its own scale. The Windows data combine [ten native tasks](study/windows/results/windows.json) and [five byte workloads](study/windows/results/compute.json). Each M4 Max sample includes at least two CPU seconds from batches with 99% or more of their instructions on performance cores. The [final Apple rebuild](study/apple_release/rebuild.json) verified the hashes of all three timed FTFTLC executables.
+Each chart row has its own scale. The Windows data combine [ten native tasks](study/windows/results/windows.json) and [five byte workloads](study/windows/results/compute.json). Each M4 Max sample includes at least two CPU seconds from batches with 99% or more of their instructions on performance cores. The [final Apple rebuild](study/apple_compress/rebuild.json) verified the hashes of all three timed FTFTLC executables.
 
 ![CPU time on Windows Ryzen and Apple M4 Max](study/windows/results/cpu_us.svg)
 
@@ -51,21 +51,21 @@ Each result is median process CPU time in **µs per complete task**. Lower is be
 <!-- apple-native -->
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **11.577** | 12.604 | 14.636 | 14.920 |
-| FIR | **1.840** | 11.679 | 2.309 | 9.495 |
-| Fluid | **14.079** | 21.019 | 17.780 | 17.655 |
-| JSON scan | **3.988** | 14.380 | 13.986 | 16.511 |
-| Lookup | **3.865** | 4.548 | 4.310 | 5.300 |
-| Decimal | **2.985** | 6.344 | 7.766 | 8.437 |
-| Histogram | **3.469** | 4.133 | 3.810 | 3.904 |
-| Gzip | **61.801** | 182.075 | 161.141 | 148.902 |
-| Composite | **0.951** | 3.760 | 1.254 | 3.678 |
-| Varints | **3.587** | 6.119 | 4.167 | 4.886 |
-| Q8 dot | **0.1279** | 0.5821 | 0.1319 | 0.1320 |
-| Sobel | **0.6492** | 4.2072 | 3.9519 | 3.8907 |
-| Block SAD | **0.1229** | 0.1882 | 0.2815 | 0.1424 |
-| NGINX hash | **1.7169** | 4.2370 | 3.6637 | 3.9768 |
-| NGINX escape | **1.7582** | 4.6061 | 4.9994 | 5.3298 |
+| Heapsort | **11.001** | 11.824 | 13.714 | 14.133 |
+| FIR | **1.648** | 10.662 | 2.045 | 8.480 |
+| Fluid | **12.910** | 19.271 | 16.305 | 16.163 |
+| JSON scan | **3.908** | 13.947 | 13.440 | 16.129 |
+| Lookup | **3.457** | 4.171 | 3.943 | 4.841 |
+| Decimal | **2.300** | 4.811 | 5.950 | 6.451 |
+| Histogram | **2.776** | 3.361 | 3.107 | 3.205 |
+| Gzip | **60.618** | 178.621 | 157.903 | 146.786 |
+| Composite | **0.903** | 3.561 | 1.189 | 3.487 |
+| Varints | **3.424** | 5.828 | 4.023 | 4.692 |
+| Q8 dot | **0.1037** | 0.4651 | 0.1082 | 0.1073 |
+| Sobel | **0.5643** | 3.6139 | 3.4007 | 3.3437 |
+| Block SAD | **0.1105** | 0.1689 | 0.2530 | 0.1277 |
+| NGINX hash | **1.5704** | 3.9027 | 3.3793 | 3.6611 |
+| NGINX escape | **1.0374** | 4.3331 | 4.7493 | 5.0526 |
 <!-- apple-native -->
 
 ### Windows x64 on Ryzen 9 9950X3D
