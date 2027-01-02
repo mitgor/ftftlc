@@ -44,37 +44,43 @@ The standard suite filters batches by performance-core residency. The separate 7
 
 ## Windows and Linux x64 with native targets
 
-On a Ryzen 9 9950X3D, we ran the same 15 workloads on Windows 11 and Ubuntu 24.04 under WSL 2. All compilers used `-O3`. FTFTLC added `-lockcputype` and the others added `-march=native`. The reports also include plain FTFTLC. Ratios are geometric mean CPU speedups. A win means a lower median than all three other compilers.
+We ran all 15 workloads on a Ryzen 9 9950X3D under Windows 11 and Ubuntu 24.04 on WSL 2. Every compiler used `-O3`. Locked FTFTLC added `-lockcputype`. FTLC 0.6.2, Clang and GCC added `-march=native`. Speedups are geometric means of per-workload CPU time ratios. A win means a lower median than all three other compilers.
 
 | System | vs FTLC 0.6.2 | vs Clang | vs GCC | CPU wins | Instruction wins |
 |---|---:|---:|---:|---:|---:|
-| [Windows 11](study/x64_pair/windows.md) | 3.94× | 2.34× | 3.24× | 15/15 | 13/15 |
-| [Linux on WSL 2](study/x64_pair/linux.md) | 3.89× | 2.47× | 3.54× | 15/15 | 13/15 |
+| [Windows 11](study/x64_fluid/windows.md) | 3.97× | 2.36× | 3.27× | 15/15 | 14/15 |
+| [Linux on WSL 2](study/x64_fluid/linux.md) | 3.92× | 2.49× | 3.57× | 15/15 | 14/15 |
 
-The x64 compiler now pairs mirrored FIR taps and packs varint payload bits with BMI2 on eligible locked targets. Each row gives median process CPU time per call in µs.
+The new x64 code separates interior cells from boundary cases and replaces eligible range-decoder branches with conditional moves. The 7-Zip rows measure the single-threaded LZMA SDK on a 1.0625 MiB buffer. These extra measurements are outside the 15-workload averages.
 
-| System | Workload | Default | Locked | FTLC 0.6.2 | Clang | GCC |
+| System | Median CPU time | Default | Locked | FTLC 0.6.2 | Clang | GCC |
 |---|---|---:|---:|---:|---:|---:|
-| Windows 11 | FIR | **0.8407** | 0.8443 | 9.1397 | 1.2165 | 7.1944 |
-| Windows 11 | Varints | 1.4924 | **1.3141** | 3.6170 | 1.8706 | 3.8035 |
-| Linux on WSL 2 | FIR | 0.8467 | **0.8447** | 9.1570 | 1.1797 | 9.2837 |
-| Linux on WSL 2 | Varints | 1.4789 | **1.3325** | 3.6238 | 3.4231 | 3.7509 |
+| Windows 11 | Fluid, 8 steps (µs) | **11.685** | 11.732 | 18.551 | 15.193 | 14.745 |
+| Windows 11 | 7-Zip encode (ms) | **87.891** | 88.216 | 89.193 | 89.193 | 92.685 |
+| Windows 11 | 7-Zip decode (ms) | 9.404 | **9.390** | 13.992 | 14.189 | 13.793 |
+| Linux on WSL 2 | Fluid, 8 steps (µs) | 11.915 | **11.910** | 18.987 | 15.674 | 15.153 |
+| Linux on WSL 2 | 7-Zip encode (ms) | 92.705 | **92.466** | 94.801 | 98.388 | 101.318 |
+| Linux on WSL 2 | 7-Zip decode (ms) | **9.596** | 9.597 | 14.300 | 14.446 | 14.500 |
 
-Windows uses a separate DynamoRIO instruction estimate. Linux uses grouped hardware counters in the VM. Compare results within each system. Background load affected both initial passes. Clang led on Windows decimal in the first run. The table uses complete repeats on identical binaries. Both reports include the first pass and timing dispersion.
+Windows instruction estimates come from separate DynamoRIO runs. Linux user-mode counts come from hardware counters in WSL 2. Compare results within each system. The first Windows pass had heavy background load, so the table uses the complete repeat on identical binaries. Both passes are available in the Windows report.
 
-[Assembly and controls](study/x64_pair/README.md) · [Windows CSV](study/x64_pair/windows.csv) · [Linux CSV](study/x64_pair/linux.csv) · [Previous Windows study](study/windows/fir/results.md)
+[Methods and assembly](study/x64_fluid/README.md) · [Windows CSV](study/x64_fluid/windows.csv) · [Linux CSV](study/x64_fluid/linux.csv) · [Earlier FIR and varint study](study/x64_pair/README.md)
 
 <details>
-<summary>Windows x64 CPU time and instructions</summary>
+<summary>Windows 11 CPU time and instructions</summary>
 
-![Locked FTFTLC, FTLC 0.6.2, native Clang and GCC on Windows](study/x64_pair/windows.svg)
+![FTFTLC, FTLC 0.6.2, Clang and GCC on Windows 11](study/x64_fluid/windows.svg)
+
+![LZMA CPU time on Windows 11](study/x64_fluid/windows-lzma.svg)
 
 </details>
 
 <details>
-<summary>Linux x64 CPU time and instructions under WSL 2</summary>
+<summary>Linux on WSL 2 CPU time and instructions</summary>
 
-![Locked FTFTLC, FTLC 0.6.2, native Clang and GCC on Ubuntu in WSL 2](study/x64_pair/linux.svg)
+![FTFTLC, FTLC 0.6.2, Clang and GCC on Linux on WSL 2](study/x64_fluid/linux.svg)
+
+![LZMA CPU time on Linux on WSL 2](study/x64_fluid/linux-lzma.svg)
 
 </details>
 

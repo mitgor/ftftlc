@@ -189,36 +189,6 @@ struct Builder {
         return v;
     }
 
-    // Join the two halves of a packed butterfly when the adjacent inputs
-    // use a common correction. Keep the final opposite operations separate
-    // to preserve signed zero and the exact operand order.
-    void join_halves(Inst** v) {
-        if (v[0]->op != Op::FSub || v[1]->op != Op::FAdd || v[0]->ops[1] != v[1]->ops[1]) return;
-        Inst *x = v[0]->ops[0], *y = v[1]->ops[0];
-        if (x->op != Op::FSub || y->op != Op::FSub || x->ops[1] != y->ops[1]) return;
-        Inst *lo = x->ops[0], *hi = y->ops[0];
-        if (lo->op != Op::Load || hi->op != Op::Load || lo->ty != Ty::V128 || hi->ty != Ty::V128) return;
-        Inst *a = lo->ops[0], *b = hi->ops[0];
-        if (a->op != Op::Add || b->op != Op::Add || a->ops[0] != b->ops[0] || !a->ops[1]->is_const() ||
-            !b->ops[1]->is_const() || u64(b->ops[1]->imm) - u64(a->ops[1]->imm) != 16)
-            return;
-        Inst* data = ib.load(Ty::V256, Ty::V256, a);
-        data->set_align(1);
-        Inst* correction = x->ops[1];
-        Inst* lower = ib.make(Op::VOp, Ty::V256, {correction});
-        lower->imm = 0x6F | vop_unary | vop_vex | vop_d256;
-        Inst* full = ib.make(Op::VOp, Ty::V256, {lower, correction});
-        full->imm = x86_vop_inserti128_hi;
-        Inst* diff = ib.make(Op::FSub, Ty::V256, {data, full});
-        diff->mem = Ty::F32;
-        for (int j = 0; j < 2; ++j) {
-            Inst* part = ib.make(Op::VOp, Ty::V128, {diff});
-            part->imm = j ? x86_vop_high128 : x86_vop_low128;
-            v[j] = ib.make(v[j]->op, Ty::V128, {part, v[j]->ops[1]});
-            v[j]->mem = Ty::F32;
-        }
-    }
-
     // A mix of x, -x and constant multiples of x is one vector multiply
     // by a scalar lane. Keep zero coefficients as real multiplications.
     Inst* scale(Inst* x, Pack& p) {
@@ -298,7 +268,7 @@ struct Builder {
                 // Broadcast the most common lane, then insert only exceptions.
                 for (Inst* i : p.v)
                     if (std::count(p.v, p.v + 4, i) > std::count(p.v, p.v + 4, x)) x = i;
-                if constexpr (target_os_macos) {
+                if constexpr (target_os_macos || target_is_x64) {
                     if (Inst* product = scale(x, p)) {
                         p.result = product;
                         cache.push_back(p);
@@ -326,7 +296,6 @@ struct Builder {
     }
 };
 
-#ifdef FTL_ARCH_A64
 // A row's boundary tests are invariant across its cells. When all are
 // false, a second copy of the loop can skip the per-store selections.
 // Keep the original loop for the rows that need boundary handling.
@@ -385,6 +354,7 @@ inline void interior_rows(const Module& m, Function& f, Block* h) {
     eliminate_dead_code(f);
 }
 
+#ifdef FTL_ARCH_A64
 // Start the next cell's reduction and divides before scattering this
 // cell's results. Region::planes proved the input words are invariant
 // across every store in the row, including wrapped neighbors.
@@ -476,7 +446,8 @@ inline void lower(const Module& m, Function& f) {
             vectors[j] = gen.vector(p);
         }
         if (!vectors[0] || !vectors[1] || gen.packed < 10) continue;
-        if constexpr (target_is_x64) gen.join_halves(vectors);
+        // Keep both four-lane results independent. Joining just the shared
+        // subtraction on x64 costs a duplicate load, insert and extract.
         // Materializing a nonuniform vector literal can take several MOVK
         // instructions. Keep it outside the inner loop.
         usize used = 0;
@@ -503,8 +474,7 @@ inline void lower(const Module& m, Function& f) {
             set_operand(store, 1, lane);
         }
         eliminate_dead_code(f);
-#ifdef FTL_ARCH_A64
-        if (a64_cortex_a76 || target_os_macos) {
+        if (a64_cortex_a76 || target_os_macos || target_is_x64) {
             // The address diamonds contain only pure operations. Give
             // if-conversion room to share the wrapped index arithmetic.
             for (Block* b = h; b != r.latch; b = b->succs[0]->succs[0])
@@ -516,16 +486,18 @@ inline void lower(const Module& m, Function& f) {
             hoist_loop_invariants(m, f);
             eliminate_dead_code(f);
             if (contains(f.blocks, h)) {
-                if constexpr (target_os_macos) {
+                if constexpr (target_os_macos || target_is_x64) {
                     // Let the hardware overlap successive iterations. Carrying
-                    // the next cell's reduction in phis costs more on Apple.
+                    // the next cell's reduction in phis increases register pressure.
                     if (h->preds.size() == 2 && h->preds[1] == h && h->preds[0]->succs.size() == 1 &&
                         h->succs.size() == 2 && h->succs[0] == h && h->succs[1] != h)
                         interior_rows(m, f, h);
-                } else pipeline_cells(m, f, r);
+                }
+#ifdef FTL_ARCH_A64
+                else pipeline_cells(m, f, r);
+#endif
             }
         }
-#endif
         if (verify_enabled()) verify_dominance(f, "scatter SLP");
         return;
     }

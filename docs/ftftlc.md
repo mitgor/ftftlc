@@ -64,6 +64,8 @@ On Apple Silicon, the compiler can specialize interior rows of a floating-point 
 
 On Windows and Linux x64, source builds at `-O3` can process 32 unsigned FIR outputs at a time with two AVX-512 vectors. A runtime check for mirrored coefficients halves the multiplies in eligible 8- and 16-tap loops. Use `-mno-avx512f` to retain the AVX2 filter path. The default varint decoder uses separate exits for one through five bytes. With `-lockcputype` and an AVX-VNNI + BMI2 profile, the compiler can pack payload bits with `PEXT`. Use `-mno-bmi2` to disable that path. The [x64 study](../study/x64_pair/README.md) includes assembly, reordered inputs and comparisons with native Clang, GCC and FTLC 0.6.2 on Windows and Ubuntu under WSL 2.
 
+The [x64 fluid and 7-Zip study](../study/x64_fluid/README.md) covers the next optimization pass. At `-O3`, the compiler can separate interior scatter rows from boundary rows, multiply four scaled copies of a quotient in parallel and replace eligible conditional probability stores with a single selected store. These optimizations are available with or without a CPU lock.
+
 ## Raspberry Pi 5
 
 Build the [Pi 5 driver](../study/rpi5/README.md) with `sh build.sh --rpi5` on any of the three Unix hosts above. The compiler runs on the build host and targets 64-bit Linux on Cortex-A76. Use `build/ftftlc-rpi5 -O3 hello.c -o hello`. The usual Linux ARM64 driver also supports `build/ftftlc -O3 -mcpu=rpi5 hello.c -o hello`. The macOS and Linux downloads include the Pi 5 driver. Use `./ftftlc-rpi5` from the extracted directory.
