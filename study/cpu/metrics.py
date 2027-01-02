@@ -31,9 +31,11 @@ def summarize(task, record):
 
 
 def collect(host, data, trace=None):
+    assert host in ("apple", "windows", "linux")
     win = host == "windows"
+    apple = host == "apple"
     assert not data["smoke"] and data["cpu"].startswith(
-        HOSTS[host] if not win else "AMD " + HOSTS[host]
+        HOSTS[host] if apple else "AMD " + HOSTS["windows"]
     )
     assert data["compilers"]["ftlc"]["version"].startswith("ftlc 0.6.2 ")
     assert data["compilers"]["default"]["sha256"] == data["compilers"]["ftftlc"]["sha256"]
@@ -42,13 +44,13 @@ def collect(host, data, trace=None):
         flags = ["-O3"]
         if cc != "default":
             flags.append(
-                "-lockcputype" if cc == "ftftlc" else ("-march=native" if win else "-mcpu=native")
+                "-lockcputype" if cc == "ftftlc" else ("-mcpu=native" if apple else "-march=native")
             )
         assert data["compilers"][cc]["flags"] == flags
         for kind in ("native", "c", "cpp"):
             assert len(data["binaries"][cc][kind]) == 64 and data["sizes"][cc][kind] > 0
     for name, h in data["sources"].items():
-        if name.startswith("benchmarks/"):
+        if name.startswith("benchmarks/") or name == "study/cpu/linux_perf.py":
             assert sha256((ROOT / name).read_bytes()).hexdigest() == h, name
     if win:
         assert trace is not None
@@ -65,6 +67,9 @@ def collect(host, data, trace=None):
                 pairs = trace["totals"][task][cc]
                 assert len(pairs) == 3 and all(y > x > 0 for x, y in pairs)
                 counts = median((y - x) / 256 for x, y in pairs)
+            elif not apple:
+                assert all(x["instructions"] > 0 for x in samples)
+                counts = median(x["instructions"] / x["repeats"] for x in samples)
             else:
                 assert all(
                     x["p_instructions"] >= 0.99 * x["instructions"] > 0
