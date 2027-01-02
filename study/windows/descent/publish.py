@@ -78,6 +78,8 @@ def collect():
             )
     control = read("control")
     assembly = (HERE / "loops.asm").read_text()
+    for cc, kind in (("gcc", "native"), ("gcc", "c"), ("clang", "c"), ("ftlc", "c")):
+        assert run["binaries"][cc][kind] in assembly
     paired = {}
     for task in ("heapsort", "sad", "heap-1024", "heap-4096"):
         kind = "c" if task == "sad" else "native"

@@ -230,3 +230,168 @@
 40173a:         addq    $0x10, %r10
 40173e:         cmpq    %r8, %r10
 401741:         jne     0x40159a <.text+0x59a>
+
+# GCC 16.2.0 heapsort child selection | Windows x64 | -O3
+# Worker SHA-256 c3ecd700b93621a621f50b5ae6144df2f2d4540ff79faaebd1ac54e939dfa1b0
+1400018b0:      movl    %eax, %ebx
+1400018b2:      leaq    (%r8,%rbx,4), %rbx
+1400018b6:      movl    (%rbx), %esi
+1400018b8:      cmpl    %esi, %r9d
+1400018bb:      jae     0x1400018ed <heapsort+0x12d>
+1400018bd:      movl    %esi, %r9d
+1400018c0:      movq    %rbx, %r10
+1400018c3:      leaq    (%r8,%rdx,4), %rdx
+1400018c7:      cmpl    %r9d, %edi
+1400018ca:      jae     0x1400018f8 <heapsort+0x138>
+1400018cc:      leal    0x1(%rax,%rax), %ecx
+1400018d0:      movl    %r9d, (%rdx)
+1400018d3:      cmpl    %r11d, %ecx
+1400018d6:      jae     0x140001920 <heapsort+0x160>
+1400018d8:      movl    %eax, %edx
+1400018da:      movl    %ecx, %r9d
+1400018dd:      leal    0x2(%rdx,%rdx), %eax
+1400018e1:      leaq    (%r8,%r9,4), %r10
+1400018e5:      movl    (%r10), %r9d
+1400018e8:      cmpl    %r11d, %eax
+1400018eb:      jb      0x1400018b0 <heapsort+0xf0>
+1400018ed:      movl    %ecx, %eax
+1400018ef:      leaq    (%r8,%rdx,4), %rdx
+
+# Clang 23.1.8 SAD inner loop | Windows x64 | -O3
+# Worker SHA-256 09500de9faad4d495b0a575f4f24ac6742594518dd45e2d7b0eb800797dbbd87
+140001550:      movd    -0x2004(%rcx,%r10), %xmm2
+14000155a:      movd    -0x4(%rcx,%r10), %xmm3
+140001561:      psadbw  %xmm2, %xmm3
+140001565:      paddd   %xmm3, %xmm1
+140001569:      movd    -0x2000(%rcx,%r10), %xmm2
+140001573:      movd    (%rcx,%r10), %xmm3
+140001579:      psadbw  %xmm2, %xmm3
+14000157d:      paddd   %xmm3, %xmm0
+140001581:      addq    $0x8, %r10
+140001585:      cmpq    $0x100, %r10            # imm = 0x100
+14000158c:      jne     0x140001550 <sad+0x30>
+
+# GCC 16.2.0 SAD block | Windows x64 | -O3
+# Worker SHA-256 4bc9576363485169c90d69bb96f5977091ad8a1bacdb0aaed655959575bd1620
+1400014e0:      movdqu  0x2000(%rax), %xmm5
+1400014e8:      movdqu  (%rax), %xmm3
+1400014ec:      addq    $0x100, %rax            # imm = 0x100
+1400014f2:      addq    $0x4, %rdx
+1400014f6:      movdqu  -0xf0(%rax), %xmm1
+1400014fe:      movdqu  -0xe0(%rax), %xmm2
+140001506:      psadbw  %xmm5, %xmm3
+14000150a:      movdqu  0x1f10(%rax), %xmm5
+140001512:      movdqu  -0xd0(%rax), %xmm4
+14000151a:      movdqu  -0xc0(%rax), %xmm0
+140001522:      psadbw  %xmm5, %xmm1
+140001526:      movdqu  0x1f20(%rax), %xmm5
+14000152e:      psadbw  %xmm5, %xmm2
+140001532:      movdqu  0x1f30(%rax), %xmm5
+14000153a:      psadbw  %xmm5, %xmm4
+14000153e:      movdqu  0x1f40(%rax), %xmm5
+140001546:      psadbw  %xmm5, %xmm0
+14000154a:      movdqu  0x1f50(%rax), %xmm5
+140001552:      paddd   %xmm3, %xmm0
+140001556:      movdqu  -0xb0(%rax), %xmm3
+14000155e:      psadbw  %xmm5, %xmm3
+140001562:      movdqu  0x1f60(%rax), %xmm5
+14000156a:      paddd   %xmm1, %xmm3
+14000156e:      movdqu  -0xa0(%rax), %xmm1
+140001576:      psadbw  %xmm5, %xmm1
+14000157a:      movdqu  0x1f70(%rax), %xmm5
+140001582:      paddd   %xmm2, %xmm1
+140001586:      movdqu  -0x90(%rax), %xmm2
+14000158e:      psadbw  %xmm5, %xmm2
+140001592:      movdqu  0x1f80(%rax), %xmm5
+14000159a:      paddd   %xmm4, %xmm2
+14000159e:      movdqu  -0x80(%rax), %xmm4
+1400015a3:      psadbw  %xmm5, %xmm4
+1400015a7:      movdqu  0x1f90(%rax), %xmm5
+1400015af:      paddd   %xmm4, %xmm0
+1400015b3:      movdqu  -0x70(%rax), %xmm4
+1400015b8:      psadbw  %xmm5, %xmm4
+1400015bc:      movdqu  0x1fa0(%rax), %xmm5
+1400015c4:      paddd   %xmm4, %xmm3
+1400015c8:      movdqu  -0x60(%rax), %xmm4
+1400015cd:      psadbw  %xmm5, %xmm4
+1400015d1:      movdqu  0x1fb0(%rax), %xmm5
+1400015d9:      paddd   %xmm4, %xmm1
+1400015dd:      movdqu  -0x50(%rax), %xmm4
+1400015e2:      psadbw  %xmm5, %xmm4
+1400015e6:      movdqu  0x1fc0(%rax), %xmm5
+1400015ee:      paddd   %xmm4, %xmm2
+1400015f2:      movdqu  -0x40(%rax), %xmm4
+1400015f7:      psadbw  %xmm5, %xmm4
+1400015fb:      movdqu  0x1fd0(%rax), %xmm5
+140001603:      paddd   %xmm4, %xmm0
+140001607:      movdqu  -0x30(%rax), %xmm4
+14000160c:      psadbw  %xmm5, %xmm4
+140001610:      movdqu  0x1fe0(%rax), %xmm5
+140001618:      paddd   %xmm4, %xmm3
+14000161c:      paddd   %xmm3, %xmm0
+140001620:      movdqu  -0x20(%rax), %xmm3
+140001625:      psadbw  %xmm5, %xmm3
+140001629:      movdqu  0x1ff0(%rax), %xmm5
+140001631:      paddd   %xmm3, %xmm1
+140001635:      movdqu  -0x10(%rax), %xmm3
+14000163a:      psadbw  %xmm5, %xmm3
+14000163e:      paddd   %xmm3, %xmm2
+140001642:      paddd   %xmm2, %xmm1
+140001646:      paddd   %xmm1, %xmm0
+14000164a:      movdqa  %xmm0, %xmm1
+14000164e:      psrldq  $0x8, %xmm1             # xmm1 = xmm1[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
+140001653:      paddd   %xmm1, %xmm0
+140001657:      movdqa  %xmm0, %xmm1
+14000165b:      psrldq  $0x4, %xmm1             # xmm1 = xmm1[4,5,6,7,8,9,10,11,12,13,14,15],zero,zero,zero,zero
+140001660:      paddd   %xmm1, %xmm0
+140001664:      movd    %xmm0, -0x4(%rdx)
+140001669:      cmpq    %rcx, %rax
+14000166c:      jne     0x1400014e0 <sad+0x20>
+
+# FTLC 0.6.2 SAD block | Windows x64 | -O3
+# Worker SHA-256 fb5ffc55024ed81524a2683ca1d2f4230f40f75f862e1eda814ea9f7bf58785c
+4011bd:         movq    %rdi, %r8
+4011c0:         shll    $0x8, %r8d
+4011c4:         vpxor   %ymm0, %ymm0, %ymm0
+4011c8:         vmovdqu 0x476200(,%r8), %ymm1
+4011d2:         vmovdqu 0x478200(,%r8), %ymm2
+4011dc:         vpsadbw %ymm2, %ymm1, %ymm1
+4011e0:         vpaddq  %ymm1, %ymm0, %ymm0
+4011e4:         vmovdqu 0x476220(,%r8), %ymm1
+4011ee:         vmovdqu 0x478220(,%r8), %ymm2
+4011f8:         vpsadbw %ymm2, %ymm1, %ymm1
+4011fc:         vpaddq  %ymm1, %ymm0, %ymm0
+401200:         vmovdqu 0x476240(,%r8), %ymm1
+40120a:         vmovdqu 0x478240(,%r8), %ymm2
+401214:         vpsadbw %ymm2, %ymm1, %ymm1
+401218:         vpaddq  %ymm1, %ymm0, %ymm0
+40121c:         vmovdqu 0x476260(,%r8), %ymm1
+401226:         vmovdqu 0x478260(,%r8), %ymm2
+401230:         vpsadbw %ymm2, %ymm1, %ymm1
+401234:         vpaddq  %ymm1, %ymm0, %ymm0
+401238:         vmovdqu 0x476280(,%r8), %ymm1
+401242:         vmovdqu 0x478280(,%r8), %ymm2
+40124c:         vpsadbw %ymm2, %ymm1, %ymm1
+401250:         vpaddq  %ymm1, %ymm0, %ymm0
+401254:         vmovdqu 0x4762a0(,%r8), %ymm1
+40125e:         vmovdqu 0x4782a0(,%r8), %ymm2
+401268:         vpsadbw %ymm2, %ymm1, %ymm1
+40126c:         vpaddq  %ymm1, %ymm0, %ymm0
+401270:         vmovdqu 0x4762c0(,%r8), %ymm1
+40127a:         vmovdqu 0x4782c0(,%r8), %ymm2
+401284:         vpsadbw %ymm2, %ymm1, %ymm1
+401288:         vpaddq  %ymm1, %ymm0, %ymm0
+40128c:         vmovdqu 0x4762e0(,%r8), %ymm1
+401296:         vmovdqu 0x4782e0(,%r8), %ymm2
+4012a0:         vpsadbw %ymm2, %ymm1, %ymm1
+4012a4:         vpaddq  %ymm1, %ymm0, %ymm0
+4012a8:         vmovdqa %xmm0, %xmm1
+4012ac:         vextracti128    $0x1, %ymm0, %xmm0
+4012b2:         vpaddq  %xmm0, %xmm1, %xmm0
+4012b6:         vpshufd $0x4e, %xmm0, %xmm1     # xmm1 = xmm0[2,3,0,1]
+4012bb:         vpaddq  %xmm1, %xmm0, %xmm0
+4012bf:         vmovq   %xmm0, %r8
+4012c4:         movl    %r8d, 0x47a200(,%rdi,4)
+4012cc:         addl    $0x1, %edi
+4012cf:         cmpl    %esi, %edi
+4012d1:         jb      0x4011bd <.text+0x1bd>

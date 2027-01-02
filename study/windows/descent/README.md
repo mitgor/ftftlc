@@ -29,6 +29,8 @@ cmpl  %eax, %ecx
 jb    0x40a9c2
 ```
 
+[GCC 16.2.0](loops.asm#L234-L258) also carries the selected key in a register. In its descent loop, the left load at `1400018e5` precedes a bounds test and a branch to the right load at `1400018b6`. FTFTLC's paired loop moves that test out of the gap between the loads. Across the complete sort the trace estimates were 143,590 instructions for FTFTLC and 197,439 for GCC.
+
 The existing threshold applies to the **current** bound. Above 2,304 nodes the compiler retains prefetch and conditional moves. A larger heap can use both strategies as it shrinks. The standard test sorts the same 1,024 keys repeatedly. Branch prediction can behave differently with fresh data on every call.
 
 ## Reduce four sums of absolute differences together
@@ -42,6 +44,19 @@ The [AVX2 loop](loops.asm#L68-L171) executed 32 YMM `vpsadbw` operations per fou
 3. Two extracts and adds fold the halves from 512 to 256 to 128 bits. One unaligned store writes the four results in order.
 
 The [emitter](../../../src/arch/x64/codegen.cpp) uses the existing runtime check for AVX-VNNI, AVX-512F/BW/VL/VNNI and OS support for the full ZMM state. This conservative check also serves other kernels. AVX2 remains available when the check fails. The original loop handles tails and unsafe overlap. The added paths cost code space, although the two Windows executable sizes stayed at 91,648 bytes for the native worker and 65,024 for the C worker.
+
+### Why the SAD instruction counts differ
+
+All four workers used the x86 byte SAD instruction. The input width and loop structure differed substantially. The table counts only the SAD operations for 8,192 byte pairs. The [full traces](results.md#estimated-dynamic-instructions-per-call) also count loads, reductions, control flow and worker overhead.
+
+| Compiler | Useful byte pairs per SAD | SAD operations per call | Loop structure |
+|---|---:|---:|---|
+| [FTFTLC](loops.asm#L173-L232) | 64 | 128 | Four blocks per iteration, memory operand for the second input |
+| [FTLC 0.6.2](loops.asm#L351-L397) | 32 | 256 | Eight YMM comparisons per block, one accumulator |
+| [Clang 23.1.8](loops.asm#L260-L272) | 4 | 2,048 | Two pairs of 32-bit loads per inner iteration |
+| [GCC 16.2.0](loops.asm#L274-L349) | 16 | 512 | Sixteen XMM comparisons per unrolled block |
+
+Clang uses XMM registers, but each `movd` fills only the low four bytes and zeros the rest. The inner loop advances eight bytes in 11 instructions. That accounts for 11,264 instructions across the 32 blocks, close to the estimated 11,731 for the entire call. Different target flags could change these choices.
 
 ## Measurement
 
