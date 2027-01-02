@@ -2660,16 +2660,16 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                         limit = max(limit, sites(g) <= member_few_sites ? member_few_limit : member_loop_limit);
                     Facts::not_inlined(*f, *g, c, {gs, size, cap, limit, cold_inline_cost, recursive[gi] != 0, site_cold(), loop});
                 }
-#if defined(FTL_A64_SHARE) && defined(FTL_ARCH_A64)
+#if defined(FTL_ARCH_X64) || (defined(FTL_A64_SHARE) && defined(FTL_ARCH_A64))
                 // Inlining a bounded-size loop can expose a caller's scalar
                 // local to promotion. Charge its cost to the existing budget.
-                if (a64_tuned() && !vector_only && !g->always_inline && !intrinsic[gi]) {
-                    bool promote = target_os_macos && local_args && !m.optimize_size && !recursive[gi]
+                if ((target_is_x64 || a64_tuned()) && !vector_only && !g->always_inline && !intrinsic[gi]) {
+                    bool promote = (target_is_x64 || target_os_macos) && local_args && !m.optimize_size && !recursive[gi]
                         && !g->is_runtime && !f->is_runtime && size < cap && gs <= cap - size
                         && gs <= loop_plain_limit && sites(g) <= scc_sites && !site_cold();
                     if (promote && has_cycle(*g)) ok = true;
                     // Share other loop bodies called at multiple sites outside loops.
-                    else if (ok && !in_loop.contains(c) && sites(g) > 1 && has_cycle(*g))
+                    else if (!target_is_x64 && ok && !in_loop.contains(c) && sites(g) > 1 && has_cycle(*g))
                         ok = false;
                 }
 #endif

@@ -533,7 +533,7 @@ bool if_convert(Function& f, bool wide, bool floats, bool extremes) {
         const ArmLimits& lim = br->unpredictable ? unpredictable_limits : arm_limits;
         bool arm_t = is_arm(t, a, nt, lim.arm_insts, floats, wide), arm_e = is_arm(e, a, ne, lim.arm_insts, floats, wide);
         std::optional<WeightUpdate> update;
-        if constexpr (target_os_macos) {
+        if constexpr (target_os_macos || target_is_x64) {
             if (!floats && !extremes && !arm_t && !arm_e) {
                 update = WeightUpdate::match(a, br->ops[0], nt, ne);
                 if (update) arm_t = arm_e = true;
