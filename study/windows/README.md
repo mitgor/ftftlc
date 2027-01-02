@@ -1,6 +1,8 @@
 # Native Windows x64 optimizations
 
-The [latest Windows x64 study](leaf/README.md) covers single-child heapsort exits and shorter AVX-512 SAD operands. It includes [all 15 workloads](leaf/results.md) and a direct comparison with the [previous Windows build](descent/README.md).
+The [latest Windows x64 study](fir/README.md) compares paired FIR vectors and split varint exits with native Clang, GCC and FTLC 0.6.2 across [all 15 workloads](fir/results.md).
+
+The [previous default-target study](leaf/README.md) covers single-child heapsort exits and shorter AVX-512 SAD operands. It includes [all 15 workloads](leaf/results.md) and a direct comparison with the [previous Windows build](descent/README.md).
 
 See the [0.5.0 results](../release05/results.md) for all 15 workloads against upstream FTLC 0.6.2, Clang and GCC. The studies below preserve their original versions and inputs.
 

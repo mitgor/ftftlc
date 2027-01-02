@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 from release05.report import CC, COLORS, TASKS, value
 
 
-def chart(data, *, title, heading, instructions, footer):
+def chart(data, *, title, heading, instructions, footer, build_label="FTFTLC   ·   -O3"):
     svg = ET.Element(
         "svg",
         xmlns="http://www.w3.org/2000/svg",
@@ -48,7 +48,7 @@ def chart(data, *, title, heading, instructions, footer):
 
     rect(0, 0, 1120, 1296, "#fff")
     label(22, 38, heading, 25, bold=True)
-    label(1096, 37, "FTFTLC   ·   -O3", 18, COLORS[0], True, True)
+    label(1096, 37, build_label, 18, COLORS[0], True, True)
     for i, (name, col) in enumerate(zip(CC.values(), COLORS)):
         x = 24 + i * 149
         rect(x, 62, 18, 11, col)
