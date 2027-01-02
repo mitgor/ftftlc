@@ -262,6 +262,25 @@ int main(void) {
             src[k / 4] ^= flip;
         }
 
+    // Unequal populations in every aligned four-bin range. Change
+    // one byte outside the sample, including the last complete vector
+    // and each possible scalar tail. A failed check must restart once.
+    for (U base = 0; base < 256; base += 4) {
+        for (U n = 512; n < 516; ++n) {
+            for (U i = 0; i < n; ++i)
+                src[i] = 0x01010101u * base + (random_word() & 0x03030303u);
+            src[0] = 0x01010101u * base + 0x03020100u;
+            U positions[] = {0, 257, (n & ~3u) - 1, n - 1};
+            for (U k = 0; k < 4; ++k) {
+                U flip = k ? 4u << (8 * (base / 4 % 4)) : 0;
+                src[positions[k]] ^= flip;
+                out[256] = 0xdecafbad;
+                if (count_bytes(src, n, out, NULL) != 256 || emit(256)) return 20;
+                src[positions[k]] ^= flip;
+            }
+        }
+    }
+
     // Shift both arrays one word and guard both ends of the output.
     for (U width = 4; width <= 16; width *= 2) {
         for (U n = 32; n <= 67; ++n) {
