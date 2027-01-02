@@ -290,10 +290,17 @@ S&& operator<<(S&& os, const T& x) {
   return (S&&)os;
 }
 template <class C, class Tr> basic_ostream<C, Tr>& flush(basic_ostream<C, Tr>& os) { return os.flush(); }
+//@cuda
+//@else
 int __ftl_endl_lazy();
+//@end-cuda
 template <class C, class Tr> basic_ostream<C, Tr>& endl(basic_ostream<C, Tr>& os) {
   os.put(os.widen('\n'));
+//@cuda
+  return os.flush();
+//@else
   return __ftl_endl_lazy() ? os.__flush_lazily() : os.flush();
+//@end-cuda
 }
 template <class C, class Tr> basic_ostream<C, Tr>& ends(basic_ostream<C, Tr>& os) { return os.put(C()); }
 
@@ -635,11 +642,11 @@ template <class S, class C> struct __ftl_quoted_in_c {
 template <class C> requires(!is_same_v<C, char>) __ftl_quoted_c<C> quoted(const C* s, C delim = C('"'), C esc = C('\\')) {
   return {s, char_traits<C>::length(s), delim, esc};
 }
-template <class C, class Tr, class A> requires __ftl_generic_stream<C, Tr>
+template <class C, class Tr, class A> requires(!is_same_v<C, char>)
 __ftl_quoted_c<C> quoted(const basic_string<C, Tr, A>& s, C delim = C('"'), C esc = C('\\')) {
   return {s.data(), s.size(), delim, esc};
 }
-template <class C, class Tr, class A> requires __ftl_generic_stream<C, Tr>
+template <class C, class Tr, class A> requires(!is_same_v<C, char>)
 __ftl_quoted_in_c<basic_string<C, Tr, A>, C> quoted(basic_string<C, Tr, A>& s, C delim = C('"'), C esc = C('\\')) {
   return {s, delim, esc};
 }
@@ -661,6 +668,10 @@ template <class C, class Tr, class S>
 basic_ostream<C, Tr>& operator<<(basic_ostream<C, Tr>& os, const __ftl_quoted_in_c<S, C>& q) {
   return os << __ftl_quoted_c<C>{q.s.data(), q.s.size(), q.delim, q.esc};
 }
+template <class Tr, class S> requires __ftl_generic_stream<char, Tr>
+basic_ostream<char, Tr>& operator<<(basic_ostream<char, Tr>& os, const __ftl_quoted_in<S>& q) {
+  return os << __ftl_quoted_c<char>{q.target->data(), q.target->size(), q.delim, q.esc};
+}
 template <class Tr> requires __ftl_generic_stream<char, Tr>
 basic_ostream<char, Tr>& operator<<(basic_ostream<char, Tr>& os, const __ftl_quoted& q) {
   return os << __ftl_quoted_c<char>{q.text.data(), q.text.size(), q.delim, q.esc};
@@ -676,6 +687,10 @@ basic_istream<C, Tr>& operator>>(basic_istream<C, Tr>& is, const __ftl_quoted_in
     q.s += c;
   }
   return is;
+}
+template <class Tr, class S> requires __ftl_generic_stream<char, Tr>
+basic_istream<char, Tr>& operator>>(basic_istream<char, Tr>& is, const __ftl_quoted_in<S>& q) {
+  return is >> __ftl_quoted_in_c<S, char>{*q.target, q.delim, q.esc};
 }
 //@section &wide iomanip
 template <class C> struct __ftl_put_time_c { const tm* t; const C* fmt; };

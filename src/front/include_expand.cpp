@@ -8,8 +8,14 @@
 
 #include "driver/include_report.cpp"
 #include "front/libimage.h"
+#if FTLC_CUDA
+#include "front/openmp.h"
+#endif
 #include "support/parallel.h"
 #include "support/scan.h"
+#if FTLC_CUDA
+#include "cuda/cuda.h"
+#endif
 #include "support/track.h"
 
 namespace {
@@ -43,12 +49,16 @@ bool read_blocks(int fd, char* to, usize n) {
 }
 
 String read_file(const char* path, StringView head = {}) {
+#if FTLC_CUDA
+    if (const Ftl::Own::File* f = Ftl::Own::file(path)) return String(f->text, f->size);
+#endif
     bool std_in = path[0] == '-' && !path[1];
     int fd = std_in ? 0 : open(path, O_RDONLY);
     if (fd < 0) Ftl::fatal("cannot open '%s': %s", path, std::strerror(errno));
     struct stat st;
     bool stat_ok = fstat(fd, &st) == 0;
     if (!std_in && stat_ok && S_ISDIR(st.st_mode)) Ftl::fatal("'%s' is a directory", path);
+    String stamp = !std_in && stat_ok ? Ftl::Track::read_stamp(st) : String();
     String s;
     long start = std_in ? lseek(fd, 0, SEEK_CUR) : 0;
     long size = stat_ok && S_ISREG(st.st_mode) && start >= 0 ? st.st_size - start : -1;
@@ -73,7 +83,7 @@ String read_file(const char* path, StringView head = {}) {
     if (size <= 0 || n < usize(size)) read_rest(fd, s, size > 0 ? size + long(head.size()) : size, path);
     if (!std_in) close(fd);
     if (std_in) Ftl::Track::uncacheable("the input is standard input");
-    else Ftl::Track::read(path, StringView(s).substr(head.size()));
+    else Ftl::Track::read(path, StringView(s).substr(head.size()), stamp);
     return s;
 }
 
@@ -104,17 +114,22 @@ bool read_small_file(const char* path, F&& space) {
     }
     usize want = known && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size < (1 << 20) ? usize(st.st_size) : 0, n = 0;
     if (want) {
+        String stamp = Ftl::Track::read_stamp(st);
         char* buf = space(want);
         for (long k; n < want && (k = read(fd, buf + n, want - n)) > 0;) n += usize(k);
-        if (n == want) Ftl::Track::read(path, StringView(buf, n));
+        if (n == want) Ftl::Track::read(path, StringView(buf, n), stamp);
     }
     close(fd);
     return want && n == want;
 }
 
-bool read_whole(const char* path, char* to, usize n) {
+bool read_whole(const char* path, char* to, usize n, String& stamp) {
     int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return false;
+    if (struct stat st; Ftl::Track::on()) {
+        if (fstat(fd, &st) != 0 || usize(st.st_size) != n) return close(fd), false;
+        stamp = Ftl::Track::read_stamp(st);
+    }
     usize got = n >= usize{4} << 20 && Ftl::jobs() > 1 && read_blocks(fd, to, n) ? n : 0;
     for (long k; got < n && (k = read(fd, to + got, n - got)) > 0;) got += usize(k);
     close(fd);
@@ -122,6 +137,9 @@ bool read_whole(const char* path, char* to, usize n) {
 }
 
 StringView read_included_file(const char* path, String& owned) {
+#if FTLC_CUDA
+    if (const Ftl::Own::File* f = Ftl::Own::file(path)) return StringView(f->text, f->size);
+#endif
     StringView got;
     if (read_small_file(path, [&](usize n) {
             char* buf = static_cast<char*>(Ftl::arena().alloc(n, 1));
@@ -136,11 +154,19 @@ StringView read_included_file(const char* path, String& owned) {
 String (*included_text_filter)(StringView) = nullptr;
 StringView read_included(const char* path, String& owned) {
     StringView s = read_included_file(path, owned);
+#if FTLC_CUDA
+    if (Ftl::Cuda::on() && !StringView(path).starts_with(Ftl::Cuda::embedded_root)) Ftl::Cuda::note_names(s);
+#endif
     if (included_text_filter) owned = included_text_filter(s), s = owned;
     return s;
 }
 
 String canonical_path(const String& path) {
+#if FTLC_CUDA
+    if (const Ftl::Cuda::EmbeddedFile* f = Ftl::Cuda::embedded_file(path))
+        return String(Ftl::Cuda::embedded_root) + f->name;
+    if (path.starts_with(Ftl::Cuda::embedded_root)) return path;
+#endif
     String s = Ftl::real_path(path.c_str());
     if (s.empty()) {
         Ftl::Track::canon(path, "-");
@@ -151,15 +177,27 @@ String canonical_path(const String& path) {
 }
 
 String file_id(const String& path, usize* size = nullptr, int at = -1, const char* rel = nullptr) {
-    Ftl::Track::probe(path);
+#if FTLC_CUDA
+    if (path.starts_with(Ftl::Own::root)) {
+        const Ftl::Own::File* f = Ftl::Own::file(path);
+        if (f && size) *size = f->size;
+        return f ? "own:" + String(f->name) : "";
+    }
+#endif
     struct stat st;
-    if (at == -2 || (at >= 0 ? fstatat(at, rel, &st, 0) : stat(path.c_str(), &st)) != 0 || S_ISDIR(st.st_mode))
-        return "";
+    bool found = at != -2 && (at >= 0 ? fstatat(at, rel, &st, 0) : stat(path.c_str(), &st)) == 0;
+    bool tracked = Ftl::Track::on();
+    String observed, id = found ? Ftl::Track::file_identity(st, tracked ? &observed : nullptr) : String();
+    if (tracked) Ftl::Track::add(Ftl::Track::File, path, std::move(observed));
+    if (id.empty()) return id;
     if (size && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size < (i64{1} << 31)) *size = usize(st.st_size);
-    return std::to_string(st.st_dev) + ':' + std::to_string(st.st_ino);
+    return id;
 }
 bool file_exists(const String& path) { return !file_id(path).empty(); }
 
+#if FTLC_CUDA
+#include "cuda/front/headers_at_first.h"
+#endif
 struct IncludeFiles {
     Vec<String> dirs;
     usize quote_dirs = 0;
@@ -197,6 +235,9 @@ struct IncludeFiles {
     bool absent(usize k, StringView name) {
         usize slash = name.find('/');
         if (slash == StringView::npos) return false;
+#if FTLC_CUDA
+        if (dirs[k].starts_with(Ftl::Own::root)) return false;
+#endif
         String a(name.substr(0, slash));
         auto [it, fresh] = subdirs.try_emplace(dirs[k] + "/" + a);
         if (fresh) {
@@ -207,19 +248,48 @@ struct IncludeFiles {
         }
         return !it->second;
     }
+#if FTLC_CUDA
+#include "cuda/front/include_files_members.h"
+#endif
     String resolve_include(StringView name, bool angle, const String& dir, int from = -1, int* at = nullptr) {
+#if FTLC_CUDA
+        if (name.substr(name.rfind('/') + 1).starts_with("curand")) Ftl::Cuda::has_curand = true;
+#endif
         String n(name);
         if (at) *at = -1;
         if (n.empty()) return "";
         if (n[0] == '/') return exists(n) ? n : "";
         if (!angle && from < 0)
+#if FTLC_CUDA
+            if (String path = dir + n; !beside_own(dir, n) && exists(path)) return path;
+        const bool library = Ftl::Cuda::from_nvidia(name);
+        Ftl::Cuda::groups_read |= Ftl::Cuda::library_group(name);
+#else
             if (String path = dir + n; exists(path)) return path;
+#endif
         bool skip = dirs.size() > 1 && !Ftl::Track::on();
+#if FTLC_CUDA
+        for (usize k = max(usize(max(from, 0)), angle ? quote_dirs : 0); k < dirs.size(); ++k) {
+            if (library && (installed(dirs[k]) || dirs[k].starts_with(Ftl::Cuda::embedded_root))) break;
+            if (skip && absent(k, n)) continue;
+            String path = dirs[k] + "/" + n;
+            if (!id_of(path, k, n.c_str()).empty() && !(installed(dirs[k]) && chosen_elsewhere(n))) {
+#else
         for (usize k = max(usize(max(from, 0)), angle ? quote_dirs : 0); k < dirs.size(); ++k)
             if (String path = dirs[k] + "/" + n; !(skip && absent(k, n)) && !id_of(path, k, n.c_str()).empty()) {
+#endif
                 if (at) *at = int(k);
                 return path;
             }
+#if FTLC_CUDA
+        }
+        if (skip && n.contains('/'))
+            for (const String& d : dirs) exists_cache.try_emplace(d + "/" + n);
+        if (n == "omp.h" && Ftl::OpenMP::supported)
+            if (String path = String(Ftl::OpenMP::headers) + n; exists(path)) return path;
+        if (library && Ftl::Cuda::lacks(name).empty())
+            if (String path = Ftl::Cuda::toolkit + "/include/" + n; exists(path)) return path;
+#endif
         return "";
     }
     struct Probe {
@@ -257,14 +327,30 @@ struct IncludeFiles {
             }
         });
         for (Probe& p : probes)
+#if FTLC_CUDA
+            if (p.done)
+                if (auto [it, fresh] = exists_cache.try_emplace(p.path, std::move(p.id));
+                    fresh && !it->second.empty()) {
+                    if (p.size) sizes.emplace(p.path, p.size);
+                    note_header(p.path);
+                }
+#else
             if (p.done && exists_cache.try_emplace(p.path, std::move(p.id)).second && p.size)
                 sizes.emplace(p.path, p.size);
+#endif
     }
     const String& id_of(const String& p, usize k = 0, const char* rel = nullptr) {
         auto [it, fresh] = exists_cache.try_emplace(p);
         if (fresh)
+#if FTLC_CUDA
+            if (usize n = 0; !(it->second = file_id(p, &n, rel ? dir_fd(k) : -1, rel)).empty()) {
+                if (n) sizes.emplace(p, n);
+                note_header(p);
+            }
+#else
             if (usize n = 0; !(it->second = file_id(p, &n, rel ? dir_fd(k) : -1, rel)).empty() && n)
                 sizes.emplace(p, n);
+#endif
         return it->second;
     }
     usize size_of(const String& p) const {
@@ -273,7 +359,7 @@ struct IncludeFiles {
     }
     bool exists(const String& p) { return !id_of(p).empty(); }
     String identity(const String& p) {
-        if (Ftl::Track::on()) return canonical(p);
+        if (Ftl::Track::on()) canonical(p);
         const String& id = id_of(p);
         return id.empty() ? p : id;
     }
@@ -376,6 +462,9 @@ struct IncludeText {
         return ln.find_first_of("\"'") == StringView::npos || (!ln.contains('/') && !ln.contains("R\""));
     }
     static String guard_of(StringView src, usize* open_line, usize* close_line, bool branch = false) {
+#if FTLC_CUDA
+        if (src.find("ifndef") == StringView::npos) return "";
+#endif
         String g;
         int d = 0, prefix_depth = 0, prefix_code = 0;
         bool in_comment = false, defined = false;
@@ -635,11 +724,21 @@ struct IncludePlan : Ftl::ProgramFiles {
         auto* p = static_cast<IncludePlan*>(self);
         return !p->search(f).resolve_include(name, angle, p->dir(f), p->next_from(f, next)).empty();
     }
+#if FTLC_CUDA
+    StringView scanned_text(u32 f) const {
+        const usize end = f + 1 < begin.size() ? begin[f + 1] : text_moved.size();
+        return text_moved.substr(begin[f], end - begin[f] - 3 - eol_added[f]);
+    }
+#endif
     static String read_guard_in(void* self, u32 f, bool* plain, bool* closing_rest) {
         auto* p = static_cast<IncludePlan*>(self);
         usize n = p->begin.size();
+#if FTLC_CUDA
+        StringView t = f < n ? p->scanned_text(f) : p->late_files[f - n].first;
+#else
         StringView t = f < n ? p->text_moved.substr(p->begin[f], (f + 1 < n ? p->begin[f + 1] : p->text_moved.size()) - p->begin[f] - 3 - p->eol_added[f])
                              : p->late_files[f - n].first;
+#endif
         for (u32 k = f < p->head_lines.size() ? p->head_lines[f] : 0; k > 0; --k) t.remove_prefix(t.find('\n') + 1);
         usize a = 0, b = 0;
         String g = IncludeText::guard_of(t, &a, &b);
@@ -690,6 +789,11 @@ struct IncludePlan : Ftl::ProgramFiles {
                 lines = twin < n ? p->first_line[twin + 1] - p->first_line[twin] - p->eol_added[twin]
                                  : (twin - n + 1 < p->late_files.size() ? p->late_files[twin - n + 1].second : p->next_line)
                         - p->late_files[twin - n].second;
+#if FTLC_CUDA
+            } else if (twin < n && Ftl::Cuda::embedded_file(found)) {
+                body = p->scanned_text(twin);
+                lines = p->first_line[twin + 1] - p->first_line[twin] - p->eol_added[twin];
+#endif
             } else {
                 String& owned = *p->late_owned.emplace_back(std::make_unique<String>());
                 body = read_included(found.c_str(), owned);
@@ -772,7 +876,13 @@ struct IncludePlan : Ftl::ProgramFiles {
         text = std::move(main);
         end_file();
         head_lines.push_back(u32(std::count(text.begin(), text.begin() + predefs, '\n')));
+#if FTLC_CUDA
+        bool named = scan();
+        leave_out_unnamed();
+        return named;
+#else
         return scan();
+#endif
     }
     bool build_units(const Vec<String>& targets, const Vec<Ftl::ProgramFiles::UnitFiles>& us,
                      const Vec<Pair<StringView, StringView>>& roots, const Vec<u32>& unit_search) {
@@ -789,6 +899,9 @@ struct IncludePlan : Ftl::ProgramFiles {
         }
         units = us;
         bool named = scan();
+#if FTLC_CUDA
+        leave_out_unnamed();
+#endif
         for (UnitFiles& u : units) u.main_line = first_line[u.root] + head_lines[u.root];
         if (share && !late_defs) blank_dead_groups();
         return named;
@@ -834,6 +947,12 @@ struct IncludePlan : Ftl::ProgramFiles {
             u32 line = first_line[f];
             bool odd_chars = Ftl::find_byte(text.data() + begin[f], text.data() + to, '\f', '\v', '%') < text.data() + to;
             for (usize a = begin[f]; a < to; ++line) {
+#if FTLC_CUDA
+                if (text[a] == '\n') {
+                    split = false, ++a;
+                    continue;
+                }
+#endif
                 const char* t = text.data();
                 if (!split) {
                     const char* q = t + a;
@@ -1105,6 +1224,9 @@ struct IncludePlan : Ftl::ProgramFiles {
         u32 lines = 0;
         bool open = false, done = false;
     };
+#if FTLC_CUDA
+#include "cuda/front/include_plan_members.h"
+#endif
     Vec<Marks> marks;
     static bool blank_char(char c) { return c == ' ' || c == '\t' || c == '\f' || c == '\v'; }
     static u32 first_bytes(StringView s) {
@@ -1225,6 +1347,9 @@ struct IncludePlan : Ftl::ProgramFiles {
         for (; f < end; ++f) {
             if (exchange(marks[f].done, true)) continue;
             StringView t = file_text(f);
+#if FTLC_CUDA
+            if (mark_pieces(t, paths[f], marks[f])) continue;
+#endif
             if (!threads) {
                 for (usize a = 0; a < t.size();) {
                     usize z = t.size() - a <= piece ? StringView::npos : t.find('\n', a + piece);
@@ -1312,12 +1437,31 @@ struct IncludePlan : Ftl::ProgramFiles {
         auto load = [&](u32 k) {
             const auto [f, size] = pending[k];
             char* to = text.data() + at[k];
-            if (!size || !read_whole(paths[f].c_str(), to, size)) return;
-            if (!seen.empty()) seen[k] = Ftl::Track::read_value(paths[f], StringView(to, size));
+#if FTLC_CUDA
+            const Ftl::Own::File* own = size ? Ftl::Own::file(paths[f]) : nullptr;
+            if (own) std::memcpy(to, own->text, size);
+            else {
+                String stamp;
+                if (!size || !read_whole(paths[f].c_str(), to, size, stamp)) return;
+                if (Ftl::Cuda::on()) Ftl::Cuda::note_names(StringView(to, size));
+                if (!seen.empty()) seen[k] = Ftl::Track::read_value(StringView(to, size), stamp);
+            }
+#else
+            String stamp;
+            if (!size || !read_whole(paths[f].c_str(), to, size, stamp)) return;
+            if (!seen.empty()) seen[k] = Ftl::Track::read_value(StringView(to, size), stamp);
+#endif
             if (size >= large && to[0] == '#' && to[1] == '!') return;
             got[k] = size;
             if (usize bom = bom_size(to, size)) std::memmove(to, to + bom, got[k] -= bom);
+#if FTLC_CUDA
+            if (size < large && !own) {
+                mark_directives(StringView(to, got[k]), 0, got[k], false, marks[f]);
+                marks[f].done = true;
+            }
+#else
             if (size < large) mark_directives(StringView(to, got[k]), 0, got[k], false, marks[f]), marks[f].done = true;
+#endif
             static constexpr char tail[3] = {'\n', '#', '\n'};
             std::memcpy(to + got[k], tail, sizeof tail);
         };
@@ -1327,7 +1471,12 @@ struct IncludePlan : Ftl::ProgramFiles {
         else
             for (u32 k : small) load(k);
         for (usize k = 0; k < seen.size(); ++k)
+#if FTLC_CUDA
+            if (got[k] && !seen[k].empty())
+                Ftl::Track::add(Ftl::Track::Read, paths[pending[k].file], std::move(seen[k]));
+#else
             if (got[k]) Ftl::Track::add(Ftl::Track::Read, paths[pending[k].file], std::move(seen[k]));
+#endif
         auto whole = [&](usize k) { return got[k] && got[k] == pending[k].size && text[at[k] + got[k] - 1] == '\n'; };
         usize k = 0;
         for (; k < n && whole(k); ++k) begin.push_back(at[k]), eol_added.push_back(false);

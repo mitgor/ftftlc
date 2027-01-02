@@ -1,8 +1,10 @@
 # FTFTLC
 
-**Faster Than Faster Than Light** is an experimental C23 and C++23 compiler fork of [FTLC 0.5.9](https://github.com/rysana-os/ftlc/tree/299d60406e75694077feeba827a2e2b1acdf859a). Its Raspberry Pi 5, Apple Silicon, Windows x64 and 32-bit code generation paths optimize packed data, variable-length fields, bounded byte comparisons and CRC loops.
+**Faster Than Faster Than Light** is an experimental C23 and C++23 compiler fork of [FTLC 0.6.2](https://github.com/rysana-os/ftlc/tree/af021ce8d042e0b0b31d5b407c3276de04aacd6b). Its Raspberry Pi 5, Apple Silicon, Windows x64 and 32-bit code generation paths optimize packed data, variable-length fields, bounded byte comparisons and CRC loops.
 
 [Download 0.4.0](https://github.com/mitgor/ftftlc/releases/tag/v0.4.0) · [Build](#build) · [Benchmark methods](benchmarks/README.md) · [Native results CSV](study/windows/results/native.csv) · [Cross-platform results](benchmarks/extended/results/suite.csv) · [Platform guides](#documentation)
+
+**Source update** · [FTLC 0.6.2 integration](docs/ftftlc.md#upstream-integration) brings new ARM64 vector operations, compiler fixes, cache improvements and bundled C++ libraries. The 0.4.0 downloads and published timings still describe earlier builds based on FTLC 0.5.9. The 0.6.2 checks cover correctness and generated code.
 
 ## Raspberry Pi 5
 
@@ -171,7 +173,7 @@ Apple counts are rounded medians of hardware instructions retired by a native wo
 
 [Release 0.4.0](https://github.com/mitgor/ftftlc/releases/tag/v0.4.0) includes the native compiler and ILP32 exporter for all four hosts. The macOS and Linux archives also include the Raspberry Pi 5 compiler. See the [release notes](docs/releases/0.4.0.md) for commands and platform requirements. Verify your download against `SHA256SUMS`. The drivers report the upstream-based version `0.5.9-ftftlc.4`.
 
-The build scripts fetch FTLC 0.5.9 if needed and verify the host bootstrap against [checksums.txt](checksums.txt). Use the script for your host from the checkout root. The optional second command compiles your own source.
+The build scripts fetch FTLC 0.6.2 if needed and verify the host bootstrap against [checksums.txt](checksums.txt). Use the script for your host from the checkout root. The optional second command compiles your own source.
 
 | Host | Build FTFTLC | Compile a C program |
 |---|---|---|

@@ -50,6 +50,10 @@ inline bool readonly_call(const Inst* i) {
         && i->ty != Ty::None;
 }
 
+#if FTLC_CUDA
+inline bool reads_shared(const Inst* i) { return is_asm(i, AsmOp::AtomicLoad) || (i->op == Op::Call && !pure_call(i)); }
+
+#endif
 inline bool grows_call(const Inst* i) { return i->op == Op::Call && i->callee && i->callee->grows; }
 
 inline bool div_may_trap(const Inst* i) {
@@ -68,7 +72,7 @@ inline bool rounds_by_mode(const Inst* i) {
 
 inline bool raises_fp_flag(const Inst* i) {
 #define FTL_RAISES(b) \
-    (b(Op::FToSI) | b(Op::FLt) | b(Op::FLe) | b(Op::FGt) | b(Op::FGe) | b(Op::FMin) | b(Op::FMax) | b(Op::FExt))
+    (b(Op::FToSI) | b(Op::FLt) | b(Op::FLe) | b(Op::FGt) | b(Op::FGe) | b(Op::FMin) | b(Op::FMax) | b(Op::FMinNum) | b(Op::FMaxNum) | b(Op::FExt))
     return rounds_by_mode(i) || op_in(i->op, FTL_RAISES(op_bit_lo), FTL_RAISES(op_bit_hi));
 #undef FTL_RAISES
 }
@@ -79,7 +83,7 @@ inline bool is_pure(Op op) {
     b(Op::Popcnt) | b(Op::Neg) | b(Op::Not) | b(Op::Eq) | b(Op::Ne) | b(Op::Slt) | b(Op::Sle) | b(Op::Sgt) | \
     b(Op::Sge) | b(Op::Ult) | b(Op::Ule) | b(Op::Ugt) | b(Op::Uge) | b(Op::FAdd) | b(Op::FSub) | b(Op::FMul) | \
     b(Op::FDiv) | b(Op::FNeg) | b(Op::FSqrt) | b(Op::FFma) | b(Op::FMin) | b(Op::FMax) | b(Op::FRound) | \
-    b(Op::FAbs) | b(Op::FCopySign) | b(Op::FEq) | b(Op::FNe) | b(Op::FLt) | b(Op::FLe) | b(Op::FGt) | \
+    b(Op::FAbs) | b(Op::FCopySign) | b(Op::FMinNum) | b(Op::FMaxNum) | b(Op::FEq) | b(Op::FNe) | b(Op::FLt) | b(Op::FLe) | b(Op::FGt) | \
     b(Op::FGe) | b(Op::SExt) | b(Op::ZExt) | b(Op::Trunc) | b(Op::SExt8) | b(Op::ZExt8) | b(Op::SExt16) | \
     b(Op::ZExt16) | b(Op::SIToF) | b(Op::UIToF) | b(Op::FToSI) | b(Op::FRound32) | b(Op::FExt) | \
     b(Op::FTrunc) | b(Op::Bitcast) | b(Op::GlobalAddr) | b(Op::StrAddr) | b(Op::Const) | b(Op::FConst) | \
@@ -279,6 +283,12 @@ inline i64 fold_int_unary(Op op, i64 x) {
 bool fold_int_binary(Op op, i64 x, i64 y, bool wide, i64& r) {
     u64 ux = wide ? u64(x) : u32(x), uy = wide ? u64(y) : u32(y);
     i64 sh = shift_count(y, wide ? 64 : 32);
+#if FTLC_CUDA
+    if (machine.shifts_all_out && u32(y) >= (wide ? 64u : 32u)) [[unlikely]] {
+        if (op == Op::Shl || op == Op::Shr) return r = 0, true;
+        if (op == Op::Sar) return r = x >> 63, true;
+    }
+#endif
     switch (op) {
         case Op::Add: r = i64(ux + uy); return true;
         case Op::Sub: r = i64(ux - uy); return true;
@@ -391,3 +401,7 @@ int implied_by_range(Op fop, i64 fk, bool fv, Op op, i64 k, bool wide) {
 
 }
 }
+#if FTLC_CUDA
+
+#include "cuda/ir/values.h"
+#endif

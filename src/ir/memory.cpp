@@ -273,7 +273,11 @@ bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
             auto sb = IRBuilder(f).collect(b, seq);
             bool vec = target_has_vec128_int && m->align() >= 16 && m->imm % m->align() == 0;
             Ty vt = m->align() == 64 ? Ty::V512 : m->align() == 32 ? Ty::V256 : Ty::V128;
+#if FTLC_CUDA
+            bool fl = !vec && !(!machine.any_alignment && m->align() < 4) && m->imm % 4 == 0 && m->imm <= 16
+#else
             bool fl = !vec && m->imm % 4 == 0 && m->imm <= 16
+#endif
                 && ((dst->op == Op::Alloca && floats[dst->id] == OnlyFloatAccess)
                    || (src->op == Op::Alloca && floats[src->id] == OnlyFloatAccess));
             struct Word {
@@ -282,6 +286,14 @@ bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
             };
             SmallVec<Word, 8> words;
             bool known = true;
+#if FTLC_CUDA
+            auto allowed = [&](const Inst* p, i64 off, i64 w) {
+                const Inst* l = local_base(p);
+                const bool in_place = l && (off + (p == l ? 0 : p->ops[1]->imm)) % w == 0;
+                if (l && l->imm >= 8) return in_place;
+                return w <= static_cast<i64>(m->align()) || (in_place && l->imm >= w);
+            };
+#endif
             for (i64 off = 0; off < m->imm;) {
                 i64 w = vec             ? m->align()
                     : fl                ? 4
@@ -295,6 +307,12 @@ bool expand_small_mem_copies(Function& f, bool fields_only, bool vectors_only) {
                     Ty st = field_access(src, off, m->imm);
                     if (ft == Ty::None || (st != Ty::None && ty_size(st) < ty_size(ft))) ft = st;
                     if (ft != Ty::None) w = ty_size(ft);
+#if FTLC_CUDA
+                    if (!machine.any_alignment && !(allowed(dst, off, w) && allowed(src, off, w))) {
+                        ft = Ty::None;
+                        while (w > 1 && !(allowed(dst, off, w) && allowed(src, off, w))) w >>= 1;
+                    }
+#endif
                     known &= ft != Ty::None;
                 }
                 words.push_back({off, w, ft});
@@ -524,10 +542,18 @@ static bool array_extent(const Inst* i, i64 at, i64& n) {
     if (s.bad[a->id] != LocalScan::bad_use) s.bad[a->id] = LocalScan::bounded_var_use;
 }
 static bool vector_sized(i64 size) { return size > 16 && size <= 512 && size % 8 == 0; }
+#if FTLC_CUDA
+static bool scan_all_local_accesses(Function& f, i64 min_size, LocalScan& s, bool vectors, i64 largest) {
+#else
 static bool scan_all_local_accesses(Function& f, i64 min_size, LocalScan& s, bool vectors) {
+#endif
     s.n = usize(f.next_id);
     for (Inst* i : f.blocks[0]->insts)
+#if FTLC_CUDA
+        if (i->op == Op::Alloca && ((i->imm >= min_size && i->imm <= largest) || vector_sized(i->imm)))
+#else
         if (i->op == Op::Alloca && ((i->imm >= min_size && i->imm <= split_local_max) || vector_sized(i->imm)))
+#endif
             s.allocas.push_back(i);
     if (s.allocas.empty()) return false;
     s.slot.assign(s.n, nullptr);
@@ -563,7 +589,11 @@ static bool scan_all_local_accesses(Function& f, i64 min_size, LocalScan& s, boo
         u8& b = s.bad[a->id];
         if (b == LocalScan::vector_use && vectors && vector_sized(a->imm)) {
             b = LocalScan::vector_local;
+#if FTLC_CUDA
+        } else if (a->imm > largest) {
+#else
         } else if (a->imm > split_local_max) {
+#endif
             b = 1;
         } else if (b) {
             b = (b & LocalScan::bad_use) || !(b & LocalScan::bounded_var_use) ? LocalScan::bad_use
@@ -823,16 +853,32 @@ static bool split_scalar_allocas_scanned(Function& f, LocalScan& sc) {
 }
 
 static Inst* or_part(Inst* v, i32 at, i32 bits) {
+#if FTLC_CUDA
+    Inst* parts[8];
+#else
     Inst* parts[4];
+#endif
     usize n = 0;
+#if FTLC_CUDA
+    Inst* stack[8] = {v};
+#else
     Inst* stack[4] = {v};
+#endif
     usize ns = 1;
     while (ns) {
         Inst* x = stack[--ns];
+#if FTLC_CUDA
+        if (x->op == Op::Or && ns + 2 <= 8) {
+#else
         if (x->op == Op::Or && ns + 2 <= 4) {
+#endif
             stack[ns++] = x->ops[0];
             stack[ns++] = x->ops[1];
+#if FTLC_CUDA
+        } else if (n < 8) {
+#else
         } else if (n < 4) {
+#endif
             parts[n++] = x;
         } else {
             return nullptr;
@@ -896,7 +942,11 @@ static bool widen_slices(Vec<const LocalScan::Access*>& as, UnorderedMap<Inst*, 
     return true;
 }
 
+#if FTLC_CUDA
+static bool split_mixed_width_accesses(Function& f, LocalScan& sc, bool small, bool every, bool& widened) {
+#else
 static bool split_mixed_width_accesses(Function& f, LocalScan& sc, bool small, bool& widened) {
+#endif
     widened = false;
     if (sc.allocas.empty()) return false;
     using Access = LocalScan::Access;
@@ -911,8 +961,13 @@ static bool split_mixed_width_accesses(Function& f, LocalScan& sc, bool small, b
     struct Split {
         Inst* a = nullptr;
         i32 np = 0;
+#if FTLC_CUDA
+        i32 bounds[9] = {};
+        u8 sign[8] = {};
+#else
         i32 bounds[5] = {};
         u8 sign[4] = {};
+#endif
     };
     UnorderedMap<Inst*, Split> todo;
     Vec<Pair<Inst*, bool>> narrow_stores;
@@ -941,7 +996,11 @@ static bool split_mixed_width_accesses(Function& f, LocalScan& sc, bool small, b
             for (const Access& x : as) sorted.push_back(&x);
             if (widen_slices(sorted, widen)) continue;
         }
+#if FTLC_CUDA
+        if (a->imm < 5 || as.size() > (every ? 8192 : 256)) continue;
+#else
         if (a->imm < 5 || as.size() > 256) continue;
+#endif
         cuts.clear();
         for (const Access& x : as) {
             cuts.push_back(x.at);
@@ -979,8 +1038,16 @@ static bool split_mixed_width_accesses(Function& f, LocalScan& sc, bool small, b
             if (np == 1) continue;
             any_multi = true;
             Inst* i = x.i;
+#if !FTLC_CUDA
             ok &= np <= 2 || (np <= 4 && i->op == Op::Store && (i->ops[1]->is_const() || i->ops[1]->op == Op::Or));
+#endif
+#if FTLC_CUDA
+            const bool joined = i->op == Op::Store && (i->ops[1]->is_const() || i->ops[1]->op == Op::Or);
+            ok &= np <= 2 || every || (np <= 4 && joined);
+            if (i->op == Op::Load && !wide_load && !every)
+#else
             if (i->op == Op::Load && !wide_load)
+#endif
                 for (const Access& y : as)
                     wide_load |= y.i->op == Op::Store && y.size < x.size && y.at < x.at + x.size && x.at < y.at + y.size;
             if (i->op == Op::Store) {
@@ -995,8 +1062,15 @@ static bool split_mixed_width_accesses(Function& f, LocalScan& sc, bool small, b
                     || (i->mem == Ty::I32 && i->ty == Ty::I64) || (i->mem == Ty::I16 && i->ty == Ty::I32 && !i->mem_signed && !stored16_contains(i));
             }
         }
+#if !FTLC_CUDA
         for (usize p = 0; p < cuts.size(); ++p) ok &= !(in_multi[p] && non_int[p]);
+#endif
+#if FTLC_CUDA
+        for (usize p = 0; p < cuts.size(); ++p) ok &= every || !(in_multi[p] && non_int[p]);
+        if (!ok || !any_multi || !(wide_load || joined_stores || every)) continue;
+#else
         if (!ok || !any_multi || !(wide_load || joined_stores)) continue;
+#endif
         for (const Access& x : as) {
             i32 first = 0, np = pieces(x, first);
             if (np == 1 && x.i->op == Op::Store && x.size < 4 && in_multi[first]
@@ -1117,7 +1191,11 @@ static bool split_mixed_width_accesses(Function& f, LocalScan& sc, bool small, b
     return true;
 }
 
+#if FTLC_CUDA
+static bool cut_copy_chains(Function& f, LocalScan& sc, bool every) {
+#else
 static bool cut_copy_chains(Function& f, LocalScan& sc) {
+#endif
     {
         UnorderedMap<i32, Vec<Pair<i32, i32>>> ranges;
         for (const LocalScan::Access& x : sc.acc)
@@ -1195,13 +1273,26 @@ static bool cut_copy_chains(Function& f, LocalScan& sc) {
             for (i32 x : cuts[c.a->id])
                 if (x > c.at && x < c.at + c.size) bd.push_back(x - c.at);
             sort_unique(bd);
+#if FTLC_CUDA
+            for (usize k = 0; every && k + 1 < bd.size(); ++k) {
+                i32 lo = bd[k], w = bd[k + 1] - lo;
+                if ((w & (w - 1)) == 0) continue;
+                i32 step = lo & 1 ? 1 : lo & 2 ? 2 : 4;
+                while (step >= w) step >>= 1;
+                bd.insert(bd.begin() + static_cast<isize>(k) + 1, lo + step);
+            }
+#endif
             bool ok = bd.size() > 2, narrow = false;
             for (usize k = 0; k + 1 < bd.size(); ++k) {
                 i32 w = bd[k + 1] - bd[k];
                 ok &= w == 1 || w == 2 || w == 4;
                 narrow |= w < 4;
             }
+#if FTLC_CUDA
+            if (!ok || !(narrow || every)) continue;
+#else
             if (!ok || !narrow) continue;
+#endif
             moved.insert(c.ld), moved.insert(c.st);
             keep(m, c);
         }
@@ -1268,11 +1359,23 @@ static bool cut_copy_chains(Function& f, LocalScan& sc) {
     return true;
 }
 
+#if FTLC_CUDA
+static bool split_mixed_then_scalar(Function& f, LocalScan& sc, bool small, bool every) {
+#else
 static bool split_mixed_then_scalar(Function& f, LocalScan& sc, bool small) {
+#endif
     bool widened = false;
+#if FTLC_CUDA
+    if (!small) cut_copy_chains(f, sc, every);
+#else
     if (!small) cut_copy_chains(f, sc);
+#endif
     sc.update(f);
+#if FTLC_CUDA
+    split_mixed_width_accesses(f, sc, small, every, widened);
+#else
     split_mixed_width_accesses(f, sc, small, widened);
+#endif
     sc.update(f);
     if (!small)
         for (Inst* a : sc.allocas)
@@ -1291,7 +1394,11 @@ bool sroa(Function& f, Sroa how) {
     }
     bool split = false;
     LocalScan sc;
+#if FTLC_CUDA
+    bool scanned = scan_all_local_accesses(f, 2, sc, how.vectors, how.largest);
+#else
     bool scanned = scan_all_local_accesses(f, 2, sc, how.vectors);
+#endif
     if (scanned)
         erase_if(sc.acc, [&](const LocalScan::Access& x) {
             return is_ivec_ty(x.i->mem) && sc.bad[x.a->id] != LocalScan::vector_local;
@@ -1311,9 +1418,120 @@ bool sroa(Function& f, Sroa how) {
         if (how.fields && !how.small)
             for (Inst* a : sc.allocas)
                 if (a->imm < 5) sc.bad[a->id] = LocalScan::bad_use;
+#if FTLC_CUDA
+        split |= how.fields ? split_scalar_allocas_scanned(f, sc)
+                            : split_mixed_then_scalar(f, sc, how.small, how.copies);
+#else
         split |= how.fields ? split_scalar_allocas_scanned(f, sc) : split_mixed_then_scalar(f, sc, how.small);
+#endif
     }
     return (split || how.promote) && promote_allocas(f);
+}
+
+bool widen_local_fields(Function& f) {
+    auto word = [](const Inst* i) { return i->op == Op::Alloca && (i->imm == 4 || i->imm == 8); };
+    if (none_of(f.blocks[0]->insts, word)) return false;
+    auto narrow = [&](const Inst* i) {
+        if (i->op != Op::Store || !is_int_ty(i->mem)) return false;
+        const Inst* a = i->ops[0];
+        while (a->op == Op::Add && a->ops[1]->is_const()) a = a->ops[0];
+        return word(a) && i64(ty_size(i->mem)) < a->imm;
+    };
+    if (none_of(f.blocks, [&](const Block* b) { return any_of(b->insts, narrow); })) return false;
+    LocalScan sc;
+#if FTLC_CUDA
+    if (!scan_all_local_accesses(f, 4, sc, false, split_local_max)) return false;
+#else
+    if (!scan_all_local_accesses(f, 4, sc, false)) return false;
+#endif
+    enum : u8 { full_load = 1, narrow_store = 2, refused = 4 };
+    Vec<u8> seen(sc.n, 0);
+    for (const LocalScan::Access& x : sc.acc) {
+        u8& s = seen[x.a->id];
+        if (sc.bad[x.a->id] || (x.a->imm != 4 && x.a->imm != 8) || !is_int_ty(x.i->mem)) s |= refused;
+        else if (x.i->op == Op::Load && x.size == x.a->imm) s |= full_load;
+        else if (x.i->op == Op::Store && x.size < x.a->imm) s |= narrow_store;
+    }
+    auto widens = [&](const Inst* a) { return a && seen[a->id] == (full_load | narrow_store); };
+    if (none_of(sc.allocas, widens)) return false;
+    struct Field {
+        i32 at, size;
+        Inst* v;
+    };
+    UnorderedMap<Inst*, Vec<Field>> fields;
+    Vec<Inst*> written, out;
+    Replacer rp(f);
+    for (Block* b : f.blocks) {
+        auto local = [&](const Inst* i) {
+            if ((i->op != Op::Load && i->op != Op::Store) || usize(i->ops[0]->id) >= sc.n) return static_cast<Inst*>(nullptr);
+            Inst* a = sc.slot[i->ops[0]->id];
+            return widens(a) ? a : nullptr;
+        };
+        if (none_of(b->insts, local)) continue;
+        out.clear();
+        auto ob = IRBuilder(f).collect(b, out);
+        auto extended = [&](Inst* v, i32 size, bool sign, Ty ty) {
+            if (v->ty == Ty::I64 && size < 8) v = ob.make(Op::Trunc, Ty::I32, {v});
+            if (size == 1) v = ob.make(sign ? Op::SExt8 : Op::ZExt8, Ty::I32, {v});
+            if (size == 2) v = ob.make(sign ? Op::SExt16 : Op::ZExt16, Ty::I32, {v});
+            return v->ty != ty ? ob.make(sign ? Op::SExt : Op::ZExt, ty, {v}) : v;
+        };
+        auto flush = [&](Inst* a) {
+            Vec<Field>& fs = fields[a];
+            if (fs.empty()) return;
+            Ty w = a->imm == 8 ? Ty::I64 : Ty::I32;
+            u64 kept = a->imm == 8 ? ~0ull : UINT32_MAX;
+            Inst* sum = nullptr;
+            auto join = [&](Inst* v) { sum = sum ? ob.make(Op::Or, w, {sum, v}) : v; };
+            for (const Field& x : fs) {
+                kept &= ~(((1ull << (8 * x.size)) - 1) << (8 * x.at));
+                Inst* v = extended(x.v, x.size, false, w);
+                join(x.at ? ob.make(Op::Shl, w, {v, ob.constant(w, 8 * x.at)}) : v);
+            }
+            if (kept) join(ob.make(Op::And, w, {ob.load(w, w, a), ob.constant(w, i64(kept))}));
+            ob.store(w, a, sum);
+            fs.clear();
+        };
+        for (Inst* i : b->insts) {
+            Inst* a = local(i);
+            if (is_terminator(i->op))
+                for (Inst* x : written) flush(x);
+            if (!a) {
+                out.push_back(i);
+                continue;
+            }
+            Vec<Field>& fs = fields[a];
+            i32 at = i32(sc.off[i->ops[0]->id]), size = i32(ty_size(i->mem));
+            auto same = [&](const Field& x) { return x.at == at && x.size == size; };
+            auto overlaps = [&](const Field& x) { return x.at < at + size && at < x.at + x.size; };
+            if (i->op == Op::Store) {
+                if (size == a->imm) {
+                    fs.clear();
+                    if (size == 4) set_operand(i, 1, extended(i->ops[1], size, false, Ty::I32));
+                    out.push_back(i);
+                    continue;
+                }
+                erase_if(fs, [&](const Field& x) { return x.at >= at && x.at + x.size <= at + size; });
+                if (any_of(fs, overlaps)) flush(a);
+                if (!contains(written, a)) written.push_back(a);
+                fs.push_back({at, size, i->ops[1]});
+                continue;
+            }
+            auto hit = std::find_if(fs.begin(), fs.end(), same);
+            Inst* v = hit != fs.end() ? hit->v : nullptr;
+            if (!v) {
+                if (any_of(fs, overlaps)) flush(a);
+                Ty w = a->imm == 8 ? Ty::I64 : Ty::I32;
+                v = ob.load(w, w, a);
+                if (at) v = ob.make(Op::Shr, w, {v, ob.constant(w, 8 * at)});
+            }
+            rp.set(i, extended(v, size, i->mem_signed, i->ty));
+        }
+        b->set_insts(std::move(out));
+        written.clear();
+    }
+    rp.apply(f);
+    return promote_allocas(f);
 }
 
 static bool local_slot(const Inst* a, Ty mem) {
@@ -1321,7 +1539,8 @@ static bool local_slot(const Inst* a, Ty mem) {
     return a->op == Op::Add && a->ops[0]->op == Op::Alloca && a->ops[1]->is_const()
         && within(a->ops[1]->imm, ty_size(mem), 0, a->ops[0]->imm);
 }
-static bool loadable_at(Inst* a, Ty mem, Ty ty, Block* b, usize pos, Inst** known = nullptr) {
+enum class Narrow : u8 { None, Signed, Unsigned };
+static bool loadable_at(Inst* a, Ty mem, Ty ty, Narrow narrow, Block* b, usize pos, Inst** known = nullptr) {
     bool clobbered = false;
     if (known) *known = nullptr;
     for (int d = 0; d < 4 && b; ++d) {
@@ -1331,7 +1550,9 @@ static bool loadable_at(Inst* a, Ty mem, Ty ty, Block* b, usize pos, Inst** know
                 return local_slot(a, mem);
             if ((i->op == Op::Load || i->op == Op::Store) && i->ops[0] == a && i->mem == mem) {
                 Inst* v = i->op == Op::Load ? i : i->ops[1];
-                if (known && !clobbered && v->ty == ty && (mem == ty || (mem == Ty::F32 && is_float_exact(v))))
+                if (known && !clobbered && v->ty == ty
+                    && (mem == ty || (mem == Ty::F32 && is_float_exact(v))
+                        || (i->op == Op::Load && narrow == (i->mem_signed ? Narrow::Signed : Narrow::Unsigned))))
                     *known = v;
                 return true;
             }
@@ -1344,26 +1565,26 @@ static bool loadable_at(Inst* a, Ty mem, Ty ty, Block* b, usize pos, Inst** know
     }
     return local_slot(a, mem);
 }
-static bool loadable_choice(Inst* a, Ty mem, Ty ty, Block* b, usize pos, int depth = 0) {
+static bool loadable_choice(Inst* a, Ty mem, Ty ty, Narrow narrow, Block* b, usize pos, int depth = 0) {
     if (a->op == Op::Select && depth < 3 && (ty == Ty::I32 || ty == Ty::I64 || ty == Ty::F64))
-        return loadable_choice(a->ops[1], mem, ty, b, pos, depth + 1)
-            && loadable_choice(a->ops[2], mem, ty, b, pos, depth + 1);
+        return loadable_choice(a->ops[1], mem, ty, narrow, b, pos, depth + 1)
+            && loadable_choice(a->ops[2], mem, ty, narrow, b, pos, depth + 1);
     Inst* known;
-    return local_slot(a, mem) || (loadable_at(a, mem, ty, b, pos, &known) && known);
+    return local_slot(a, mem) || (loadable_at(a, mem, ty, narrow, b, pos, &known) && known);
 }
-static Inst* load_choice(Function& f, Ty ty, Ty mem, bool msigned, u8 tb, Inst* a, Block* b, usize& pos) {
+static Inst* load_choice(Function& f, Ty ty, Ty mem, bool msigned, Narrow narrow, u8 tb, Inst* a, Block* b, usize& pos) {
     auto ib = IRBuilder(f).at(b, pos);
     if (a->op != Op::Select) {
         Inst* v;
-        if (loadable_at(a, mem, ty, b, pos, &v) && v) return v;
+        if (loadable_at(a, mem, ty, narrow, b, pos, &v) && v) return v;
         v = ib.load(ty, mem, a, msigned);
         v->tbaa = tb;
         return v;
     }
     Inst* c = a->ops[0];
     if (ty == Ty::F64) {
-        Inst* x = load_choice(f, ty, mem, msigned, tb, a->ops[1], b, pos);
-        Inst* y = load_choice(f, ty, mem, msigned, tb, a->ops[2], b, pos);
+        Inst* x = load_choice(f, ty, mem, msigned, narrow, tb, a->ops[1], b, pos);
+        Inst* y = load_choice(f, ty, mem, msigned, narrow, tb, a->ops[2], b, pos);
         if ((c->op == Op::FLt || c->op == Op::FGt)
             && ((c->ops[0] == x && c->ops[1] == y) || (c->ops[0] == y && c->ops[1] == x))) {
             bool lt = c->op == Op::FLt;
@@ -1373,8 +1594,8 @@ static Inst* load_choice(Function& f, Ty ty, Ty mem, bool msigned, u8 tb, Inst* 
             ib.make(Op::Select, Ty::I64, {c, ib.make(Op::Bitcast, Ty::I64, {x}), ib.make(Op::Bitcast, Ty::I64, {y})});
         return ib.make(Op::Bitcast, Ty::F64, {bits});
     }
-    Inst* x = load_choice(f, ty, mem, msigned, tb, a->ops[1], b, pos);
-    Inst* y = load_choice(f, ty, mem, msigned, tb, a->ops[2], b, pos);
+    Inst* x = load_choice(f, ty, mem, msigned, narrow, tb, a->ops[1], b, pos);
+    Inst* y = load_choice(f, ty, mem, msigned, narrow, tb, a->ops[2], b, pos);
     return ib.make(Op::Select, ty, {c, x, y});
 }
 
@@ -1384,10 +1605,11 @@ bool load_through_alloca_phis(Function& f) {
     for (Block* b : f.blocks) {
         for (usize k = 0; k < b->insts.size(); ++k) {
             Inst* i = b->insts[k];
-            if (i->op != Op::Load || i->ops[0]->op != Op::Select || !loadable_choice(i->ops[0], i->mem, i->ty, b, k))
-                continue;
+            if (i->op != Op::Load || i->ops[0]->op != Op::Select) continue;
+            Narrow narrow = i->mem_signed ? Narrow::Signed : Narrow::Unsigned;
+            if (!loadable_choice(i->ops[0], i->mem, i->ty, narrow, b, k)) continue;
             usize at = k;
-            Inst* v = load_choice(f, i->ty, i->mem, i->mem_signed, i->tbaa, i->ops[0], b, at);
+            Inst* v = load_choice(f, i->ty, i->mem, i->mem_signed, narrow, i->tbaa, i->ops[0], b, at);
             k = at;
             rp.set(i, v);
             kill(i);
@@ -1406,7 +1628,8 @@ bool load_through_alloca_phis(Function& f) {
             ok = ok && (off == 0 || all_allocas);
             for (usize e = 0; ok && !all_allocas && e < p->ops.size(); ++e) {
                 Block* pred = b->preds[e];
-                ok = !pred->insts.empty() && loadable_choice(p->ops[e], i->mem, i->ty, pred, pred->insts.size() - 1);
+                ok = !pred->insts.empty()
+                  && loadable_choice(p->ops[e], i->mem, i->ty, Narrow::None, pred, pred->insts.size() - 1);
             }
             if (!ok) continue;
             Vec<Inst*> loads;
@@ -1415,7 +1638,7 @@ bool load_through_alloca_phis(Function& f) {
                 usize at = pred->insts.size() - 1;
                 Inst* a = p->ops[e];
                 if (off) a = IRBuilder(f).at(pred, at).offset(a, off);
-                loads.push_back(load_choice(f, i->ty, i->mem, i->mem_signed, i->tbaa, a, pred, at));
+                loads.push_back(load_choice(f, i->ty, i->mem, i->mem_signed, Narrow::None, i->tbaa, a, pred, at));
             }
             i->op = Op::Phi;
             set_operands(i, loads.begin(), loads.end());
@@ -1602,16 +1825,17 @@ static void join_fwd_make_phi(Block* b, usize k, const Vec<Inst*>& vals) {
     bool back_edge_stores = false, missing = false;
     for (Block* p : b->preds) {
         Inst* v = join_fwd_value_at_end(t, p, b, l, at);
-        if (!v && (!header || p->rpo >= b->rpo || p->succs.size() != 1)) return false;
+        if (!v && (p->rpo >= b->rpo || p->succs.size() != 1)) return false;
+        if (!v && !header && (missing || arch_info.arch != Arch::A64)) return false;
         back_edge_stores |= v && p->rpo >= b->rpo && v->op != Op::Load
             && none_of(t.made, [v](auto& m) { return m.phi == v; });
         missing |= !v;
         vals.push_back(v);
     }
-    if (missing && (!back_edge_stores || join_fwd_traps_before(b, k))) return false;
+    if (missing && ((header && !back_edge_stores) || join_fwd_traps_before(b, k))) return false;
     if (!header)
         for (const Inst* v : vals) {
-            if (v->op != Op::Load || !v->block) continue;
+            if (!v || v->op != Op::Load || !v->block) continue;
             if (b->rpo - v->block->rpo > 64) return false;
             for (i32 r = v->block->rpo; r < b->rpo; ++r) {
                 const Block* x = f.blocks[r];

@@ -17,6 +17,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <queue>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -129,7 +130,12 @@ It lower_bound_from(It it, It end, const T& v, Less less) {
 
 template <typename T, u32 N>
 class SmallVec {
+#if FTLC_CUDA
+    static_assert(std::is_trivially_copy_constructible_v<T> && std::is_trivially_destructible_v<T>,
+                  "SmallVec: elements that memcpy can copy");
+#else
     static_assert(std::is_trivially_copyable_v<T>, "SmallVec: trivially copyable elements");
+#endif
 
    public:
     using value_type = T;

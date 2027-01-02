@@ -20,23 +20,36 @@ constexpr u32 neon_gt = 6, neon_ge = 7, neon_eq = 17, neon_halving_add = 0, neon
 
 [[nodiscard]] constexpr i64 neon_vop_pair_sums(bool uns, int lane) { return neon_vop(uns, lane, 6) | 3 << vop_map_shift; }
 [[nodiscard]] constexpr i64 neon_vop_misc(bool uns, int lane, u32 opc) { return neon_vop(uns, lane, opc) | 3 << vop_map_shift; }
-[[nodiscard]] constexpr i64 neon_byte_dot(bool uns) { return neon_vop_misc(uns, 2, 24); }
+// The prefix field is unused for NEON. Reserve one bit for FTFTLC's
+// forms so upstream misc operations (e.g. FCVTL and SDOT) stay distinct.
+constexpr i64 neon_ftftlc = i64{1} << vop_prefix_shift;
+[[nodiscard]] constexpr i64 neon_byte_dot(bool uns) { return neon_ftftlc | neon_vop_misc(uns, 2, 24); }
 // Unsigned widening products and rounded narrowing of eight halfwords.
 // In these forms the flag picks the upper half of the byte vector.
-constexpr i64 neon_umull(bool high) { return neon_vop_misc(high, 0, 26); }
-constexpr i64 neon_umlal(bool high) { return neon_vop_misc(high, 0, 27); }
-constexpr i64 neon_tbl1 = neon_vop_misc(false, 0, 30);
-constexpr i64 neon_tbl2 = neon_vop_misc(false, 0, 31);
-constexpr i64 neon_urshr8 = neon_vop_misc(true, 1, 28);
-constexpr i64 neon_raddhn(bool high) { return neon_vop_misc(high, 0, 29); }
-constexpr i64 neon_sum_words = neon_vop_misc(false, 2, 25);
+constexpr i64 neon_umull(bool high) { return neon_ftftlc | neon_vop_misc(high, 0, 26); }
+constexpr i64 neon_umlal(bool high) { return neon_ftftlc | neon_vop_misc(high, 0, 27); }
+constexpr i64 neon_tbl1 = neon_ftftlc | neon_vop_misc(false, 0, 30);
+constexpr i64 neon_tbl2 = neon_ftftlc | neon_vop_misc(false, 0, 31);
+constexpr i64 neon_urshr8 = neon_ftftlc | neon_vop_misc(true, 1, 28);
+constexpr i64 neon_raddhn(bool high) { return neon_ftftlc | neon_vop_misc(high, 0, 29); }
+constexpr i64 neon_sum_words = neon_ftftlc | neon_vop_misc(false, 2, 25);
 [[nodiscard]] constexpr i64 neon_word_product(bool accumulate, int index) {
-    return neon_vop_misc(false, 2, accumulate ? 15 : 14) | i64(index) << vop_imm_shift;
+    return neon_ftftlc | neon_vop_misc(false, 2, accumulate ? 15 : 14) | i64(index) << vop_imm_shift;
 }
 [[nodiscard]] constexpr i64 neon_vop_shift(bool left, bool uns, int lane) { return neon_vop_misc(left || uns, lane, left ? 8 : 9); }
 [[nodiscard]] constexpr i64 neon_vop_dup_lane(int lane, i64 at) { return neon_vop_misc(false, lane, 10) | at << vop_imm_shift; }
+[[nodiscard]] constexpr i64 neon_vop_shift_narrow(int lane, i64 k) { return neon_vop_misc(false, lane, 14) | k << vop_imm_shift; }
 [[nodiscard]] constexpr i64 neon_vop_reverse(int lane, bool in64) { return neon_vop_misc(false, lane, in64 ? 11 : 12); }
 [[nodiscard]] constexpr i64 neon_vop_permute(int lane, u32 opc) { return neon_vop_misc(false, lane, 16 + opc); }
+[[nodiscard]] constexpr i64 neon_vop_widen_float(bool high) { return neon_vop_misc(high, 2, 24); }
+[[nodiscard]] constexpr i64 neon_vop_float_compare(int lane, bool ge, bool eq) { return neon_vop_misc(false, lane, eq ? 28 : ge ? 27 : 26); }
+[[nodiscard]] constexpr i64 neon_vmem_fields(i64 n, int lane, i64 field = 0) { return n << 8 | lane << 4 | field; }
+constexpr i64 neon_vop_narrow_floats = neon_vop_misc(false, 3, 25), neon_vop_f32_to_i32 = neon_vop_misc(false, 2, 29);
+[[nodiscard]] constexpr i64 neon_vop_from_int(bool uns, int lane) { return neon_vop_misc(uns, lane, 7); }
+constexpr i64 neon_vop_aese = neon_vop_misc(false, 0, 30), neon_vop_aesmc = neon_vop_misc(false, 1, 30),
+              neon_vop_sha256su0 = neon_vop_misc(false, 2, 30), neon_vop_pmull = neon_vop_misc(false, 3, 31),
+              neon_vop_pmull2 = neon_vop_misc(true, 3, 31), neon_vop_sha256h = neon_vop_misc(false, 0, 15),
+              neon_vop_sha256h2 = neon_vop_misc(false, 1, 15), neon_vop_sha256su1 = neon_vop_misc(false, 2, 15);
 constexpr i64 neon_vop_from_i64 = neon_vop(false, 3, 7) | 3 << vop_map_shift;
 [[nodiscard]] constexpr i64 neon_vop_across(bool uns, bool most, int lane) { return neon_vop(uns, lane, most ? 4 : 5) | 3 << vop_map_shift; }
 

@@ -400,12 +400,6 @@ template <class T> requires(is_integral_v<T> && !is_same_v<T, bool>) inline to_c
 }
 inline to_chars_result __ftl_od_tc_short(char* f, char* l, double v, bool isf) {
   char buf[40];
-  if (l - f >= 40) {
-    to_chars_result r;
-    r.ptr = f + (isf ? __ftl_shortest_f32(v, 0, f) : __ftl_shortest_f64(v, 0, f));
-    r.ec = errc();
-    return r;
-  }
   return __ftl_tc_put(f, l, buf, isf ? __ftl_shortest_f32(v, 0, buf) : __ftl_shortest_f64(v, 0, buf));
 }
 inline to_chars_result to_chars(char* f, char* l, double v) { return __ftl_od_tc_short(f, l, v, false); }
@@ -779,11 +773,19 @@ template <class It, class D> constexpr void advance(It& a, D d) {
       for (; n < 0; n++) --a;
   }
 }
+//@cuda
+template <class It> requires requires(It i) { *i; ++i; } constexpr It next(It a, typename __ftl_itd<It>::type n = 1) {
+//@else
 template <class It> constexpr It next(It a, typename __ftl_itd<It>::type n = 1) {
+//@end-cuda
   std::advance(a, n);
   return a;
 }
+//@cuda
+template <class It> requires requires(It i) { *i; ++i; } constexpr It prev(It a, typename __ftl_itd<It>::type n = 1) {
+//@else
 template <class It> constexpr It prev(It a, typename __ftl_itd<It>::type n = 1) {
+//@end-cuda
   std::advance(a, -n);
   return a;
 }

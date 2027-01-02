@@ -101,13 +101,20 @@ double round(double x) {
 static double __ftl_fma_soft(double a, double b, double c);
 static double __ftl_fmod_bits(double x, double y);
 double fmod(double x, double y) {
-  if (__builtin_ftl_isa() & 512) {
+#if defined(__aarch64__)
+#define __FTL_FMOD_FUSED 1
+#define __FTL_FMOD_WHOLE(q) trunc(q)
+#else
+#define __FTL_FMOD_FUSED __builtin_ftl_isa() & 512
+#define __FTL_FMOD_WHOLE(q) (double)(long)q
+#endif
+  if (__FTL_FMOD_FUSED) {
     unsigned long bx = *(unsigned long*)&x << 1, by = *(unsigned long*)&y << 1;
     if (__builtin_expect(by - (1UL << 53) < 0xffcUL << 52 && bx < 0xffeUL << 52, 1)) {
       if (bx < by) return x;
       if (__builtin_expect((bx >> 53) - (by >> 53) <= 50, 1)) {
         double ax = fabs(x), ay = fabs(y), q = ax / ay;
-        double r = __builtin_ftl_fma(-(double)(long)q, ay, ax);
+        double r = __builtin_ftl_fma(-__FTL_FMOD_WHOLE(q), ay, ax);
         if (r < 0) r += ay;
         return copysign(r, x);
       }
@@ -279,8 +286,15 @@ double fabs(double x) {
   unsigned long u = *(unsigned long*)&x & 0x7fffffffffffffffUL;
   return *(double*)&u;
 }
+#ifdef __aarch64__
+double __builtin_ftl_fminnum(double, double);
+double __builtin_ftl_fmaxnum(double, double);
+double fmax(double x, double y) { return __builtin_ftl_fmaxnum(x, y); }
+double fmin(double x, double y) { return __builtin_ftl_fminnum(x, y); }
+#else
 double fmax(double x, double y) { return y != y || (x == x && x > y) ? x : y; }
 double fmin(double x, double y) { return y != y || (x == x && x < y) ? x : y; }
+#endif
 int printf(const char* f, ...) {
   va_list ap;
   va_start(ap, f);
@@ -295,13 +309,23 @@ int scanf(const char* f, ...) {
 long long llabs(long long x) { return x < 0 ? -x : x; }
 #if defined(__x86_64__)
 #define __FTL_LDD
+//@cuda
+#define __FTL_LDF(f) __builtin_choose_expr(__builtin_ftl_device(), f, __ftl_x87_##f##l)
+//@else
 #define __FTL_LDF(f) __ftl_x87_##f##l
+//@end-cuda
 struct __ftl_ld __ftl_x87_copysignl(struct __ftl_ld x, struct __ftl_ld y);
 struct __ftl_ld __ftl_x87_nextafterl(struct __ftl_ld x, struct __ftl_ld y);
 struct __ftl_ld __ftl_x87_ldexpl(struct __ftl_ld a, long n);
 struct __ftl_ld __ftl_x87_frexpl(struct __ftl_ld a, int* e);
 struct __ftl_ld __ftl_x87_modfl(struct __ftl_ld a, struct __ftl_ld* ip);
+//@cuda
+long double modfl(long double x, long double* ip) {
+  return __FTL_LDF(modf)(x, __builtin_choose_expr(__builtin_ftl_device(), (double*)ip, (struct __ftl_ld*)ip));
+}
+//@else
 long double modfl(long double x, long double* ip) { return __ftl_x87_modfl(x, ip); }
+//@end-cuda
 #else
 #define __FTL_LDD (double)
 #define __FTL_LDF(f) f
@@ -959,6 +983,9 @@ static int __ftl_fma_check(void);
 #else
 #define __FTL_IF_FMA(hw, other) other
 #endif
+#if defined(__aarch64__)
+#define __FTL_FMA_DISPATCH(R, name, P, A, hw, sw) __attribute__((const)) R name P { return hw; }
+#else
 #define __FTL_FMA_DISPATCH(R, name, P, A, hw, sw) \
   static R __ftl_##name##_first P; \
   __attribute__((const)) R name P { return (__builtin_ftl_isa() & 512) || __ftl_fma_hw == 2 ? hw : __ftl_##name##_first A; } \
@@ -966,6 +993,7 @@ static int __ftl_fma_check(void);
     if (!__ftl_fma_hw) __ftl_fma_check(); \
     return __ftl_fma_hw == 2 ? name A : __FTL_IF_FMA(name A, sw); \
   }
+#endif
 #if !defined(__x86_64__)
 static inline double __ftl_fma_fast(double a, double b, double c);
 #endif
