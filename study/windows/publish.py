@@ -1057,16 +1057,6 @@ def main():
                 for n, row in data[host].items()
             }
             lines += ["### " + label, "", *table(rows, fmt), ""]
-            if key == "cpu_us":
-                marker = f"<!-- {host}-native -->"
-                root = ROOT / "readme.md"
-                before, _, after = root.read_text().split(marker)
-                save(
-                    root,
-                    marker.join(
-                        [before, "\n" + "\n".join(table(rows, fmt)) + "\n", after]
-                    ),
-                )
     lines += blend_control(windows)
     lines += repeat_report(data["windows"])
     lines += [
