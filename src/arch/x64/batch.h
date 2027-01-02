@@ -130,7 +130,29 @@ struct Batch {
         Inst *low = splat(0x7f7f7f7f), *high = splat(i32(0x80808080)), *ones = splat(0x10001);
         Block* fast = nullptr;
         Inst* minus = nullptr;
-        if (split && m.avx_vnni_flag >= 0) {
+        if (sad && stride >= 64 && gap <= INT32_MAX - (4 * stride - 64) &&
+            WordLoops::private_zmm_bank(m, f)) {
+            // Share the existing range and alias checks. Feature bit 0
+            // requires AVX-512F/BW/VL and OS support for the high ZMM bank.
+            Block *quad = f.new_block(), *dispatch = f.new_block();
+            init.end(safe, dispatch, c.body);
+            dispatch->preds = {c.pre};
+            IRBuilder choose(f, dispatch);
+            Inst* addr = choose.make(Op::GlobalAddr, Ty::I64);
+            set_imm(addr, m.avx_vnni_flag);
+            Inst* flag = choose.load(Ty::I32, Ty::I32, addr);
+            Inst* enabled = choose.make(Op::And, Ty::I32, {flag, choose.constant(Ty::I32, 1)});
+            choose.branch(choose.cmp(Op::Ne, enabled, choose.constant(Ty::I32, 0)), quad, wide);
+            IRBuilder loop(f, quad);
+            Inst* a = loop.make(Op::Phi, Ty::I64, {src});
+            Inst* out = loop.make(Op::Phi, Ty::I64, {dst});
+            Inst* sums = loop.make(Op::VMem, Ty::None, {a, out});
+            sums->imm = x86_vmem_sad4 | (i64(stride / 64) << 32) | u32(gap);
+            add_operand(a, loop.offset(a, 4 * stride));
+            Inst* next = loop.offset(out, 16);
+            add_operand(out, next);
+            loop.branch(loop.cmp(Op::Ne, next, limit), quad, tail);
+        } else if (split && m.avx_vnni_flag >= 0) {
             Block* dispatch = f.new_block();
             fast = f.new_block();
             minus = splat(-1);

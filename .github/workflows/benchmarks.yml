@@ -34,6 +34,8 @@ jobs:
       - run: python3 study/cycles/publish.py
       - run: python3 study/windows/publish.py
       - run: python3 study/release05/report.py
+      - run: python3 study/windows/descent/publish.py
+      - run: python3 study/apple_descent/publish.py
       - run: python3 study/rpi5/report.py
       - run: python3 study/apple_scan/compare.py
       - run: python3 study/apple_probe/compare.py
@@ -52,6 +54,10 @@ jobs:
           FTLC_VERIFY_IR: "1"
       - run: ./build/verify
       - run: sh study/upstream/check-tree.sh
+      - name: Check four-block SAD at page boundaries
+        run: |
+          FTLC_VERIFY_IR=1 build/ftftlc -O3 study/windows/sad_bounds.c -o build/sad-bounds
+          ./build/sad-bounds
       - run: sh study/upstream/check.sh
       - run: python3 benchmarks/compute/bench.py --smoke --labels ftftlc
   linux-arm64:
@@ -94,6 +100,7 @@ jobs:
       - run: sh study/apple_pair/check.sh
       - run: python3 study/prepare.py
       - run: python3 benchmarks/standard.py --smoke --labels ftftlc clang
+      - run: sh study/apple_descent/check.sh
       - run: python3 study/apple_release/check.py
       - run: python3 study/apple_probe/check.py
       - run: sh study/apple_groups/check.sh

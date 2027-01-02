@@ -991,7 +991,10 @@ struct Dots {
         // halves of long SADs between two independent UDOT chains.
         const bool split = sad && stride >= 64 && !interleave_sad;
         const bool reverse_pairs = target_os_macos && sad && stride == 256;
-        // Preserve the two paired load streams and their original bases.
+        // For disjoint static planes with room for a full quartet, stream
+        // the first plane with post-indexed LD1. Keep the second on LDP
+        // offsets so issue of the two loads can proceed independently.
+        const bool stream_first = reverse_pairs && !interleave_sad && capacity >= 4;
         if (reverse_pairs) wide->stream_vectors = true;
         const int batch = reverse_pairs || (a64_cortex_a76 && split) ? 4 : min(stride / 16, 2);
         // Keep A76 results live for paired stores. The disjointness
@@ -1038,14 +1041,18 @@ struct Dots {
                 results[j / 4] = sad_four(loop, a, b, j, ones);
                 continue;
             }
-            Inst* acc[4];
-            for (Inst*& v : acc) v = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
+            Inst *acc[4], *lo = nullptr;
+            if (!stream_first)
+                for (Inst*& v : acc) v = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
             for (int k = 0; k < 4; ++k) {
+                if (stream_first) acc[k] = WordLoops::splat(loop, loop.constant(Ty::I32, 0));
                 Inst* other = split ? WordLoops::splat(loop, loop.constant(Ty::I32, 0)) : nullptr;
                 for (int t = 0; t < stride; t += 16 * batch) {
                     int at = (j + k) * stride + t;
                     Inst *x[4], *y[4];
-                    for (int u = 0; u < batch; ++u) x[u] = read_vector(loop, a, at + 16 * u);
+                    if (stream_first) load_four(loop, pa, x);
+                    else
+                        for (int u = 0; u < batch; ++u) x[u] = read_vector(loop, a, at + 16 * u);
                     // For a 16x16 SAD, load A[0:32], A[32:64], B[32:64],
                     // B[0:32]. Reverse only the order of the two B pairs.
                     // The slot still names the same byte range in both planes.
@@ -1070,14 +1077,18 @@ struct Dots {
                     acc[k] = loop.make(Op::Add, Ty::V128, {acc[k], other});
                     acc[k]->mem = Ty::I32;
                 }
+                // Fold completed blocks before opening more accumulators.
+                // LD1 needs a consecutive group of four registers.
+                if (stream_first && k == 1) lo = reduce_pair(loop, acc[0], acc[1]);
             }
-            results[j / 4] = reduce_pair(loop, reduce_pair(loop, acc[0], acc[1]), reduce_pair(loop, acc[2], acc[3]));
+            if (!lo) lo = reduce_pair(loop, acc[0], acc[1]);
+            results[j / 4] = reduce_pair(loop, lo, reduce_pair(loop, acc[2], acc[3]));
         }
         if (!immediate && !halves)
             for (int i = 0; i < group / 4; ++i)
                 loop.store(Ty::V128, loop.offset(out, 16 * i), results[i])->set_align(1);
         if (!halves) {
-            pa = loop.offset(a, group * stride);
+            if (!stream_first) pa = loop.offset(a, group * stride);
             pb = loop.offset(b, group * stride);
             next = loop.offset(out, 4 * group);
         }
