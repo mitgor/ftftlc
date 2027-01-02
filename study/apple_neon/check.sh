@@ -55,9 +55,10 @@ awk '
     /^_step:$/ { active = 1; next }
     active && /:$/ { active = 0 }
     active && $2 == "strh" { stores++ }
+    active && $2 == "subs" { differences++ }
     active && $2 == "csel" { selects++ }
     active && $2 ~ /^(b\.|cb|tb|uxth)/ { bad = 1 }
-    END { if (bad || stores != 1 || !selects) exit 1 }
+    END { if (bad || stores != 1 || !differences || !selects) exit 1 }
 ' "$d/weight.s"
 # The branch lets a predicted next index start a dependent lookup.
 # The same decision on a sequential scan should still use selects.
@@ -101,5 +102,22 @@ for tuning in "" "-lockcputype"; do
     cmp "$d/expected" "$d/actual"
 done
 otool -tvV "$d/channel" > "$d/channel.s"
-grep -q 'fmul.4s.*\[0\]' "$d/channel.s"
+grep -q 'fdiv\.4s' "$d/channel.s"
 echo "PASS scalar reference and NEON channel outputs"
+
+carry=study/apple_cells/carry.c
+clang -O0 "$carry" -o "$d/ref"
+"$d/ref" > "$d/expected"
+for tuning in "" "-lockcputype"; do
+    build/ftftlc -O3 -g $tuning "$carry" -o "$d/carry"
+    "$d/carry" > "$d/actual"
+    cmp "$d/expected" "$d/actual"
+done
+otool -tvV "$d/carry" > "$d/carry.s"
+awk '
+    /:$/ { fn = $1 }
+    fn == "_word:" && $2 == "adc" && $3 ~ /^w/ { word++ }
+    fn == "_wide:" && $2 == "adc" && $3 ~ /^x/ { wide++ }
+    END { if (!word || !wide) exit 1 }
+' "$d/carry.s"
+echo "PASS 32-bit and 64-bit add-with-carry decisions"

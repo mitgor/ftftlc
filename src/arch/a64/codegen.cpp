@@ -173,6 +173,8 @@ class FuncGen : public FuncAlloc<FuncGen> {
                                  : bare_                       ? LinkReg::Preserved
                                                                : LinkReg::Reserved,
                                  bare_);
+        if constexpr (target_os_macos)
+            if (optimized_) schedule_differences();
         analyze();
         allocate();
         if (opt_) promote_spilled_uses();
@@ -1937,6 +1939,22 @@ class FuncGen : public FuncAlloc<FuncGen> {
         return u->op == Op::Add && u->block == b && u->ops[0] != u->ops[1] && skip_[u->ops[u->ops[0] == i]->id] != Fold::Fused
             && !(carry_test(c) && compared_between(c, u));
     }
+    // Expose an adjacent difference to flags_from_def before the first
+    // select consumes its comparison. Both operands dominate the select.
+    void schedule_differences() {
+        for (Block* b : f_.blocks)
+            for (usize k = 1; k < b->insts.size(); ++k) {
+                Inst *sel = b->insts[k - 1], *sub = b->insts[k];
+                if (sel->op != Op::Select || sub->op != Op::Sub || sel->dead || sub->dead ||
+                    (sub->ty != Ty::I32 && sub->ty != Ty::I64) || sub->ops[1]->is_const() ||
+                    (k + 1 < b->insts.size() && b->insts[k + 1]->op == Op::Ovf)) continue;
+                Inst* cmp = sel->ops[0];
+                if (cmp->block == b && (cmp->op == Op::Ult || cmp->op == Op::Uge) &&
+                    cmp->ops[0] == sub->ops[0] && cmp->ops[1] == sub->ops[1])
+                    b->edit_insts([&](Vec<Inst*>& body) { swap(body[k - 1], body[k]); });
+            }
+    }
+
     void analyze() {
         usize n = usize(f_.next_id);
         skip_.assign(n, Fold::None);
@@ -2095,6 +2113,19 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     return (v->op == Op::Add || v->op == Op::Sub) && v->ty == i->ty && v != i->ops[0] && sole_use(v, b)
                         && std::ranges::all_of(v->ops, [&](const Inst* o) { return skip_[o->id] == Fold::None || skip_[o->id] == Fold::Remat; });
                 };
+                // With a fused unsigned comparison, select(sum, sum+1)
+                // is an add with carry. Keep both inputs live to the select.
+                if constexpr (target_os_macos) {
+                    if (optimized_ && i->ops[0]->op == Op::Ult && skip_[i->ops[0]->id] == Fold::Fused &&
+                        x->op == Op::Add && y->op == Op::Add && y->ops[0] == x && y->ops[1]->is_const(1) &&
+                        x->block == b && y->block == b && uses_[x->id].size() == 2 && sole_use(y, b) &&
+                        skip_[x->id] == Fold::None && skip_[y->id] == Fold::None &&
+                        skip_[x->ops[0]->id] == Fold::None && skip_[x->ops[1]->id] == Fold::None) {
+                        fold_reader(x, Fold::Operand);
+                        fold_reader(y, Fold::Operand);
+                        continue;
+                    }
+                }
                 if (x != y && arm(x) && arm(y) && x->op != y->op && x->ops[0] == y->ops[0] && x->ops[1] == y->ops[1])
                     fold_reader(x, Fold::Operand), fold_reader(y, Fold::Operand);
                 else if (x != y)
@@ -2175,6 +2206,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     && ((i->op == Op::VLane && !i->imm)
                         || (i->op == Op::VToInt && (i->imm == i64(VToIntKind::LowF64) || i->imm == i64(VToIntKind::LowF32))));
                 if (lane && skip_[i->ops[0]->id] == Fold::None && std::ranges::all_of(users, [&](const Inst* u) {
+                        if constexpr (target_os_macos)
+                            if (u->op == Op::Store && u->block == b && u->ops[1] == i &&
+                                i->op == Op::VToInt && i->ty == Ty::F32 && i->ty == u->mem) return true;
                         return u->block == b && is_fp(u->ty) && skip_[u->id] == Fold::None
                             && ((u->op >= Op::FAdd && u->op <= Op::FDiv) || u->op == Op::FSqrt || u->op == Op::FExt);
                     }))
@@ -2841,10 +2875,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
     Flags flags_;
     Vec<Flags> flags_out_;
     Vec<usize> def_at_;
-    const Inst* last_sub_ = nullptr;
+    const Inst *last_sub_ = nullptr, *prior_sub_ = nullptr;
     void leave_flags(const Block* b) { flags_out_[b->id] = a_.flags_kept(flags_.at) ? flags_ : Flags{}; }
     void enter_flags(const Block* b) {
-        flags_ = {}, last_sub_ = nullptr;
+        flags_ = {}, prior_sub_ = last_sub_ = nullptr;
         if (b->preds.size() != 1) return;
         const Block* p = b->preds[0];
         while (forwards(p) && p->preds.size() == 1) p = p->preds[0];
@@ -2871,6 +2905,22 @@ class FuncGen : public FuncAlloc<FuncGen> {
                 a_.set(def_at_[last_sub_->id], w);
                 flags_ = {last_sub_->ops[0], last_sub_->ops[1], 0, false, def_at_[last_sub_->id] + 4};
                 return last_sub_->ops[0] == x ? cc : mirrored(cc);
+            }
+        }
+        // A second independent subtraction can intervene between a
+        // difference and its unsigned comparison. Reuse the carry flag
+        // only for a plain register subtraction with no NZCV consumers.
+        if constexpr (target_os_macos) {
+            const Inst* sub = prior_sub_;
+            if ((cc == HS || cc == LO) && sub && sub->block == b && sub->ty == x->ty &&
+                y->op != Op::Const && sub->ops[0] == x && sub->ops[1] == y) {
+                u32 w = setting_flags(sub);
+                if ((w & 0x7FE0FC00) == subs_reg(0, 0, 0, 0)) {
+                    usize at = def_at_[sub->id];
+                    a_.set(at, w);
+                    flags_ = {x, y, 0, false, at + 4};
+                    return cc;
+                }
             }
         }
         for (int k = 0; k < 2; ++k, swap(x, y), cc = mirrored(cc)) {
@@ -4119,6 +4169,15 @@ class FuncGen : public FuncAlloc<FuncGen> {
         Inst* y = i->ops[2];
         if (skip_[x->id] == Fold::Operand && skip_[y->id] == Fold::Operand) {
             u32 sf = sf_of(i->ty), ra = R(x->ops[0], S1), rb = R(x->ops[1], S2);
+            if (x->op == Op::Add && y->op == Op::Add) {
+                if (cc == LO) a_.ins(adc_reg(sf, d, ra, rb));
+                else {
+                    // A reused comparison can have exchanged operands.
+                    a_.ins(add_reg(sf, d, ra, rb));
+                    a_.ins(csinc(sf, d, d, d, cc));
+                }
+                return done(i, d);
+            }
             a_.ins(csneg(sf, S2, rb, rb, cc));
             a_.ins(x->op == Op::Add ? add_reg(sf, d, ra, S2) : sub_reg(sf, d, ra, S2));
             return done(i, d);
@@ -4187,7 +4246,10 @@ class FuncGen : public FuncAlloc<FuncGen> {
             case Op::Or:   case Op::Xor:  case Op::Shl:   case Op::Shr:
             case Op::Sar:  case Op::Rotl: case Op::MulHS: case Op::MulHU:
                 if (live(i)) int_binary(i);
-                if (i->op == Op::Sub) last_sub_ = i;
+                if (i->op == Op::Sub) {
+                    if constexpr (target_os_macos) prior_sub_ = last_sub_;
+                    last_sub_ = i;
+                }
                 return;
             case Op::Load:
                 if (live(i) && !pair(i)) load(i);
