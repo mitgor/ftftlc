@@ -2,7 +2,7 @@
 
 [Native measurements](results.md) · [CPU chart](comparison.svg) · [Calibration](calibration.md) · [CSV](native.csv)
 
-The [Apple Silicon](../apple_fir/README.md) and [Windows](../windows/fir/README.md) follow-ups rerun all 15 workloads with new FIR and varint code generation using the same native flags. The results here preserve the original CPU profile comparison.
+The [newest x64 comparison](../x64_pair/README.md) covers Windows and Linux under WSL 2. The [Apple Silicon](../apple_fir/README.md) and [Windows](../windows/fir/README.md) follow-ups rerun all 15 workloads with new FIR and varint code generation using the same native flags. The results here preserve the original CPU profile comparison.
 
 ## Findings
 
@@ -20,7 +20,7 @@ build/ftftlc -O3 -lockcputype program.c -o local
 ```
 
 * `-mtune=native` selects cache policies while retaining the existing ISA and runtime feature checks.
-* `-lockcputype` also permits instructions supported by the selected target. The x64 driver uses its ISA detection and OS vector-state checks. The Windows backend resolves its private AVX feature word at compile time. On macOS, the driver already targets Apple Silicon, so locking and native tuning use the same ISA.
+* `-lockcputype` also permits instructions supported by the selected target. The x64 driver uses its ISA detection and OS vector-state checks. The x64 backend resolves its private AVX feature word at compile time. On macOS, the driver already targets Apple Silicon, so locking and native tuning use the same ISA.
 * `-lockcputype=znver5` and `-lockcputype=apple-m4` select explicit target presets on the corresponding architectures. The presets describe representative caches. Use an exported profile to capture a specific machine.
 * `-mcpu-profile=local.json` tunes for the supplied profile. Add `-lockcputype` to authorize its instruction set. Use one profile source. A lock and a separate `-march` or `-mcpu` selection conflict.
 
@@ -45,7 +45,7 @@ Version 1 uses a flat JSON object of unsigned integers. `arch` is 64 for x64 and
 | x64 tree prefetch | Compute the possible descendant span in cache lines. For a known static tree bigger than L2 use a T1 hint, or T2 above the smallest reported L3. Unknown sizes keep T0. These are speculative hints. |
 | Windows x64 probe groups | Use 16 sites below 32 KiB L1I and 32 otherwise. Calibration can choose 16, 32 or 64. |
 | Apple Silicon probe groups | For large packed tables, use 128 sites on small instruction caches, 256 normally or 512 for a 128-byte line and at least 192 KiB L1I. Small and unpacked tables retain their shorter group. |
-| Windows vector dispatch | Keep general allocation out of the private high ZMM bank. Resolve AVX-VNNI, wide dot and byte compression eligibility at compile time from the profile and feature exclusions. Fold the private feature load and remove dead branches. |
+| x64 vector dispatch | Keep general allocation out of the private high ZMM bank. Resolve AVX-VNNI, wide dot and byte compression eligibility at compile time from the profile and feature exclusions. Fold the private feature load and remove dead branches. |
 
 For the M4 Max the profile uses the performance-core caches. The second set of cache sizes is diagnostic. The Ryzen 9 9950X3D reported distinct 32 and 96 MiB L3 caches. Only the smaller capacity guides the static hints. These limits are estimates of useful capacity under load.
 
@@ -70,7 +70,7 @@ python3 study/cpu/run_native.py
 python study/cpu/count_windows.py
 ```
 
-[The runner](run_native.py) uses the same source and fixture hashes for all five builds on each host. Default and locked FTFTLC use the same driver. FTLC 0.6.2, Clang and GCC use `-O3 -march=native` on Windows and `-O3 -mcpu=native` on Apple Silicon. Each compiler determines which features to use. The measurements use the automatic profiles from [this compiler revision](https://github.com/mitgor/ftftlc/commit/07f4075). The calibration runs followed the standard measurements.
+[The runner](run_native.py) uses the same source and fixture hashes for all five builds on each host. Default and locked FTFTLC use the same driver. FTLC 0.6.2, Clang and GCC use `-O3 -march=native` on Windows and Linux x64 and `-O3 -mcpu=native` on Apple Silicon. Each compiler determines which features to use. The measurements use the automatic profiles from [this compiler revision](https://github.com/mitgor/ftftlc/commit/07f4075). The calibration runs followed the standard measurements.
 
 Five single-threaded workers run concurrently with rotating launch order. Each warms up for three process CPU seconds and accumulates ten samples of at least two CPU seconds each. Input and output checks run outside the timed interval. Apple uses [performance-core batch filtering](../../benchmarks/apple/batches.py) with a 99% instruction residency threshold and per-sample synchronization. Windows uses [process times](../../benchmarks/native10/run.py) and a [separate DynamoRIO pass](count_windows.py) over the timed workers. Estimates subtract two whole-process instruction totals at 288 and 32 calls, divide by 256 and take the median of three pairs. This can be noisy for short kernels. The CSV includes wall time, CPU dispersion and cycle units. Windows cycle units can differ from physical core cycles.
 
