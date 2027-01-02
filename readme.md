@@ -6,6 +6,14 @@
 
 [Release notes](docs/releases/0.5.0.md) · [FTLC 0.6.2 integration](docs/ftftlc.md#upstream-integration) · [Checksums](https://github.com/mitgor/ftftlc/releases/download/v0.5.0/SHA256SUMS)
 
+## CPU tuning in source builds
+
+Use `-mtune=native` to tune cache decisions or `-lockcputype` to specialize for the selected CPU. A locked binary may require instructions unavailable on another machine. [Export a profile or run calibration](study/cpu/README.md).
+
+In a [separate native-target comparison](study/cpu/results.md), locked FTFTLC recorded the lowest median CPU time among the four compilers on 15/15 Apple M4 Max workloads and 13/15 Ryzen 9 9950X3D workloads. Clang led Windows FIR and varints. Compared with default FTFTLC, locking cut M4 Max lookup time by 3.29% and grew that worker by 82,560 bytes. The suite-wide change was under 0.2% on either host.
+
+[Chart of changes from plain `-O3`](study/cpu/comparison.svg) · [Results and binary sizes](study/cpu/results.md) · [Working sets from 4 KiB to 256 MiB](study/cpu/calibration.md)
+
 ## Apple Silicon after 0.5.0
 
 On an Apple M4 Max, the updated compiler recorded the lowest median **CPU time, cycles and retired instructions on all 15 workloads**. At `-O3` the geometric mean CPU speedup was **2.60×** over FTLC 0.6.2, **2.03×** over Apple Clang 21 and **2.40×** over GCC 16.2. All 15 CPU-time wins held when including batches with core migrations.
@@ -28,17 +36,21 @@ The heap loop checks for both children together and uses one comparison to selec
 
 ## Windows x64 after 0.5.0
 
-On a Ryzen 9 9950X3D, the updated compiler recorded the lowest median process CPU time and estimated instruction count on **15 of 15** standard workloads. At plain `-O3`, the geometric mean speedup was **3.67×** over FTLC 0.6.2, **3.80×** over Clang and **3.65×** over GCC. FTFTLC can select AVX-512 at runtime. Clang and GCC used their default targets.
+On a Ryzen 9 9950X3D, FTFTLC recorded the lowest median process CPU time and estimated instruction count on **15 of 15** unchanged workloads. At plain `-O3`, the geometric mean speedup in CPU time was **3.69×** over FTLC 0.6.2, **3.79×** over Clang and **3.65×** over GCC. FTFTLC can select AVX-512 at runtime. Clang and GCC used their default targets.
 
-* **Heapsort** took 3.985 µs per 1,024 keys, 17.2% less CPU time than GCC. One check covers both child loads on the fast path.
-* **Block SAD** took 24.52 ns per 32 blocks, 49.1% less CPU time than FTLC 0.6.2. The new AVX-512 loop reduces four results together.
+| Task | FTFTLC | FTLC 0.6.2 | Clang 23.1.8 | GCC 16.2.0 |
+|---|---:|---:|---:|---:|
+| Heapsort, 1,024 keys | **3.874 µs** | 16.098 µs | 11.127 µs | 4.823 µs |
+| Block SAD, 32 blocks | **24.57 ns** | 48.23 ns | 432.03 ns | 95.70 ns |
 
-[All 15 results](study/windows/descent/results.md) · [Assembly and methodology](study/windows/descent/README.md) · [Comparison with 0.5.0](study/windows/descent/results.md#changes-from-050) · [CSV](study/windows/descent/windows.csv)
+Heapsort now handles a single remaining child directly. In a [separate comparison with the previous Windows build](study/windows/leaf/results.md#changes-from-pr-33), it used 3.80% less CPU time. The AVX-512 SAD loop shrank from 429 to 381 bytes with essentially unchanged CPU time.
+
+[All 15 results](study/windows/leaf/results.md) · [Assembly and methodology](study/windows/leaf/README.md) · [CSV](study/windows/leaf/windows.csv) · [Earlier Windows results](study/windows/descent/results.md)
 
 <details>
 <summary>Windows x64 CPU time and instructions by workload</summary>
 
-![Windows x64 measurements for each of the four compilers](study/windows/descent/comparison.svg)
+![Windows x64 measurements for each of the four compilers](study/windows/leaf/comparison.svg)
 
 </details>
 

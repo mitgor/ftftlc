@@ -34,7 +34,13 @@ inline bool wide_probes(u32 mask) { return a64_cortex_a76 && mask + 1 >= 4 * lon
 inline int query_group(u32 mask, bool packed) {
     // More distinct first-probe sites help on long streams. Only
     // expand the large aligned-record layout, not every masked loop.
-    if (target_os_macos) return packed && mask >= 255 ? 256 : 64;
+    if (target_os_macos) {
+        if (!packed || mask < 255) return 64;
+        if (cpu_tune.probe_group) return cpu_tune.probe_group;
+        // Limit replicated probe sites on smaller instruction caches.
+        if (cpu_tune.l1i && cpu_tune.l1i < 128) return 128;
+        return cpu_tune.l1i >= 192 && cpu_tune.line == 128 ? 512 : 256;
+    }
     return packed && wide_probes(mask) ? 32 : 16;
 }
 

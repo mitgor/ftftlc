@@ -29,6 +29,11 @@
 #include "ir/passes.h"
 #include "version.h"
 
+#if defined(__ftl_windows__)
+#include <dlfcn.h>
+#elif defined(__APPLE__)
+extern "C" int sysctlbyname(const char*, void*, unsigned long*, void*, unsigned long);
+#endif
 extern char** environ;
 
 namespace Ftl {
@@ -374,6 +379,7 @@ static bool wasm_feature_option(StringView a) {
 }
 
 #include "arch/x64/isa.h"
+#include "driver/cpu_profile.h"
 
 static void a64_target(StringView arg) {
     using namespace Ftl;
@@ -641,6 +647,11 @@ String target_topic() {
                "-Wl,--export=<name>\texport the function <name> from the module\n") +
             (Ftl::target_ptr_size == 8 ? "\tthe engine needs memory64, simd128 and (-O3) tail calls\n"
                                        : "\tthe engine needs simd128 and (-O3) tail calls\n"));
+    if (Ftl::target_is_x64 || Ftl::target_os_macos)
+        t += "-mtune=native\tuse the local cache profile without changing ISA requirements\n"
+             "-lockcputype[=<cpu>]\tspecialize for this CPU or a named target (znver5, apple-m4)\n"
+             "--detect-cpu [--export-profile=<file>]\treport the selected CPU profile as JSON\n"
+             "-mcpu-profile=<file>\ttune from a saved profile, optionally with -lockcputype\n";
     if (Ftl::target_has_neon && Ftl::target_os_linux)
         t += "-flane-masks\ttry lane masks, bounded bit tests and sample conversion at -O3 on Cortex-A76\n"
              "-mcpu=rpi5\tRaspberry Pi 5 (alias cortex-a76), with LSE, CRC and dot products\n"
@@ -1057,6 +1068,7 @@ String macros_of_standard(i64 cxx_year) {
 Options parse_args(int argc, char** argv) {
     Options o;
     IsaState isa;
+    CpuProfile::Request profile;
 #ifdef FTL_A64_RPI5
     a64_target("-mcpu=rpi5");
 #endif
@@ -1140,6 +1152,7 @@ Options parse_args(int argc, char** argv) {
             flag = on != no;
             return true;
         };
+        if (profile.parse(a)) continue;
         if (a == "-Os" || a == "-Oz") o.opt_level = 2, level_given = true;
         else if (a == "-O" || a == "-Ofast" || a == "-Og") o.opt_level = 3, level_given = true;
         else if (a.size() > 2 && a[0] == '-' && a[1] == 'O' && a.find_first_not_of("0123456789", 2) == String::npos)
@@ -1674,6 +1687,7 @@ Options parse_args(int argc, char** argv) {
     if (cuda.print_libraries) std::exit(print_libraries());
 #endif
     if (stack_size) option_error("'--stack': expected --stack,<bytes>");
+    profile.resolve(isa, !o.inputs.empty());
     if (o.inputs.empty()) usage("no input files", nullptr, true);
 #if FTLC_CUDA
     cuda.finish_outputs(o);
@@ -4596,6 +4610,8 @@ bool cache_key(const Options& opt, int argc, char** argv, const Ftl::BuildCache:
         u64 features = Ftl::a64_lse | (Ftl::a64_crc << 1) | (Ftl::a64_dotprod << 2) | (Ftl::a64_cortex_a76 << 3);
         h.add_u64(features), p.add_u64(features), flags.add_u64(features);
     }
+    if (!CpuProfile::identity.empty())
+        for (auto* hash : {&h, &p, &flags}) hash->field(CpuProfile::identity);
     key = h.finish();
     pack = p.finish();
     if (related) (*related)[1] = flags.finish(), (*related)[0] = flags.field(cwd).finish();
@@ -4706,7 +4722,7 @@ int main_on_large_stack(int argc, char** argv) {
             BuildCache::touch(pack_path);
         }
         pack_path = BuildCache::entry_path(cache_cfg, 'p', pack_key);
-        session.funcs.salt = BuildCache::build_id(cache_cfg);
+        session.funcs.salt = BuildCache::build_id(cache_cfg) + CpuProfile::identity;
         session.funcs.verify = verify && *verify && std::strcmp(verify, "0") != 0;
         Backend::func_code_cache = &session.funcs;
         Track::recorder = &session.rec;

@@ -7422,25 +7422,26 @@ class FuncGen : public FuncAlloc<FuncGen> {
         // Each VPSADBW leaves eight sums of eight bytes in the low
         // dwords of qwords. The matcher proves 1, 2 or 4 chunks per
         // row, so even the final sum fits in 256 * 255 = 65280.
+        // Pack each pair as soon as both rows are ready.
+        const int bias = x86_sad_bias(gap, chunks);
+        auto shuffle = [&](int d, int x, int y, int mask) {
+            a_.evex_rr(1, 0, 0xc6, d, x, y, 2);
+            a_.byte(mask);
+        };
+        constexpr int z = ZMM16;
         for (int j = 0; j < 4; ++j) {
             const int r = ZMM16 + j * 4;
             for (int k = 0; k < chunks; ++k) {
-                int offset = 64 * (j * chunks + k);
+                int offset = 64 * (j * chunks + k) - bias;
                 a_.vmovdqu64_rm(Reg(r + k), Mem{base, NoReg, 1, offset});
                 a_.evex_rm(1, 1, 0xf6, r + k, r + k, Mem{base, NoReg, 1, gap + offset}, 2, false, 64);
             }
             for (int step = 1; step < chunks; step *= 2)
                 for (int k = 0; k < chunks; k += 2 * step)
                     add(r + k, r + k, r + k + step);
+            if (j & 1) shuffle(r - 4, r - 4, r, 0x88);
         }
-        // Pack four rows in each 128-bit lane, then fold lanes.
-        auto shuffle = [&](int d, int x, int y, int mask) {
-            a_.evex_rr(1, 0, 0xc6, d, x, y, 2);
-            a_.byte(mask);
-        };
-        constexpr int z = ZMM16;
-        shuffle(z, z, z + 4, 0x88);
-        shuffle(z + 8, z + 8, z + 12, 0x88);
+        // Combine the pairs in each 128-bit lane, then fold lanes.
         shuffle(z + 1, z, z + 8, 0xdd);
         shuffle(z, z, z + 8, 0x88);
         add(z, z, z + 1);

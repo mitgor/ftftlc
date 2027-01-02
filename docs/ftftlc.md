@@ -47,6 +47,17 @@ The [Windows script](../build-windows.ps1) produces the native driver `build/ftf
 
 To test a build without a sample program, compile [the edge cases](../study/windows/verify.c) at `-O3` in place of `hello.c` and run the output. The [native study](../study/windows/README.md) details the Windows and Apple optimizations.
 
+## CPU tuning in source builds
+
+Use `-mtune=native` for local cache tuning or `-lockcputype` when every deployment machine supports the target instructions. A locked build can require CPU and OS features absent on another machine. The flag leaves thread scheduling to the OS. This option is newer than release 0.5.0.
+
+```sh
+build/ftftlc --detect-cpu --export-profile=local.json
+build/ftftlc -O3 -lockcputype -mcpu-profile=local.json hello.c -o hello
+```
+
+The [CPU profile guide](../study/cpu/README.md) covers Windows and Linux x64, Apple Silicon, named presets, calibration and [native performance](../study/cpu/results.md).
+
 ## Raspberry Pi 5
 
 Build the [Pi 5 driver](../study/rpi5/README.md) with `sh build.sh --rpi5` on any of the three Unix hosts above. The compiler runs on the build host and targets 64-bit Linux on Cortex-A76. Use `build/ftftlc-rpi5 -O3 hello.c -o hello`. The usual Linux ARM64 driver also supports `build/ftftlc -O3 -mcpu=rpi5 hello.c -o hello`. The macOS and Linux downloads include the Pi 5 driver. Use `./ftftlc-rpi5` from the extracted directory.
@@ -59,7 +70,7 @@ Release 0.4.0 includes the [newer Windows x64 byte loops](../study/windows/packe
 
 The [0.5.0 x64 descent fix](../study/release05/README.md#windows-heapsort) keeps upstream prefetch hints on large trees and restores the branch path at 2,304 nodes or fewer.
 
-After 0.5.0, the x64 backend checks for two children before entering the fast loop. It can also reduce four blocks of unsigned byte differences together on CPUs with the required AVX-512 features. The [assembly walkthrough](../study/windows/descent/README.md) links the [15-workload Windows comparison](../study/windows/descent/results.md) and documents the fallback paths.
+After 0.5.0, the x64 backend [introduced a two-child loop and four-block AVX-512 SAD](../study/windows/descent/README.md). The [next Windows pass](../study/windows/leaf/README.md) handles an unpaired child directly and shortens the memory operands for SAD when both input planes fit the signed displacement range. The [15-workload comparison](../study/windows/leaf/results.md) includes timings, instruction estimates and a separate comparison against the previous Windows build.
 
 The [Windows x64 blend](../study/windows/blend.md#alpha-compositing) processes 128 pixels per trip on the guarded AVX-512BW path, then 16 pixels at a time. The compiler centers the channels at load time and obtains the two sets of alpha weights directly from the foreground. AVX2 handles groups of eight and four, leaving at most three pixels for scalar cleanup. All three vector widths use saturating packing to set alpha to 255. In-place and backward writes are safe. The smallest positive distance from either input to the output limits the vector width. A gap of 16–31 bytes permits four pixels at a time, 32–63 bytes permits eight, and 64 bytes or more permits sixteen on a supported CPU. Closer forward overlaps retain scalar order.
 
