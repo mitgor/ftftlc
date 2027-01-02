@@ -28,7 +28,7 @@ inline Inst* record_key(Block* pred, Inst* base, Inst* slot) {
 // A longer retry sequence saves range checks on dense A76 tables. Keep
 // the shorter group when the final wrap region would exceed a quarter
 // of the table, or when records cannot be read as a single doubleword.
-constexpr int long_span = 44;
+constexpr int long_span = 32;
 inline bool wide_probes(u32 mask) { return a64_cortex_a76 && mask + 1 >= 4 * long_span; }
 // Group sizes must be powers of two for the tail mask.
 inline int query_group(u32 mask, bool packed) {
@@ -38,14 +38,12 @@ inline int query_group(u32 mask, bool packed) {
     return packed && wide_probes(mask) ? 32 : 16;
 }
 
-// Keep eight independent keys live on Apple. The A76 uses a full
-// cache line on its disjoint path. Only complete batches may preload.
-constexpr int keys_per_batch = target_os_macos ? 8 : 16;
+// Keep eight independent query words live on Apple. On the A76
+// the disjoint path can also prepare several hashes together.
+constexpr int apple_keys = 8;
 
-// Copy a group of queries under a single loop test. By default each
-// copy reads its key after the preceding payload store.
 inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, Block* end, Block* guard,
-                          int count, Inst* key) {
+                          int count, Inst* key, Inst* origin) {
     Vec<Block*> region = {head, entry, retry, end};
     if (guard) {
         region.push_back(guard);
@@ -58,7 +56,7 @@ inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, 
     Block* last = end;
     Block* exit = end->succs[1];
     Vec<Block*> joins;
-    Vec<Inst*> keys;
+    Vec<Inst*> keys, indices;
     if (key) keys.push_back(key);
     for (int j = 1; j < count; ++j) {
         Vec<Block*> map(f.blocks.size(), nullptr);
@@ -69,6 +67,7 @@ inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, 
         for (Block* b : region) map[b->id]->hint_cold = b->hint_cold;
         Block* h = map[head->id];
         if (key) keys.push_back(vm.get(key));
+        if (origin) indices.push_back(vm.get(origin));
         h->preds = {last};
         joins.push_back(h);
         last = map[end->id];
@@ -90,7 +89,7 @@ inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, 
         // Use fixed offsets from one cursor. Only query loads move.
         // Table reads stay behind all preceding stores and probe tests.
         Inst* cursor = key->ops[0];
-        constexpr int batch = keys_per_batch;
+        const int batch = target_os_macos ? apple_keys : (origin ? 8 : 16);
         for (int j = 1; j < count; ++j) {
             Inst* load = keys[j];
             if (j % batch == 0) {
@@ -102,6 +101,20 @@ inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, 
             word->set_align(1);
             load->mem = Ty::None;
             set_form(load, Op::Copy, {word});
+        }
+        // Interleave independent multiply/shift chains with the first
+        // probe. Keep the keys live for the equality tests and the
+        // indices for retries. No record read crosses an output store.
+        if (origin) {
+            Inst* factor = IRBuilder(f).entry_const(Ty::I32, origin->ops[0]->ops[1]->imm);
+            Inst* shift = IRBuilder(f).entry_const(Ty::I32, origin->ops[1]->imm);
+            for (int j = 1; j < count; ++j) {
+                if (j % batch == 0) continue;
+                auto ib = IRBuilder(f).before_terminator(keys[j - j % batch]->block);
+                Inst* product = ib.make(Op::Mul, Ty::I32, {keys[j]->ops[0], factor});
+                Inst* slot = ib.make(Op::Shr, Ty::I32, {product, shift});
+                set_form(indices[j - 1], Op::Copy, {slot});
+            }
         }
         set_operand(cursor, 1, IRBuilder(f).before_terminator(last).offset(cursor, 4 * count));
     }
@@ -211,7 +224,7 @@ inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end, 
                         return setup.make(Op::And, Ty::I64, {ptr, setup.constant(Ty::I64, 0x00ffffffffffffffLL)});
                     };
                     Inst* gap = setup.make(Op::Sub, Ty::I64, {address(addr->ops[0]), address(first)});
-                    clear = setup.cmp(Op::Uge, setup.offset(gap, -1), setup.constant(Ty::I64, 4 * keys_per_batch - 1));
+                    clear = setup.cmp(Op::Uge, setup.offset(gap, -1), setup.constant(Ty::I64, 4 * apple_keys - 1));
                 } else {
                     Inst* size = WordLoops::bytes(setup, count);
                     clear = WordLoops::separate(setup, first, size, addr->ops[0], size);
@@ -446,7 +459,12 @@ inline void lower(Function& f) {
             loop->preds.replace(loop, prev);
             set_operand(byte, 1, carry);
         }
-        if (grouped) group_queries(f, entry->preds[0], entry, loop, end, guard, query_group(mask, packed), preload);
+        if (grouped) {
+            Inst* index = nullptr;
+            if (a64_cortex_a76 && preload && pair && origin->ops[0]->ops[1]->is_const())
+                index = origin;
+            group_queries(f, entry->preds[0], entry, loop, end, guard, query_group(mask, packed), preload, index);
+        }
         f.cfg_changed();
         compute_rpo(f);
         compute_dominators(f);

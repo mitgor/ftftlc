@@ -8,9 +8,9 @@
 
 On the Pi running 64-bit Linux, on Apple Silicon macOS or on Linux x86-64, run `sh build.sh --rpi5` and then `build/ftftlc-rpi5 -O3 hello.c -o hello`. Run the resulting ARM64 Linux executable on the Pi. The [Cortex-A76 guide](study/rpi5/README.md) covers the native driver, NEON scheduling, feature overrides and all 15 correctness checks.
 
-On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC at `227fc00` had the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup was **1.88×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload.
+On a [Raspberry Pi 5 Model B](study/rpi5/results/latest/summary.md), FTFTLC at `37459f6` had the lowest median CPU time on all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup was **1.88×** over the best of GCC 12.2, Clang 19.1.7 and upstream FTLC 0.5.9 on each workload.
 
-In [hardware counter trials](study/rpi5/results/latest/summary.md#dense-lookup-histogram-and-sad) against `c484305`, lookup used 2.35–9.14% fewer cycles across eight table occupancies. One-bin and sixteen-bin histograms used 38.31% and 27.88% fewer cycles. [Q8 dot](study/rpi5/results/latest/summary.md#q8-short-inputs-and-wide-loop-remainders) saved 1.64% at 19 blocks and 1.27% at 26. SAD saved 1.98% at one block and 1.09% at four blocks but cost 0.51% more at 24 blocks. The [Cortex-A76 guide](study/rpi5/README.md#batched-lookup-and-vector-histograms) covers the other input sizes and tradeoffs.
+In [hardware counter trials](study/rpi5/results/latest/summary.md#dense-lookup-histogram-and-sad) against `4f48d06`, lookup used 1.03–3.16% fewer cycles across eight table occupancies. At 32 words, four- and eight-bin histograms saved 6.81% and 8.18%. SAD saved 0.46% at 24 blocks and 0.48% at 32, with a 1.15% cost at four. [Q8 dot](study/rpi5/results/latest/summary.md#q8-short-inputs-and-wide-loop-remainders) saved 0.63% at 22 blocks and 1.10% at 25, with a 0.82% cost at 26. The [Cortex-A76 guide](study/rpi5/README.md#lookup-hashes-short-histograms-and-vector-tails) covers the other input sizes.
 
 ## Standard native benchmarks
 

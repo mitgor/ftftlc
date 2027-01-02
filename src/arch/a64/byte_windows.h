@@ -351,7 +351,7 @@ struct Dots {
         ones->mem = Ty::I64;
         Inst* other = init.offset(src, gap);
         Block *one = f.new_block(), *multi = f.new_block(), *pair = f.new_block(), *triple = f.new_block();
-        if (!f.profiled) one->hint_cold = true;
+        if (!f.profiled) one->hint_cold = triple->hint_cold = true;
         pair->stream_vectors = true;
         SadPrefix prefix;
         for (int i = 0; i < 4; ++i) prefix.x[i] = read_vector(init, src, 16 * i);
@@ -459,13 +459,14 @@ struct Dots {
         Inst* first = sad_four(init, src, other, 0, ones);
         init.branch(init.cmp(Op::Ult, c.bound, init.constant(Ty::I32, 8)), little, wide);
         if (!f.profiled) little->hint_cold = true;
+        little->align_loop32 = true;
         IRBuilder short_run(f, little);
         short_run.store(Ty::V128, dst, first)->set_align(1);
         short_run.branch(short_run.cmp(Op::Eq, c.bound, quartet), c.exit, cleanup);
 
         // Start the full eight-block path on a fetch boundary after
         // the first quartet's short-run branch.
-        wide->align_loop32 = tail->align_loop32 = true;
+        wide->align_loop32 = true;
         Block* current = wide;
         for (int j = 0; j < maximum; j += 8) {
             IRBuilder ib(f, current);
@@ -481,15 +482,7 @@ struct Dots {
                 break;
             }
             Block* next = f.new_block();
-            if (j + 16 == maximum) {
-                // With one full group left, only the maximum can
-                // reach it. Exit directly on an exact group.
-                Block* more = f.new_block();
-                ib.branch(ib.cmp(Op::Eq, c.bound, ib.constant(Ty::I32, j + 8)), c.exit, more);
-                IRBuilder test(f, more);
-                next->align_loop32 = true;
-                test.branch(test.cmp(Op::Ult, c.bound, test.constant(Ty::I32, maximum)), tail, next);
-            } else ib.branch(ib.cmp(Op::Eq, end, ib.constant(Ty::I32, j + 8)), tail, next);
+            ib.branch(ib.cmp(Op::Eq, end, ib.constant(Ty::I32, j + 8)), tail, next);
             current = next;
         }
         rest.branch(rest.cmp(Op::Ult, end, c.bound), fallback, c.exit);
@@ -635,15 +628,19 @@ struct Dots {
             one->align_loop32 = true;
         }
         if (j == 16) one->stream_vectors = true;
-        if (j == 20) pair->align_loop32 = true;
-        // Keep each single at its fixed offset. Test the pair first
-        // after eight results to shorten the two-result path.
-        bool pair_first = j == 24;
-        Inst* first = check.constant(Ty::I32, consumed + (pair_first ? 2 : 1));
-        check.branch(check.cmp(Op::Eq, rem, first), pair_first ? pair : one, more);
+        // In the two middle quartets the prefix loads overlap the
+        // dispatch. Only 1..3 dots remain and consumed is a multiple
+        // of four, so the low two bits suffice for both branches.
+        bool middle = j == 20 || j == 24;
+        if (middle) pair->align_loop32 = true;
+        auto remaining = [&](IRBuilder& ib, int n) {
+            if (!middle) return ib.cmp(Op::Eq, rem, ib.constant(Ty::I32, consumed + n));
+            Inst* bit = ib.make(Op::And, Ty::I32, {rem, ib.constant(Ty::I32, 3 - n)});
+            return ib.cmp(Op::Eq, bit, ib.constant(Ty::I32, 0));
+        };
+        check.branch(remaining(check, 1), one, more);
         single_dot(single, a, b, out, j, prefix);
-        Inst* second = pick.constant(Ty::I32, consumed + (pair_first ? 1 : 2));
-        pick.branch(pick.cmp(Op::Eq, rem, second), pair_first ? one : pair, triple);
+        pick.branch(remaining(pick, 2), pair, triple);
         store_dots(two, a, b, out, j, 2, prefix);
         two.branch(nullptr, c.exit);
         store_dots(three, a, b, out, j, 3, prefix);
