@@ -6,6 +6,26 @@
 
 [Release notes](docs/releases/0.5.0.md) · [FTLC 0.6.2 integration](docs/ftftlc.md#upstream-integration) · [Checksums](https://github.com/mitgor/ftftlc/releases/download/v0.5.0/SHA256SUMS)
 
+## Apple Silicon after 0.5.0
+
+On an Apple M4 Max, the updated compiler recorded the lowest median **CPU time, cycles and retired instructions on all 15 workloads**. At `-O3` the geometric mean CPU speedup was **2.60×** over FTLC 0.6.2, **2.03×** over Apple Clang 21 and **2.40×** over GCC 16.2. All 15 CPU-time wins held when including batches with core migrations.
+
+| Task | FTFTLC | FTLC 0.6.2 | Apple Clang 21 | GCC 16.2 |
+|---|---:|---:|---:|---:|
+| Heapsort, 1,024 keys | **8.936 µs** | 10.026 µs | 11.526 µs | 11.788 µs |
+| Block SAD, 32 blocks | **99.12 ns** | 152.09 ns | 227.36 ns | 114.84 ns |
+
+The heap loop checks for both children together and uses one comparison to select the key, index and next child position. The NEON SAD loop streams four vectors from one input at once. In a [separate comparison with 0.5.0](study/apple_descent/results.md#changes-from-050), heapsort saved 1.73% CPU time and 10.77% instructions. SAD saved 7.91% instructions with essentially unchanged CPU time.
+
+[All 15 results](study/apple_descent/results.md) · [Assembly and methodology](study/apple_descent/README.md) · [CSV](study/apple_descent/apple.csv)
+
+<details>
+<summary>Apple M4 Max CPU time and instructions by workload</summary>
+
+![Apple M4 Max measurements for each of the four compilers](study/apple_descent/comparison.svg)
+
+</details>
+
 ## Windows x64 after 0.5.0
 
 On a Ryzen 9 9950X3D, the updated compiler recorded the lowest median process CPU time and estimated instruction count on **15 of 15** standard workloads. At plain `-O3`, the geometric mean speedup was **3.67×** over FTLC 0.6.2, **3.80×** over Clang and **3.65×** over GCC. FTFTLC can select AVX-512 at runtime. Clang and GCC used their default targets.

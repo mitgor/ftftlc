@@ -198,7 +198,7 @@ inline void tree(Function& f, Block* test, Block* single, Block* both, Block* jo
         auto guard = IRBuilder(f).before_terminator(test);
         set_operand(test->terminator(), 0, guard.cmp(Op::Uge, right, bound));
         test->succs = {single, both};
-        if (a64_cortex_a76 && adjacent && pre->preds[0]->terminator()->ops[0]->ops[1] == bound &&
+        if ((a64_cortex_a76 || target_os_macos) && adjacent && pre->preds[0]->terminator()->ops[0]->ops[1] == bound &&
             tail->ops[1] == bound)
             paired_descent(f, pre, test, both, single, join, latch, exit, first, bound, child, pick);
 #else
