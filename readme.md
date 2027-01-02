@@ -141,8 +141,9 @@ The build scripts fetch FTLC 0.6.2 if needed and verify the host bootstrap again
 The x64 bootstrap requires AVX2 and BMI2. [Build options and examples](docs/ftftlc.md) cover local bootstrap files and compiling in one command. On macOS and Linux, `sh build.sh` selects the native host automatically and also builds `build/ftftlc-ilp32` for IA-32 and embedded targets. On Windows use `./build-windows.ps1 -ExportILP32` to include the exporter. The exporter supports a restricted freestanding integer subset. Use a matching `llc`, linker and target startup code to produce a binary.
 
 ```sh
-build/ftftlc-ilp32 -S -O3 --emit-ia32=i486 build/hello.c > build/i486.ll
-build/ftftlc-ilp32 -S -O3 --emit-mcu-fast=esp32s3 build/hello.c > build/s3.ll
+printf 'int square(int x) { return x * x; }\n' > build/square.c
+build/ftftlc-ilp32 -S -O3 --emit-ia32=i486 build/square.c > build/i486.ll
+build/ftftlc-ilp32 -S -O3 --emit-mcu-fast=esp32s3 build/square.c > build/s3.ll
 ```
 
 [Build and target options](docs/ftftlc.md) cover all eleven benchmark configurations, smaller profiles and how the exporter works.
