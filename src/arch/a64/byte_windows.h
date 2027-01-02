@@ -352,7 +352,6 @@ struct Dots {
         Inst* other = init.offset(src, gap);
         Block *one = f.new_block(), *multi = f.new_block(), *pair = f.new_block(), *triple = f.new_block();
         if (!f.profiled) one->hint_cold = triple->hint_cold = true;
-        one->align_loop32 = true;
         pair->align_loop32 = pair->stream_vectors = true;
         SadPrefix prefix;
         for (int i = 0; i < 4; ++i) prefix.x[i] = read_vector(init, src, 16 * i);
@@ -448,7 +447,6 @@ struct Dots {
     void bounded_sad(Function& f, Block* head, Block* wide, Block* tail, int maximum) {
         Block* fallback = f.new_block();
         IRBuilder init(f, head), rest(f, tail);
-        Inst* end = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -8)});
         Inst* other = init.offset(src, gap);
         Inst* ones = init.make(Op::Splat, Ty::V128, {init.constant(Ty::I64, 0x0101010101010101LL)});
         ones->mem = Ty::I64;
@@ -465,9 +463,7 @@ struct Dots {
         short_run.store(Ty::V128, dst, first)->set_align(1);
         short_run.branch(short_run.cmp(Op::Eq, c.bound, quartet), c.exit, cleanup);
 
-        // Start the full eight-block path on a fetch boundary after
-        // the first quartet's short-run branch.
-        wide->align_loop32 = tail->align_loop32 = true;
+        tail->align_loop32 = true;
         Block* current = wide;
         for (int j = 0; j < maximum; j += 8) {
             IRBuilder ib(f, current);
@@ -486,6 +482,8 @@ struct Dots {
             ib.branch(ib.cmp(Op::Ult, c.bound, ib.constant(Ty::I32, j + 16)), tail, next);
             current = next;
         }
+        // Only a partial run needs the rounded count.
+        Inst* end = rest.make(Op::And, Ty::I32, {c.bound, rest.constant(Ty::I32, -8)});
         rest.branch(rest.cmp(Op::Ult, end, c.bound), fallback, c.exit);
 
         // Fewer than eight blocks remain. At most one quartet can

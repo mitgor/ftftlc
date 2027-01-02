@@ -1304,6 +1304,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
             }
         for (usize k = 0; k < headers.size(); ++k) {
             for (Block* x : bodies[k]) in[x->id] = 1;
+            if (a64_cortex_a76 && split_exit_sum(headers[k], in)) uses_.build(f_), any = true;
             if (count_loop_to_zero(headers[k], in)) uses_.build(f_), any = true;
             for (Block* x : bodies[k]) in[x->id] = 0;
         }
@@ -1360,6 +1361,31 @@ class FuncGen : public FuncAlloc<FuncGen> {
             bounded_[phi] = s;
         }
     }
+    // Give the final value of a running sum a separate live range.
+    // The allocator can then keep the addition in the accumulator's
+    // register and put any necessary copy on the exit instead of the
+    // back edge. A single-predecessor exit needs only one phi operand.
+    bool split_exit_sum(Block* h, const Vec<u8>& in) {
+        LoopTest t;
+        if (!loop_test(h, in, t) || t.out->preds.size() != 1) return false;
+        for (Inst* phi : h->phis()) {
+            Inst* n = phi->ops[t.back];
+            if (phi->ty != Ty::I32 || n->op != Op::Add || n->block != t.test ||
+                n->ops[0] != phi || n->ops[1]->op == Op::Const) continue;
+            Inst* copy = nullptr;
+            for (Inst* u : uses_[n->id])
+                for (usize k = 0; k < u->ops.size(); ++k) {
+                    if (u->ops[k] != n) continue;
+                    // A phi uses its input on the incoming edge.
+                    const Block* at = u->op == Op::Phi ? u->block->preds[k] : u->block;
+                    if (in[at->id] || !dom(t.out, at)) continue;
+                    if (!copy) copy = IRBuilder(f_).after_phis(t.out).make(Op::Phi, n->ty, {n});
+                    set_operand(u, k, copy);
+                }
+            if (copy) return true;
+        }
+        return false;
+    }
     bool count_loop_to_zero(Block* h, const Vec<u8>& in) {
         LoopTest t;
         if (!loop_test(h, in, t) || uses_[t.compare->id].size() != 1) return false;
@@ -1384,6 +1410,19 @@ class FuncGen : public FuncAlloc<FuncGen> {
                         after.push_back({u, k});
                     }
             Op op = c->op;
+            // With a nonzero unsigned limit and unit stride, the first
+            // failing value is the limit itself. Count from -limit to
+            // zero in modular arithmetic, including limits above INT_MAX.
+            if (a64_cortex_a76 && by == 1 && start->is_const(0) && !constant && after.empty() &&
+                c->ops[0] == n && (stays ? op : opposite(op)) == Op::Ult &&
+                entry_decides(pre, true, [&](const Inst* g, bool taken) {
+                    if (g == end) return taken ? 1 : 0;
+                    if ((g->op == Op::Eq || g->op == Op::Ne || g->op == Op::Ugt) &&
+                        g->ops[0] == end && g->ops[1]->is_const(0))
+                        return taken == (g->op != Op::Eq) ? 1 : 0;
+                    return -1;
+                }))
+                op = stays ? Op::Ne : Op::Eq;
             bool bounded = false;
             if (op != Op::Eq && op != Op::Ne) {
                 if (c->ops[0] != n) op = turned(op);

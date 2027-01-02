@@ -79,7 +79,7 @@ for profile in rpi5 rpi5+nodotprod+nocrc+nolse; do
     echo "PASS $profile assembly, atomics, memory and CRC"
 done
 
-for src in study/rpi5/kernels.c study/rpi5/sad.c study/rpi5/q8.cpp benchmarks/compute/edges.c benchmarks/compute/edges.cpp study/apple_neon/windows.c \
+for src in study/rpi5/loop_exits.c study/rpi5/kernels.c study/rpi5/sad.c study/rpi5/q8.cpp benchmarks/compute/edges.c benchmarks/compute/edges.cpp study/apple_neon/windows.c \
            study/windows/byte_variants.c study/word_loops/probes.c study/apple_probe/check.c study/apple_groups/check.c benchmarks/native10/regress.c; do
     gcc -Ibuild -O0 -ffp-contract=off "$src" -o "$d/ref"
     "$d/ref" > "$d/expected"
