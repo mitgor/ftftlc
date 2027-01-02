@@ -88,6 +88,18 @@ with TemporaryDirectory() as work:
                 [fallback], timeout=30
             )
         print("PASS", name, "optimized path")
+    # Force both the wide and AVX2 routes on the same guarded inputs.
+    for feature in (None, "avx512f", "avx512bw", "avx512vl", "avx512vnni", "avxvnni"):
+        opts = ["-mno-" + feature] if feature else []
+        exe = tmp / "sad-bounds.exe"
+        sp.run([cc, "-O3", *opts, "study/windows/sad_bounds.c", "-o", exe], check=True)
+        sp.run([exe], check=True, timeout=30)
+        asm = sp.check_output([objdump, "-d", "--no-show-raw-insn", exe], text=True)
+        sums = [line for line in asm.splitlines() if "vpsadbw" in line]
+        assert any("%ymm" in line for line in sums)
+        expected = 4 * (1 + 2 + 4) if feature is None else 0
+        assert sum("%zmm" in line for line in sums) == expected, feature
+    print("PASS guarded SAD ranges with default and disabled features")
     for source, token, disabled in [
         ("study/apple_extended/rgba.c", "vpmaddubsw %zmm", ("avx512bw", "avx512vl")),
         ("study/windows/escape_bounds.c", "vpcompressb", ("avx512vbmi", "avx512vbmi2", "popcnt")),
@@ -148,6 +160,8 @@ with TemporaryDirectory() as work:
         for token in required:
             if token not in asm:
                 raise RuntimeError(f"Missing {token} in {lang}")
+        if lang == "c":
+            assert sum("vpsadbw" in line and "%zmm" in line for line in asm.splitlines()) == 16
         if lang == "cpp":
             lines = asm.splitlines()
             dots = [j for j, line in enumerate(lines) if "vpdpbusd" in line]

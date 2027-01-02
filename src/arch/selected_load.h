@@ -207,6 +207,38 @@ inline void tree(Function& f, Block* test, Block* single, Block* both, Block* jo
         both->succs.replace(join, single);
         single->preds.push_back(both);
         remove_pred(join, both);
+        // On the bounded path both entry and latch compare the left index
+        // with the same bound. Entry proves bound > 0. A left index below
+        // bound - 1 permits both loads, equality requires the guarded path,
+        // and a larger index exits without loading either child.
+        if (adjacent && tail->ops[1] == bound && pre->preds[0]->terminator()->ops[0]->ops[1] == bound) {
+            Block* setup = split_edge(f, pre, usize(0));
+            Vec<Block*> copies(f.blocks.size(), nullptr);
+            ValueMap selected(usize(f.next_id));
+            clone_region(f, {test, both, single, take, join, latch}, copies, selected);
+            Block *hot = copies[test->id], *back = copies[latch->id], *finish = f.new_block();
+            setup->take_last();
+            IRBuilder entry(f, setup);
+            Inst* last = entry.make(Op::Add, Ty::I32, {bound, entry.constant(Ty::I32, -1)});
+            entry.end(entry.cmp(Op::Ult, first, last), hot, test);
+            hot->take_last();
+            IRBuilder(f, hot).end(nullptr, copies[both->id]);
+            remove_pred(copies[single->id], hot);
+            Inst* next = selected.get(tail->ops[0]);
+            back->take_last();
+            IRBuilder loop(f, back);
+            loop.end(loop.cmp(Op::Ult, next, last), hot, finish);
+            finish->preds = {back};
+            IRBuilder rest(f, finish);
+            rest.end(rest.cmp(Op::Eq, next, last), test, exit);
+            test->preds.push_back(finish);
+            for (Inst* i : test->phis()) add_operand(i, selected.get(i->ops[1]));
+            for (Block* from : {join, latch}) {
+                usize pos = pred_index(exit, from);
+                exit->preds.push_back(from == join ? copies[join->id] : finish);
+                for (Inst* i : exit->phis()) add_operand(i, selected.get(i->ops[pos]));
+            }
+        }
 #endif
     }
     f.cfg_changed();

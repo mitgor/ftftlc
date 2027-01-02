@@ -6,6 +6,22 @@
 
 [Release notes](docs/releases/0.5.0.md) · [FTLC 0.6.2 integration](docs/ftftlc.md#upstream-integration) · [Checksums](https://github.com/mitgor/ftftlc/releases/download/v0.5.0/SHA256SUMS)
 
+## Windows x64 after 0.5.0
+
+On a Ryzen 9 9950X3D, the updated compiler recorded the lowest median process CPU time and estimated instruction count on **15 of 15** standard workloads. At plain `-O3`, the geometric mean speedup was **3.67×** over FTLC 0.6.2, **3.80×** over Clang and **3.65×** over GCC. FTFTLC can select AVX-512 at runtime. Clang and GCC used their default targets.
+
+* **Heapsort** took 3.985 µs per 1,024 keys, 17.2% less CPU time than GCC. One check covers both child loads on the fast path.
+* **Block SAD** took 24.52 ns per 32 blocks, 49.1% less CPU time than FTLC 0.6.2. The new AVX-512 loop reduces four results together.
+
+[All 15 results](study/windows/descent/results.md) · [Assembly and methodology](study/windows/descent/README.md) · [Comparison with 0.5.0](study/windows/descent/results.md#changes-from-050) · [CSV](study/windows/descent/windows.csv)
+
+<details>
+<summary>Windows x64 CPU time and instructions by workload</summary>
+
+![Windows x64 measurements for each of the four compilers](study/windows/descent/comparison.svg)
+
+</details>
+
 ## Standard native benchmarks
 
 [All 15 workloads](study/release05/results.md) · [Measurements and reproduction](study/release05/README.md) · [CPU chart](study/release05/cpu_us.svg) · [Instruction chart](study/release05/instructions.svg)

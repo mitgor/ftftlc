@@ -1,5 +1,7 @@
 # Native Windows x64 optimizations
 
+The [latest Windows x64 study](descent/README.md) examines two-child tree traversal and four-block AVX-512 SAD. It includes a [fresh comparison of all 15 tasks](descent/results.md) and separate measurements against 0.5.0.
+
 See the [0.5.0 results](../release05/results.md) for all 15 workloads against upstream FTLC 0.6.2, Clang and GCC. The studies below preserve their original versions and inputs.
 
 [Results](results/summary.md) · [CPU chart](results/cpu_us.svg) · [Instruction chart](results/instructions.svg) · [CSV](results/native.csv) · [Windows samples](results/windows.json) · [Instruction estimates](results/trace.json) · [Apple measurements](../apple_adaptive/README.md)

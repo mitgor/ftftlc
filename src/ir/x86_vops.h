@@ -13,6 +13,8 @@ namespace Ftl::IR {
 // Late guarded VMem operations. The low 32 bits of dot8 hold the
 // displacement of the second input plane.
 constexpr i64 x86_vmem_dot8 = 1LL << 60;
+// Four independent SAD reductions. Bits 32..35 count 64-byte chunks.
+constexpr i64 x86_vmem_sad4 = x86_vmem_dot8 | (1LL << 36);
 // One byte per term, two coefficients in [-2, 2] biased by two.
 constexpr i64 x86_vmem_diffs = 2LL << 60;
 // One 64-byte input and an output cursor.
