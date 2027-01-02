@@ -4,9 +4,28 @@
 
 [FTFTLC 0.4.0](https://github.com/mitgor/ftftlc/releases/tag/v0.4.0) includes four host archives. Match the archive to the computer that runs the compiler. Compare its SHA-256 with the published `SHA256SUMS` before extracting it. Each package includes a native driver and a separate exporter. The drivers retain the upstream-based build identifier `0.5.9-ftftlc.4`.
 
+## Upstream integration
+
+The source build identifies itself as `0.6.2-ftftlc.1`. Its upstream base is [FTLC 0.6.2](https://github.com/rysana-os/ftlc/releases/tag/0.6.2) at [af021ce](https://github.com/rysana-os/ftlc/commit/af021ce8d042e0b0b31d5b407c3276de04aacd6b). The merge includes the intervening releases since 0.5.9.
+
+| Area | What changed |
+|---|---|
+| Code generation | [0.5.10](changes/v0.5.10.md) improved ARM64 register allocation across calls, vectorized additional conversions and fixed an AVX2 unsigned comparison. [0.6.2](changes/v0.6.2.md) adds loop and constant evaluation optimizations. |
+| C++ | [0.5.11](changes/v0.5.11.md) and [0.6.1](changes/v0.6.1.md) fix declaration parsing and copy construction with a braced argument. |
+| Runtime | [0.6.0](changes/v0.6.0.md) introduced [experimental FTL libraries](ftl-libraries.md) including JSON, gzip and Zstandard. The current headers include upstream's HTTP and TLS resource limits. |
+| Build cache | Related commands can share compiled functions. FTFTLC keeps its cache separate and includes resolved Linux ARM64 CPU features in the cache keys. To audit reuse, set `FTLC_CACHE=1` and `FTLC_CACHE_VERIFY=full` and compile twice. |
+
+FTFTLC keeps its own drivers, ARM64 and x64 passes, Raspberry Pi 5 defaults, ILP32 exporter and release workflow. The upstream CUDA and TypeScript sources remain in the tree. The standard scripts do not build those tools. FTFTLC disables the upstream install and upgrade commands to prevent replacement of the fork.
+
+The ARM64 backend uses a separate encoding bit for FTFTLC operations. This keeps dot products distinct from floating-point widening and keeps table lookups distinct from upstream intrinsics. The byte reducer handles counts, sums and products separately. The escape pass recognizes either a shifted mask or a shifted word, while retaining the table and overlap checks.
+
+After building on macOS or Linux, run `sh study/upstream/check.sh` for the [language and library tests](../study/upstream/release.cpp) and [vector checks](../study/upstream/lanes.c). On Windows compile and run those same files with `build/ftftlc.exe -O3`. On macOS the script also checks for dot products and floating-point conversions in the same executable and reruns the test with dot products disabled.
+
+The [published benchmarks](../study/windows/results/summary.md) record earlier compilers. Use the linked commits to reproduce those measurements, including the historical 0.5.9 Windows benchmark bootstrap. For new source builds use the commands below.
+
 ## Building on each host
 
-The entry points below build the native driver and optionally pass compiler arguments through to it. Run the command for your system from the checkout root. Omit the arguments after the script name to build only. The first run downloads the host's FTLC 0.5.9 bootstrap and checks its SHA-256 against [checksums.txt](../checksums.txt). The resulting FTFTLC executable has its own hash.
+The entry points below build the native driver and optionally pass compiler arguments through to it. Run the command for your system from the checkout root. Omit the arguments after the script name to build only. The first run downloads the host's FTLC 0.6.2 bootstrap and checks its SHA-256 against [checksums.txt](../checksums.txt). The resulting FTFTLC executable has its own hash.
 
 ```sh
 # Apple Silicon macOS
