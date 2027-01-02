@@ -35,6 +35,7 @@ jobs:
       - run: python3 study/windows/publish.py
       - run: python3 study/release05/report.py
       - run: python3 study/windows/descent/publish.py
+      - run: python3 study/windows/descent/publish.py --leaf
       - run: python3 study/apple_descent/publish.py
       - run: python3 study/rpi5/report.py
       - run: python3 study/apple_scan/compare.py
@@ -54,10 +55,14 @@ jobs:
           FTLC_VERIFY_IR: "1"
       - run: ./build/verify
       - run: sh study/upstream/check-tree.sh
-      - name: Check four-block SAD at page boundaries
+      - name: Check guarded heaps and SAD displacement limits
         run: |
+          FTLC_VERIFY_IR=1 build/ftftlc -O3 study/windows/heap_bounds.c -o build/heap-bounds
+          ./build/heap-bounds
           FTLC_VERIFY_IR=1 build/ftftlc -O3 study/windows/sad_bounds.c -o build/sad-bounds
           ./build/sad-bounds
+          FTLC_VERIFY_IR=1 build/ftftlc -O3 study/windows/sad_offsets.c -o build/sad-offsets
+          ./build/sad-offsets
       - run: sh study/upstream/check.sh
       - run: python3 benchmarks/compute/bench.py --smoke --labels ftftlc
   linux-arm64:

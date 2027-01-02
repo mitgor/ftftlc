@@ -15,6 +15,14 @@ namespace Ftl::IR {
 constexpr i64 x86_vmem_dot8 = 1LL << 60;
 // Four independent SAD reductions. Bits 32..35 count 64-byte chunks.
 constexpr i64 x86_vmem_sad4 = x86_vmem_dot8 | (1LL << 36);
+// A full ZMM memory operand can encode [-128, 127] cache lines in
+// one displacement byte. Shift the common cursor only if both planes
+// then fit, keeping the cursor at or before the second plane.
+constexpr i32 x86_sad_bias(i64 gap, int chunks) {
+    const i64 last = gap + (4 * chunks - 1) * 64;
+    if (gap % 64 || last <= 127 * 64 || last > 255 * 64) return 0;
+    return gap < 128 * 64 ? i32(gap) : 128 * 64;
+}
 // One byte per term, two coefficients in [-2, 2] biased by two.
 constexpr i64 x86_vmem_diffs = 2LL << 60;
 // One 64-byte input and an output cursor.
