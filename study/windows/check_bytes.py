@@ -88,6 +88,24 @@ with TemporaryDirectory() as work:
                 [fallback], timeout=30
             )
         print("PASS", name, "optimized path")
+    exe = tmp / "heap-bounds.exe"
+    compile_one(cc, "-O3", "study/windows/heap_bounds.c", exe)
+    sp.run([exe], check=True, timeout=30)
+    print("PASS 46,234 guarded small heaps")
+    # For 256-byte rows, gaps of 113 and 240 cache lines need the
+    # shifted cursor. 112, 241 and non-integral distances must not shift.
+    exe = tmp / "sad-offsets.exe"
+    compile_one(cc, "-O3", "study/windows/sad_offsets.c", exe)
+    sp.run([exe], check=True, timeout=30)
+    asm = sp.check_output([objdump, "-d", "--no-show-raw-insn", exe], text=True)
+    loads = [
+        line for line in asm.splitlines()
+        if "vmovdqu64" in line and "%zmm" in line and "-0x" in line
+    ]
+    assert len(loads) == 32
+    assert any("-0x1c40(" in line for line in loads)
+    assert any("-0x2000(" in line for line in loads)
+    print("PASS SAD displacement boundaries")
     # Force both the wide and AVX2 routes on the same guarded inputs.
     for feature in (None, "avx512f", "avx512bw", "avx512vl", "avx512vnni", "avxvnni"):
         opts = ["-mno-" + feature] if feature else []
