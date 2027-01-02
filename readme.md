@@ -14,21 +14,31 @@ The [original profile comparison](study/cpu/results.md) found that locking cut M
 
 ## Apple Silicon with native targets
 
-On the Apple M4 Max, locked FTFTLC recorded lower median **CPU time, cycles and retired instructions on all 15 workloads** than FTLC 0.6.2, Apple Clang and GCC. The geometric mean speedups in CPU time were **2.73×**, **2.13×** and **2.51×** respectively. FTFTLC used `-O3 -lockcputype` and the other compilers used `-O3 -mcpu=native`. Plain FTFTLC also gets the two new ARM64 optimizations.
+On the Apple M4 Max, locked FTFTLC recorded lower median **CPU time, cycles and retired instructions on all 15 workloads** than FTLC 0.6.2, Apple Clang and GCC. Geometric mean CPU speedups were **2.73×**, **2.14×** and **2.53×** respectively. FTFTLC used `-O3 -lockcputype`. The three peers used `-O3 -mcpu=native`. Plain FTFTLC also gets the new ARM64 optimizations.
 
-| CPU time per call | FTFTLC default | FTFTLC locked | FTLC 0.6.2 | Apple Clang 21 | GCC 16.2.0 |
+| Median CPU time | Default | Locked | FTLC 0.6.2 | Apple Clang 21 | GCC 16.2.0 |
 |---|---:|---:|---:|---:|---:|
-| FIR, 4,080 outputs | **1.2830 µs** | 1.2939 µs | 9.7437 µs | 1.8593 µs | 7.7418 µs |
-| Varints, 3,072 values | 1.8014 µs | **1.7951 µs** | 4.9129 µs | 3.4209 µs | 3.8831 µs |
+| Fluid, 8 steps | **11.957 µs** | 11.975 µs | 19.530 µs | 16.538 µs | 16.379 µs |
+| 7-Zip LZMA encode | 106.531 ms | **106.261 ms** | 111.105 ms | 109.418 ms | 108.813 ms |
+| 7-Zip LZMA decode | **12.598 ms** | 12.606 ms | 16.549 ms | 13.285 ms | 16.653 ms |
 
-For mirrored FIR coefficients the compiler pairs NEON loads and halves the vector multiplies. Base-128 decoding uses bitfield inserts and a direct exit for each length. Locked FTFTLC used **30.4% less CPU time on FIR** and **47.5% less on varints** than native Apple Clang.
+Moving boundary checks outside the inner loop and using NEON lane multiplies cut fluid CPU time by **8.60%** and retired instructions by **34.67%** in a separate side-by-side run against the previous locked build. LZMA encoding and decoding used **4.07%** and **23.46%** less CPU time, respectively. Decoding retired 20.17% more instructions.
 
-[All 15 results](study/apple_fir/results.md) · [Assembly and controls](study/apple_fir/README.md) · [CSV](study/apple_fir/apple.csv)
+The standard suite filters batches by performance-core residency. The separate 7-Zip SDK runs include all core placements, use one thread per worker and process 1.0625 MiB per call. They are excluded from the 15-workload averages. The Mac had concurrent load. See the report for dispersion and batch retention.
+
+[All 15 results and 7-Zip](study/apple_fluid/results.md) · [Assembly and controls](study/apple_fluid/README.md) · [CSV](study/apple_fluid/apple.csv) · [Earlier FIR and varints](study/apple_fir/README.md)
 
 <details>
 <summary>Apple Silicon CPU time and instructions with native targets</summary>
 
-![Locked FTFTLC and the three native comparison builds on Apple Silicon](study/apple_fir/comparison.svg)
+![Locked FTFTLC and the three native comparison builds on Apple Silicon](study/apple_fluid/comparison.svg)
+
+</details>
+
+<details>
+<summary>Single-threaded 7-Zip LZMA CPU time</summary>
+
+![LZMA encoding and decoding on the Apple M4 Max](study/apple_fluid/lzma.svg)
 
 </details>
 
