@@ -2,11 +2,11 @@
 
 **Faster Than Faster Than Light** is an experimental C23 and C++23 compiler fork of [FTLC 0.6.2](https://github.com/rysana-os/ftlc/tree/af021ce8d042e0b0b31d5b407c3276de04aacd6b). Its Raspberry Pi 5, Apple Silicon, Windows x64, Linux x64 and 32-bit code generation paths optimize packed data, variable-length fields, bounded byte comparisons and CRC loops.
 
-[Download 0.5.0](https://github.com/mitgor/ftftlc/releases/tag/v0.5.0) · [Build](#build) · [Benchmark methods](benchmarks/README.md) · [Native results CSV](study/release05/native.csv) · [Cross-platform results](benchmarks/extended/results/suite.csv) · [Platform guides](#documentation)
+[Download 0.6.0](https://github.com/mitgor/ftftlc/releases/tag/v0.6.0) · [Build](#build) · [Benchmark methods](benchmarks/README.md) · [Apple results CSV](study/apple_cells/apple.csv) · [Cross-platform results](benchmarks/extended/results/suite.csv) · [Platform guides](#documentation)
 
-[Release notes](docs/releases/0.5.0.md) · [FTLC 0.6.2 integration](docs/ftftlc.md#upstream-integration) · [Checksums](https://github.com/mitgor/ftftlc/releases/download/v0.5.0/SHA256SUMS)
+[Release notes](docs/releases/0.6.0.md) · [FTLC 0.6.2 integration](docs/ftftlc.md#upstream-integration) · [Checksums](https://github.com/mitgor/ftftlc/releases/download/v0.6.0/SHA256SUMS)
 
-## CPU tuning in source builds
+## CPU tuning
 
 Use `-mtune=native` to tune cache decisions or `-lockcputype` to specialize for the selected CPU. A locked binary may require instructions unavailable on another machine. [Export a profile or run calibration](study/cpu/README.md).
 
@@ -14,31 +14,31 @@ The [original profile comparison](study/cpu/results.md) found that locking cut M
 
 ## Apple Silicon with native targets
 
-On the Apple M4 Max, locked FTFTLC recorded lower median **CPU time, cycles and retired instructions on all 15 workloads** than FTLC 0.6.2, Apple Clang and GCC. Geometric mean CPU speedups were **2.73×**, **2.14×** and **2.53×** respectively. FTFTLC used `-O3 -lockcputype`. The three peers used `-O3 -mcpu=native`. Plain FTFTLC also gets the new ARM64 optimizations.
+On the Apple M4 Max, locked FTFTLC recorded lower median **CPU time, cycles and retired instructions on all 15 workloads** than FTLC 0.6.2, Apple Clang and GCC. Geometric mean CPU speedups were **2.80×**, **2.18×** and **2.58×** respectively. FTFTLC used `-O3 -lockcputype`. The three peers used `-O3 -mcpu=native`. Plain FTFTLC also gets the new ARM64 optimizations.
 
 | Median CPU time | Default | Locked | FTLC 0.6.2 | Apple Clang 21 | GCC 16.2.0 |
 |---|---:|---:|---:|---:|---:|
-| Fluid, 8 steps | **11.957 µs** | 11.975 µs | 19.530 µs | 16.538 µs | 16.379 µs |
-| 7-Zip LZMA encode | 106.531 ms | **106.261 ms** | 111.105 ms | 109.418 ms | 108.813 ms |
-| 7-Zip LZMA decode | **12.598 ms** | 12.606 ms | 16.549 ms | 13.285 ms | 16.653 ms |
+| Fluid, 8 steps | 8.651 µs | **8.640 µs** | 20.121 µs | 17.027 µs | 16.869 µs |
+| 7-Zip LZMA encode | **88.508 ms** | 88.581 ms | 91.715 ms | 91.742 ms | 91.032 ms |
+| 7-Zip LZMA decode | 11.443 ms | **11.437 ms** | 15.118 ms | 12.157 ms | 15.236 ms |
 
-Moving boundary checks outside the inner loop and using NEON lane multiplies cut fluid CPU time by **8.60%** and retired instructions by **34.67%** in a separate side-by-side run against the previous locked build. LZMA encoding and decoding used **4.07%** and **23.46%** less CPU time, respectively. Decoding retired 20.17% more instructions.
+A separate side-by-side comparison with the locked PR #41 build found that processing four fluid cells per NEON vector cut CPU time by **30.18%**. The 7-Zip SDK runs showed smaller changes. Encoding took 0.23% more CPU time and decoding took 0.58% less.
 
-The standard suite filters batches by performance-core residency. The separate 7-Zip SDK runs include all core placements, use one thread per worker and process 1.0625 MiB per call. They are excluded from the 15-workload averages. The Mac had concurrent load. See the report for dispersion and batch retention.
+The standard suite filters batches by performance-core residency. The separate 7-Zip SDK measurements above include all core placements, use one thread per worker and process 1.0625 MiB per call. They are excluded from the 15-workload averages. Load varied during the run. See the report for dispersion, batch retention and a second 7-Zip comparison using the performance-core filter.
 
-[All 15 results and 7-Zip](study/apple_fluid/results.md) · [Assembly and controls](study/apple_fluid/README.md) · [CSV](study/apple_fluid/apple.csv) · [Earlier FIR and varints](study/apple_fir/README.md)
+[All 15 results and 7-Zip](study/apple_cells/results.md) · [Assembly and controls](study/apple_cells/README.md) · [CSV](study/apple_cells/apple.csv) · [Earlier FIR and varints](study/apple_fir/README.md)
 
 <details>
 <summary>Apple Silicon CPU time and instructions with native targets</summary>
 
-![Locked FTFTLC and the three native comparison builds on Apple Silicon](study/apple_fluid/comparison.svg)
+![Locked FTFTLC and the three native comparison builds on Apple Silicon](study/apple_cells/comparison.svg)
 
 </details>
 
 <details>
 <summary>Single-threaded 7-Zip LZMA CPU time</summary>
 
-![LZMA encoding and decoding on the Apple M4 Max](study/apple_fluid/lzma.svg)
+![LZMA encoding and decoding on the Apple M4 Max](study/apple_cells/lzma.svg)
 
 </details>
 
@@ -124,7 +124,7 @@ Heapsort now handles a single remaining child directly. In a [separate compariso
 
 </details>
 
-## Standard native benchmarks
+## Standard native benchmarks for 0.5.0
 
 [All 15 workloads](study/release05/results.md) · [Measurements and reproduction](study/release05/README.md) · [CPU chart](study/release05/cpu_us.svg) · [Instruction chart](study/release05/instructions.svg)
 
@@ -246,7 +246,7 @@ Apple counts are rounded medians of hardware instructions retired by a native wo
 
 ## Build
 
-[Release 0.5.0](https://github.com/mitgor/ftftlc/releases/tag/v0.5.0) includes the native compiler and ILP32 exporter for all four hosts. The macOS and Linux archives also include the Raspberry Pi 5 compiler. See the [release notes](docs/releases/0.4.0.md) for commands and platform requirements. Verify your download against `SHA256SUMS`. The drivers report the upstream-based version `0.5.9-ftftlc.4`.
+[Release 0.6.0](https://github.com/mitgor/ftftlc/releases/tag/v0.6.0) includes the native compiler and ILP32 exporter for all four hosts. The macOS and Linux archives also include the Raspberry Pi 5 compiler. See the [release notes](docs/releases/0.6.0.md) for commands and platform requirements. Verify your download against `SHA256SUMS`. The drivers report the upstream-based version `0.6.2-ftftlc.2`.
 
 The build scripts fetch FTLC 0.6.2 if needed and verify the host bootstrap against [checksums.txt](checksums.txt). Use the script for your host from the checkout root. The optional second command compiles your own source.
 

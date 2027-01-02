@@ -2,7 +2,7 @@
 
 [Native measurements](results.md) · [CPU chart](comparison.svg) · [Calibration](calibration.md) · [CSV](native.csv)
 
-The [newest Apple Silicon comparison](../apple_fluid/README.md) includes the 15 native workloads and separate 7-Zip measurements. The [newest x64 comparison](../x64_fluid/README.md) covers the same workloads on Windows and Linux under WSL 2. The [Apple Silicon](../apple_fir/README.md) and [Windows](../windows/fir/README.md) follow-ups rerun all 15 workloads with new FIR and varint code generation using the same native flags. The results here preserve the original CPU profile comparison.
+The [newest Apple Silicon comparison](../apple_cells/README.md) includes the 15 native workloads and separate 7-Zip measurements. The [newest x64 comparison](../x64_fluid/README.md) covers the same workloads on Windows and Linux under WSL 2. The [Apple Silicon](../apple_fir/README.md) and [Windows](../windows/fir/README.md) follow-ups rerun all 15 workloads with new FIR and varint code generation using the same native flags. The results here preserve the original CPU profile comparison.
 
 ## Findings
 
