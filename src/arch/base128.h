@@ -9,10 +9,13 @@ using namespace IR;
 // terminator. Keep the scalar path for short tails and long continuations.
 struct Decoder : ByteFields::Stream {
     void lower(Function& f) {
+        // On Windows x64, duplicating the store and backedge also removes
+        // the jump to a shared commit block on each completed value.
+        const bool split_exits = a64_cortex_a76 || (target_is_x64 && target_os_windows);
         Block *loop = f.new_block(), *put = f.new_block(), *tail = f.new_block(), *fallback = f.new_block();
         // Keep the first continuation tests in the same 32-byte
         // fetch region regardless of the preceding function's size.
-        if (a64_cortex_a76) {
+        if (split_exits) {
             f.align = max<u32>(32, f.align);
             loop->align_loop32 = true;
         }
@@ -30,9 +33,9 @@ struct Decoder : ByteFields::Stream {
         Inst* c = start.make(Op::Phi, Ty::I32, {zero});
         Inst* ptr = start.make(Op::Add, Ty::I64, {src, start.make(Op::ZExt, Ty::I64, {i})});
         IRBuilder store(f, put);
-        Inst* bits = a64_cortex_a76 ? nullptr : store.make(Op::Phi, Ty::I32);
+        Inst* bits = split_exits ? nullptr : store.make(Op::Phi, Ty::I32);
         Inst* next = store.make(Op::Phi, Ty::I32);
-        Inst* inc = a64_cortex_a76 ? store.make(Op::Phi, Ty::I32) : nullptr;
+        Inst* inc = split_exits ? store.make(Op::Phi, Ty::I32) : nullptr;
         auto emit_word = [&](IRBuilder& out, Inst* value) {
             Inst* index = out.make(Op::ZExt, Ty::I64, {c});
             Inst* off = out.make(Op::Shl, Ty::I64, {index, out.constant(Ty::I32, 2)});
@@ -56,9 +59,9 @@ struct Decoder : ByteFields::Stream {
             };
             Inst* high = ib.make(Op::And, Ty::I32, {x, ib.constant(Ty::I32, 128)});
             Block* cont = j == 4 ? fallback : lanes[j + 1];
-            if (a64_cortex_a76) {
+            if (split_exits) {
                 // Let continuations fall through. A terminating byte is
-                // already below 128, so ORR can shift it directly into
+                // already below 128, so shift it directly into
                 // the result without masking its payload first.
                 Block* hit = f.new_block();
                 IRBuilder finish(f, hit);
@@ -81,7 +84,7 @@ struct Decoder : ByteFields::Stream {
                 ib.branch(ib.cmp(Op::Ne, high, zero), cont, put);
             }
         }
-        if (a64_cortex_a76)
+        if (split_exits)
             store.branch(nullptr, tail);
         else {
             inc = emit_word(store, bits);

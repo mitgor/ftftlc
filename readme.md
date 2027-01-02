@@ -10,9 +10,27 @@
 
 Use `-mtune=native` to tune cache decisions or `-lockcputype` to specialize for the selected CPU. A locked binary may require instructions unavailable on another machine. [Export a profile or run calibration](study/cpu/README.md).
 
-In a [separate native-target comparison](study/cpu/results.md), locked FTFTLC recorded the lowest median CPU time among the four compilers on 15/15 Apple M4 Max workloads and 13/15 Ryzen 9 9950X3D workloads. Clang led Windows FIR and varints. Compared with default FTFTLC, locking cut M4 Max lookup time by 3.29% and grew that worker by 82,560 bytes. The suite-wide change was under 0.2% on either host.
+The [original profile comparison](study/cpu/results.md) found that locking cut M4 Max lookup time by 3.29% and grew that worker by 82,560 bytes. The suite-wide change was under 0.2% on either host. [Chart of changes from plain `-O3`](study/cpu/comparison.svg) · [Working sets from 4 KiB to 256 MiB](study/cpu/calibration.md)
 
-[Chart of changes from plain `-O3`](study/cpu/comparison.svg) · [Results and binary sizes](study/cpu/results.md) · [Working sets from 4 KiB to 256 MiB](study/cpu/calibration.md)
+## Windows x64 with native targets
+
+On a Ryzen 9 9950X3D, locked FTFTLC recorded lower median process CPU time than FTLC 0.6.2, Clang and GCC on **15 of 15 workloads**. The geometric mean speedups were **3.86×**, **2.30×** and **3.18×** respectively. All used `-O3`. FTFTLC used `-lockcputype` and the others used `-march=native`. The table also includes plain FTFTLC from the same run.
+
+| CPU time per call | FTFTLC default | FTFTLC locked | FTLC 0.6.2 | Clang 23.1.8 | GCC 16.2.0 |
+|---|---:|---:|---:|---:|---:|
+| FIR, 4,080 outputs | 0.9685 µs | **0.9676 µs** | 9.1059 µs | 1.2140 µs | 7.1998 µs |
+| Varints, 3,072 values | **1.4709 µs** | 1.4839 µs | 3.6086 µs | 1.8681 µs | 3.8051 µs |
+
+Paired AVX-512 vectors and separate varint exits cut locked CPU time relative to native Clang by **20.3% on FIR** and **20.6% on varints**. Clang still executed fewer estimated instructions on FIR. The smallest CPU lead was 1.0% on histogram, close enough that another run could reverse it.
+
+[All 15 results](study/windows/fir/results.md) · [Assembly and input order](study/windows/fir/README.md) · [CSV](study/windows/fir/windows.csv)
+
+<details>
+<summary>Windows x64 CPU time and instructions with native targets</summary>
+
+![Locked FTFTLC and the three native comparison builds](study/windows/fir/comparison.svg)
+
+</details>
 
 ## Apple Silicon after 0.5.0
 
@@ -34,7 +52,7 @@ The heap loop checks for both children together and uses one comparison to selec
 
 </details>
 
-## Windows x64 after 0.5.0
+## Earlier Windows x64 comparison with default targets
 
 On a Ryzen 9 9950X3D, FTFTLC recorded the lowest median process CPU time and estimated instruction count on **15 of 15** unchanged workloads. At plain `-O3`, the geometric mean speedup in CPU time was **3.69×** over FTLC 0.6.2, **3.79×** over Clang and **3.65×** over GCC. FTFTLC can select AVX-512 at runtime. Clang and GCC used their default targets.
 

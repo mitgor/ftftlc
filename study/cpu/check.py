@@ -74,13 +74,26 @@ with tempfile.TemporaryDirectory() as work:
     for g in ([64, 128, 256, 512] if mac else [16, 32, 64]):
         replay(dict(profile, probe_group=g))
 
+    if sys.platform.startswith("linux") or win:
+        bounds = "study/windows/fir/bounds.c"
+        build(src=bounds)
+        build("-lockcputype", src=bounds)
+        build("-lockcputype", "-mno-avx512f", src=bounds)
+
     if win:
         dump = "llvm-mingw-20261215-ucrt-x86_64/bin/llvm-objdump.exe"
 
-        def assembly(*flags):
-            build(*flags, src="benchmarks/compute/kernels.c", run=False)
+        def assembly(*flags, src="benchmarks/compute/kernels.c"):
+            build(*flags, src=src, run=False)
             return sp.check_output([dump, "-d", "--no-show-raw-insn", binary], text=True)
 
+        def fir_products(*flags):
+            lines = assembly(*flags, src=source).splitlines()
+            return sum("vpmulld" in line and "%zmm" in line for line in lines)
+
+        # Each of the 16 coefficients drives two full-width multiplies.
+        assert fir_products() >= 32
+        assert fir_products("-lockcputype", "-mno-avx512f") == 0
         portable = assembly()
         locked = assembly("-lockcputype")
         assert "cpuid" in portable and "xgetbv" in portable

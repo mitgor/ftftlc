@@ -58,6 +58,8 @@ build/ftftlc -O3 -lockcputype -mcpu-profile=local.json hello.c -o hello
 
 The [CPU profile guide](../study/cpu/README.md) covers Windows and Linux x64, Apple Silicon, named presets, calibration and [native performance](../study/cpu/results.md).
 
+Source builds on Windows x64 can process 32 FIR outputs with paired AVX-512 vectors and use separate exits for one- through five-byte unsigned varints. Both optimizations work at plain `-O3`. Use `-mno-avx512f` to keep the AVX2 filter path. The [native comparison](../study/windows/fir/README.md) includes both FTFTLC modes and tests reordered inputs.
+
 ## Raspberry Pi 5
 
 Build the [Pi 5 driver](../study/rpi5/README.md) with `sh build.sh --rpi5` on any of the three Unix hosts above. The compiler runs on the build host and targets 64-bit Linux on Cortex-A76. Use `build/ftftlc-rpi5 -O3 hello.c -o hello`. The usual Linux ARM64 driver also supports `build/ftftlc -O3 -mcpu=rpi5 hello.c -o hello`. The macOS and Linux downloads include the Pi 5 driver. Use `./ftftlc-rpi5` from the extracted directory.

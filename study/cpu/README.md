@@ -2,6 +2,8 @@
 
 [Native measurements](results.md) · [CPU chart](comparison.svg) · [Calibration](calibration.md) · [CSV](native.csv)
 
+The [Windows follow-up](../windows/fir/README.md) reruns all 15 workloads with new FIR and varint code generation using the same native flags. The results here preserve the original CPU profile comparison.
+
 ## Findings
 
 * On the M4 Max, the larger lookup group cut CPU time from 1.8425 to 1.7818 µs on the standard input. The native worker grew by 82,560 bytes. A separate [calibration](calibration.md) favored 256 sites over 512 on other input lengths. The C and C++ compute workers had identical machine code in both modes, so their small timing differences give no evidence of a compiler improvement.

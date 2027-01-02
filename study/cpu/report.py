@@ -1,7 +1,6 @@
 """Validate the CPU profile study and rebuild derived files with --write."""
 
 import csv
-from hashlib import sha256
 from io import StringIO
 import json
 from pathlib import Path
@@ -10,13 +9,12 @@ import sys
 import xml.etree.ElementTree as ET
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE.parent))
 from release05.report import TASKS, HOSTS, value
+from cpu.metrics import collect, labels
 
 if not __debug__:
     raise RuntimeError("Enable assertions")
-labels = ["default", "ftftlc", "ftlc", "clang", "gcc"]
 hosts = ["apple", "windows"]
 
 
@@ -30,71 +28,6 @@ def save(name, text):
         path.write_text(text, encoding="utf-8", newline="\n")
     else:
         assert path.read_text(encoding="utf-8") == text, path
-
-
-def collect(host):
-    data = read(host + ".json")
-    win = host == "windows"
-    assert not data["smoke"] and data["cpu"].startswith(
-        HOSTS[host] if not win else "AMD " + HOSTS[host]
-    )
-    assert data["compilers"]["ftlc"]["version"].startswith("ftlc 0.6.2 ")
-    assert data["compilers"]["default"]["sha256"] == data["compilers"]["ftftlc"]["sha256"]
-    assert data["results"].keys() == data["workers"].keys() == TASKS.keys()
-    for cc in labels:
-        flags = ["-O3"]
-        if cc != "default":
-            flags.append(
-                "-lockcputype" if cc == "ftftlc" else ("-march=native" if win else "-mcpu=native")
-            )
-        assert data["compilers"][cc]["flags"] == flags
-        for kind in ("native", "c", "cpp"):
-            assert len(data["binaries"][cc][kind]) == 64 and data["sizes"][cc][kind] > 0
-    for name, h in data["sources"].items():
-        if name.startswith("benchmarks/"):
-            assert sha256((ROOT / name).read_bytes()).hexdigest() == h, name
-        if win:
-            assert apple["sources"][name] == h, name
-    if win:
-        trace = read("trace.json")
-        assert trace["binaries"] == data["binaries"]
-        assert trace["flags"] == ["-disable_traces", "-tls_flags", "0"]
-    rows = {}
-    for task in TASKS:
-        row = rows[task] = {}
-        for cc in labels:
-            record = data["results"][task][cc]
-            assert record["max_error"] <= (1e-6 if task == "fluid" else 0)
-            samples = record["samples"]
-            assert len(samples) == 10
-            assert all(
-                x["cpu_ns"] >= 2e9 and min(x["cycles"], x["repeats"], x["wall_ns"]) > 0
-                for x in samples
-            )
-
-            def series(field):
-                return [x[field] / x["repeats"] for x in samples]
-
-            cpu = median(series("cpu_ns"))
-            if win:
-                pairs = trace["totals"][task][cc]
-                assert len(pairs) == 3 and all(y > x > 0 for x, y in pairs)
-                counts = median((y - x) / 256 for x, y in pairs)
-            else:
-                assert all(
-                    x["p_instructions"] >= 0.99 * x["instructions"] > 0
-                    and x["attempted"] >= x["accepted"] > 0
-                    for x in samples
-                )
-                counts = median(series("instructions"))
-            row[cc] = dict(
-                cpu_us=cpu / 1000,
-                instructions=counts,
-                wall_us=median(series("wall_ns")) / 1000,
-                cycle_units=median(series("cycles")),
-                cpu_mad_pct=100 * median(abs(x - cpu) for x in series("cpu_ns")) / cpu,
-            )
-    return rows
 
 
 def delta(row):
@@ -177,7 +110,12 @@ def plot(tables):
 
 
 apple = read("apple.json")
-tables = {host: collect(host) for host in hosts}
+windows = read("windows.json")
+assert windows["sources"].items() <= apple["sources"].items()
+tables = {
+    "apple": collect("apple", apple),
+    "windows": collect("windows", windows, read("trace.json")),
+}
 plot(tables)
 out = StringIO()
 csvout = csv.writer(out, lineterminator="\n")
