@@ -449,7 +449,7 @@ inline void lower(Function& f) {
     }
     if (changed) {
         eliminate_dead_code(f);
-        if constexpr (target_os_windows) group_retries(f);
+        group_retries(f);
     }
 }
 } // namespace Ftl::Backend::ScaledAccess

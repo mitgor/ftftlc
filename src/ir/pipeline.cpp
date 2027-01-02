@@ -725,14 +725,14 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             if (merge_equal_addresses(f)) eliminate_dead_code(f);
         sink_into_arms(f);
         if (drop_stores_of_loaded_values(f)) drop_dead(f), eliminate_dead_code(f);
-        if constexpr (arch_info.arch == Arch::A64 || target_os_windows) {
+        if constexpr (arch_info.arch == Arch::A64 || target_is_x64) {
             bool changed = fold_packed_bytes(f);
             if constexpr (!target_is_x64) changed |= fold_bit_reverse(f);
             else if (loops && level >= 3 && !small) changed |= fold_bit_reverse(f, &m);
             if (changed) eliminate_dead_code(f);
             if (loops && level >= 3 && !small) {
                 if (fold_byte_classes(m, f)) compute_rpo(f), compute_dominators(f);
-                Backend::WordLoops::lower_rgba(m, f);
+                if (!target_is_x64 || vectors_free(m, f)) Backend::WordLoops::lower_rgba(m, f);
             }
         }
         sink_single_uses(f);
@@ -761,10 +761,8 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             Backend::ScatterSLP::lower(m, f);
 #else
             if (vectors_free(m, f)) {
-                if constexpr (target_os_windows) {
-                    fold_zero_accumulators(f);
-                    Backend::ByteWindows::lower_avx2(m, f);
-                }
+                fold_zero_accumulators(f);
+                Backend::ByteWindows::lower_avx2(m, f);
                 Backend::WordLoops::lower_windows(m, f);
                 Backend::QuotedScan::lower(f);
                 Backend::ScatterSLP::lower(m, f);
@@ -772,30 +770,31 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             Backend::WordLoops::lower_bytes(f);
             Backend::SelectedLoad::lower(f);
             Backend::ScaledAccess::lower(f);
-            if constexpr (target_os_windows) {
-                Backend::ByteTables::lower(m, f);
-                Backend::Radix::lower(f);
-                // Replace only our private feature word. Range, alias and
-                // remainder tests remain data dependent.
-                if (cpu_tune.dispatch >= 0 && m.avx_vnni_flag >= 0) {
-                    Replacer repl(f);
-                    bool changed = false;
-                    for (Inst* i : insts_of(f)) {
-                        if (i->op != Op::Load || i->ty != Ty::I32 || i->ops[0]->op != Op::GlobalAddr ||
-                            i->ops[0]->imm != m.avx_vnni_flag) continue;
-                        repl.set(i, IRBuilder(f).entry_const(Ty::I32, cpu_tune.dispatch));
-                        changed = true;
-                    }
-                    if (changed) {
-                        repl.apply(f);
-                        simplify(f);
-                        simplify_cfg(f);
-                        eliminate_dead_code(f);
-                    }
+            if (vectors_free(m, f)) Backend::ByteTables::lower(m, f);
+            Backend::Radix::lower(f);
+            // Replace only our private feature word. Range, alias and
+            // remainder tests remain data dependent.
+            if (cpu_tune.dispatch >= 0 && m.avx_vnni_flag >= 0) {
+                Replacer repl(f);
+                bool changed = false;
+                for (Inst* i : insts_of(f)) {
+                    if (i->op != Op::Load || i->ty != Ty::I32 || i->ops[0]->op != Op::GlobalAddr ||
+                        i->ops[0]->imm != m.avx_vnni_flag) continue;
+                    repl.set(i, IRBuilder(f).entry_const(Ty::I32, cpu_tune.dispatch));
+                    changed = true;
+                }
+                if (changed) {
+                    repl.apply(f);
+                    simplify(f);
+                    simplify_cfg(f);
+                    eliminate_dead_code(f);
                 }
             }
 #endif
-            Backend::Base128::lower(f);
+            // Older BMI2 processors can have very slow PEXT. Restrict
+            // packed extraction to locked AVX-VNNI profiles with BMI2.
+            bool packed = target_is_x64 && cpu_tune.dispatch > 0 && (isa_of(m.isa, f) & Bmi2);
+            Backend::Base128::lower(f, packed);
         }
 #endif
         if constexpr (arch_info.arch == Arch::A64)

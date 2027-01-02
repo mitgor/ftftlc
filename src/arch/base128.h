@@ -8,10 +8,10 @@ using namespace IR;
 // Version a byte recurrence that resets its shift and value at every
 // terminator. Keep the scalar path for short tails and long continuations.
 struct Decoder : ByteFields::Stream {
-    void lower(Function& f) {
+    void lower(Function& f, bool packed) {
         // Duplicate the store and backedge to avoid a jump per value.
         const bool insert = target_os_macos;
-        const bool split_exits = a64_cortex_a76 || insert || (target_is_x64 && target_os_windows);
+        const bool split_exits = a64_cortex_a76 || insert || target_is_x64;
         Block *loop = f.new_block(), *put = f.new_block(), *tail = f.new_block(), *fallback = f.new_block();
         // Keep the first continuation tests in the same 32-byte
         // fetch region regardless of the preceding function's size.
@@ -25,13 +25,19 @@ struct Decoder : ByteFields::Stream {
         IRBuilder init(f, pre);
         Inst* zero = init.constant(Ty::I32, 0);
         // For n >= 5 the test i < n-4 leaves room for the entire chain.
-        // Never speculate the next byte over a terminator or its store.
+        // The x64 packed path reads four in-bounds bytes but never uses
+        // bytes past a terminator. Reload after every potentially aliasing store.
         Inst* limit = init.make(Op::Add, Ty::I32, {n, init.constant(Ty::I32, -4)});
         init.branch(init.cmp(Op::Ugt, n, init.constant(Ty::I32, 4)), loop, fallback);
         IRBuilder start(f, loop);
         Inst* i = start.make(Op::Phi, Ty::I32, {zero});
         Inst* c = start.make(Op::Phi, Ty::I32, {zero});
         Inst* ptr = start.make(Op::Add, Ty::I64, {src, start.make(Op::ZExt, Ty::I64, {i})});
+        Inst* word = nullptr;
+        if (packed) {
+            word = start.load(Ty::I32, Ty::I32, ptr);
+            word->set_align(1);
+        }
         IRBuilder store(f, put);
         Inst* bits = split_exits ? nullptr : store.make(Op::Phi, Ty::I32);
         Inst* next = store.make(Op::Phi, Ty::I32);
@@ -45,7 +51,7 @@ struct Decoder : ByteFields::Stream {
         Inst* acc = nullptr;
         for (int j = 0; j < 5; ++j) {
             IRBuilder ib(f, lanes[j]);
-            Inst* x = ib.load(Ty::I32, Ty::I8, ib.offset(ptr, j));
+            Inst* x = packed && j < 4 ? word : ib.load(Ty::I32, Ty::I8, ib.offset(ptr, j));
             auto append = [&](IRBuilder& out, Inst* data) {
                 if (!j) return data;
                 Inst* part = out.make(Op::Shl, Ty::I32, {data, out.constant(Ty::I32, 7 * j)});
@@ -57,7 +63,8 @@ struct Decoder : ByteFields::Stream {
             auto advance = [&](IRBuilder& out) {
                 return out.make(Op::Add, Ty::I32, {i, out.constant(Ty::I32, j + 1)});
             };
-            Inst* high = ib.make(Op::And, Ty::I32, {x, ib.constant(Ty::I32, 128)});
+            int bit = packed && j < 4 ? 8 * j + 7 : 7;
+            Inst* high = ib.make(Op::And, Ty::I32, {x, ib.constant(Ty::I32, i32(1u << bit))});
             Block* cont = j == 4 ? fallback : lanes[j + 1];
             if (insert) {
                 // Keep the entire byte. AArch64 BFI replaces the previous
@@ -69,12 +76,26 @@ struct Decoder : ByteFields::Stream {
                 } else acc = x;
             }
             if (split_exits) {
-                // Let continuations fall through. A terminating byte is
-                // already below 128, so shift it directly into
-                // the result without masking its payload first.
+                // Let continuations fall through. Only the taken exit
+                // extracts the payload and commits the store.
                 Block* hit = f.new_block();
                 IRBuilder finish(f, hit);
-                Inst* done = emit_word(finish, insert ? acc : append(finish, x));
+                Inst* result;
+                if (packed) {
+                    if (j == 0) result = finish.make(Op::And, Ty::I32, {word, finish.constant(Ty::I32, 127)});
+                    else {
+                        // Extract seven bits per byte. A fifth byte, when
+                        // present, supplies only the top four result bits.
+                        u32 mask = 0x7f7f7f7fu >> (8 * (3 - min(j, 3)));
+                        result = finish.make(Op::GOp, Ty::I32, {word, finish.constant(Ty::I32, mask)});
+                        result->imm = i64(GOpKind::Pext) | (4 << 4);
+                        if (j == 4) {
+                            acc = result;
+                            result = append(finish, x);
+                        }
+                    }
+                } else result = insert ? acc : append(finish, x);
+                Inst* done = emit_word(finish, result);
                 Inst* pos1 = advance(finish);
                 finish.branch(finish.cmp(Op::Ult, pos1, limit), loop, put);
                 add_operand(i, pos1);
@@ -82,7 +103,7 @@ struct Decoder : ByteFields::Stream {
                 add_operand(inc, done);
                 add_operand(next, pos1);
                 ib.branch(ib.cmp(Op::Eq, high, zero), hit, cont);
-                if (j < 4 && !insert) {
+                if (j < 4 && !insert && !packed) {
                     IRBuilder more(f, cont);
                     acc = masked(more);
                 }
@@ -122,11 +143,11 @@ struct Decoder : ByteFields::Stream {
     }
 };
 
-inline void lower(Function& f) {
+inline void lower(Function& f, bool packed) {
     for (Block* h : f.blocks) {
         Decoder d{};
         if (d.match(f, h, Decoder::Kind::Base128)) {
-            d.lower(f);
+            d.lower(f, packed);
             return;
         }
     }

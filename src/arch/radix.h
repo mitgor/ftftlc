@@ -45,7 +45,7 @@ struct Decoder : ByteFields::Stream {
             // can consume it directly. The last lane may compute a dead
             // result on a delimiter, but never reads into the next field.
             IRBuilder update(f, j + 1 == width ? lanes[j] : lanes[j + 1]);
-            if constexpr (target_os_windows) {
+            if constexpr (target_is_x64) {
                 // Bias the sum, allowing LEA to absorb the displacement.
                 Inst* product = update.make(Op::Mul, Ty::I32, {acc, rad});
                 Inst* sum = update.make(Op::Add, Ty::I32, {x, product});
