@@ -196,13 +196,22 @@ inline Inst* prefer_banks(IRBuilder& init, Inst* src, Inst*& narrow, Inst*& diff
     return init.cmp(Op::Ne, high, zero);
 }
 
+inline Inst* sum_lanes(IRBuilder& ib, Inst* x) {
+    Inst* sum = ib.make(Op::VOp, Ty::V128, {x});
+    sum->imm = neon_sum_words;
+    sum->mem = Ty::I32;
+    Inst* low = ib.make(Op::VToInt, Ty::I32, {sum});
+    low->imm = i64(VToIntKind::Low32);
+    return low;
+}
+
 // A repeated eight-byte pattern can update its bins once per byte
 // position. Verify every complete batch before changing any counter.
 // On mismatch the regular banked loop starts from the original input.
 inline void repeated_words(Function& f, const Plan& p, Block* entry, Block* dense, Block* tail,
                            Inst* pattern, Inst* limit) {
     Block *scan = f.new_block(), *more = f.new_block(), *done = f.new_block();
-    IRBuilder setup(f, entry), check(f, scan), advance(f, more), finish(f, done);
+    IRBuilder setup(f, entry), check(f, scan), advance(f, more);
     Inst* stop = plus(setup, p.src, bytes(setup, limit));
     Inst* expected = setup.make(Op::Splat, Ty::V128, {pattern});
     expected->mem = Ty::I64;
@@ -225,15 +234,26 @@ inline void repeated_words(Function& f, const Plan& p, Block* entry, Block* dens
             masks[i] = check.make(Op::And, Ty::V128, {masks[i], masks[i + n]});
             masks[i]->mem = Ty::I32;
         }
-    Inst* sum = check.make(Op::VOp, Ty::V128, {masks[0]});
-    sum->imm = neon_sum_words;
-    sum->mem = Ty::I32;
-    Inst* matched = check.make(Op::VToInt, Ty::I32, {sum});
-    matched->imm = i64(VToIntKind::Low32);
+    Inst* matched = sum_lanes(check, masks[0]);
     check.branch(check.cmp(Op::Ne, matched, check.constant(Ty::I32, -4)), dense, more);
     Inst* next = advance.offset(ptr, 128);
     add_operand(ptr, next);
     advance.branch(advance.cmp(Op::Ne, next, stop), scan, done);
+
+    // If the verified word is a single repeated byte, eight updates
+    // would all hit the same counter. Combine them modulo 2^32.
+    Block *single = f.new_block(), *multi = f.new_block();
+    IRBuilder choose(f, done), add(f, single), finish(f, multi);
+    Inst* low = choose.make(Op::And, Ty::I64, {pattern, choose.constant(Ty::I64, 255)});
+    Inst* uniform = choose.make(Op::Mul, Ty::I64, {low, choose.constant(Ty::I64, 0x0101010101010101LL)});
+    choose.branch(choose.cmp(Op::Eq, uniform, pattern), single, multi);
+    if (!f.profiled) multi->hint_cold = true;
+    Inst* idx = add.make(Op::Shl, Ty::I64, {low, add.constant(Ty::I64, 2)});
+    Inst* target = plus(add, p.dst, idx);
+    Inst* count = add.make(Op::Shl, Ty::I32, {limit, add.constant(Ty::I32, 2)});
+    Inst* value = add.load(Ty::I32, Ty::I32, target);
+    add.store(Ty::I32, target, add.make(Op::Add, Ty::I32, {value, count}));
+    add.branch(nullptr, tail);
 
     Inst* copies = finish.make(Op::Shr, Ty::I32, {limit, finish.constant(Ty::I32, 1)});
     for (int j = 0; j < 8; ++j) {
@@ -247,6 +267,72 @@ inline void repeated_words(Function& f, const Plan& p, Block* entry, Block* dens
     finish.branch(nullptr, tail);
 }
 
+// XOR with the even key maps the two bins to 0 and 1. On these
+// values x*x == x, so UDOT needs only one accumulator and no weight
+// vector. Reject any other value before committing either count.
+inline void count_two(Function& f, const Plan& p, Block* entry, Block* normal, Block* tail,
+                      Inst* base, Inst* key, Inst* limit) {
+    Block *body = f.new_block(), *finish = f.new_block(), *done = f.new_block();
+    IRBuilder init(f, entry), loop(f, body), reduce(f, finish), store(f, done);
+    Inst* stop = plus(init, p.src, bytes(init, limit));
+    Inst* zero = splat(init, init.constant(Ty::I32, 0));
+    Inst* mask = init.make(Op::Splat, Ty::V128, {key});
+    mask->mem = Ty::I64;
+    init.branch(nullptr, body);
+    body->align_loop32 = body->stream_vectors = true;
+    Inst* ptr = loop.make(Op::Phi, Ty::I64, {p.src});
+    Inst* all = loop.make(Op::Phi, Ty::V128, {zero});
+    Inst* count = loop.make(Op::Phi, Ty::V128, {zero});
+
+    // One 32-word batch per iteration. Reduce the validity bits in
+    // parallel with the dot products instead of chaining eight ORs.
+    Inst* data[8];
+    for (int k = 0; k < 8; ++k) {
+        data[k] = loop.load(Ty::V128, Ty::V128, loop.offset(ptr, 16 * k));
+        data[k]->set_align(1);
+    }
+    for (Inst*& x : data) {
+        x = loop.make(Op::Xor, Ty::V128, {x, mask});
+        x->mem = Ty::I8;
+    }
+    Inst* sum = count;
+    for (Inst* x : data) {
+        sum = loop.make(Op::VOp, Ty::V128, {sum, x, x});
+        sum->imm = neon_byte_dot(true);
+        sum->mem = Ty::I32;
+    }
+    for (int n : {4, 2, 1})
+        for (int k = 0; k < n; ++k) {
+            data[k] = loop.make(Op::Or, Ty::V128, {data[k], data[k + n]});
+            data[k]->mem = Ty::I8;
+        }
+    Inst* bits = loop.make(Op::Or, Ty::V128, {all, data[0]});
+    bits->mem = Ty::I8;
+    Inst* next = loop.offset(ptr, 128);
+    add_operand(ptr, next);
+    add_operand(all, bits);
+    add_operand(count, sum);
+    loop.branch(loop.cmp(Op::Ne, next, stop), body, finish);
+
+    // Every byte of the OR must be at most one. Only sixteen true
+    // comparison bytes give four all-ones words summing to -4.
+    Inst* one = splat(reduce, reduce.constant(Ty::I32, 0x01010101));
+    Inst* valid = reduce.make(Op::VOp, Ty::V128, {one, bits});
+    valid->imm = neon_vop(true, 0, neon_ge);
+    valid->mem = Ty::I8;
+    reduce.branch(reduce.cmp(Op::Eq, sum_lanes(reduce, valid), reduce.constant(Ty::I32, -4)), done, normal);
+    Inst* odd = sum_lanes(store, sum);
+    Inst* total = store.make(Op::Shl, Ty::I32, {limit, store.constant(Ty::I32, 2)});
+    Inst* first = plus(store, p.dst, store.make(Op::Shl, Ty::I64, {base, store.constant(Ty::I64, 2)}));
+    for (int j : {0, 1}) {
+        Inst* bin = store.offset(first, 4 * j);
+        Inst* old = store.load(Ty::I32, Ty::I32, bin);
+        Inst* delta = j ? odd : store.make(Op::Sub, Ty::I32, {total, odd});
+        store.store(Ty::I32, bin, store.make(Op::Add, Ty::I32, {old, delta}));
+    }
+    store.branch(nullptr, tail);
+}
+
 // An equal byte is -1, so a signed dot product with -1 adds one per hit.
 // Validate the whole prefix before touching any bin. The byte count must
 // fit in 32 bits for the equality check to rule out every missed byte.
@@ -255,24 +341,14 @@ inline void count_range(Function& f, const Plan& p, Block* entry, Block* normal,
                         Inst* base, Inst* key, Inst* limit) {
     Block *scan = f.new_block(), *check = f.new_block(), *done = f.new_block();
     IRBuilder setup(f, entry), verify(f, check), finish(f, done);
-    if constexpr (bins > 2) {
-        constexpr i64 mask = 256 - bins;
-        base = setup.make(Op::And, Ty::I64, {base, setup.constant(Ty::I64, mask)});
-        key = setup.make(Op::And, Ty::I64, {key, setup.constant(Ty::I64, i64(mask * 0x0101010101010101ULL))});
-    }
+    constexpr i64 mask = 256 - bins;
+    base = setup.make(Op::And, Ty::I64, {base, setup.constant(Ty::I64, mask)});
+    key = setup.make(Op::And, Ty::I64, {key, setup.constant(Ty::I64, i64(mask * 0x0101010101010101ULL))});
     Inst* stop = plus(setup, p.src, bytes(setup, limit));
     Inst* minus = splat(setup, setup.constant(Ty::I32, -1));
     Inst* zero = splat(setup, setup.constant(Ty::I32, 0));
-    Inst* counts[bins == 2 ? 2 : bins / 4];
+    Inst* counts[bins / 4];
     Inst* total = nullptr;
-    auto horizontal = [](IRBuilder& ib, Inst* x) {
-        Inst* sum = ib.make(Op::VOp, Ty::V128, {x});
-        sum->imm = neon_sum_words;
-        sum->mem = Ty::I32;
-        Inst* low = ib.make(Op::VToInt, Ty::I32, {sum});
-        low->imm = i64(VToIntKind::Low32);
-        return low;
-    };
     // Keep at most eight broadcast keys and eight accumulators live.
     // For sixteen bins, pack the first eight into two vectors before the
     // second pass. Neither pass updates memory until both are verified.
@@ -294,7 +370,7 @@ inline void count_range(Function& f, const Plan& p, Block* entry, Block* normal,
         }
         init.branch(nullptr, body);
         body->stream_vectors = true;
-        if constexpr (bins >= 4) body->align_loop32 = true;
+        body->align_loop32 = true;
         Inst* data[group];
         for (int i = 0; i < group; ++i) {
             data[i] = loop.load(Ty::V128, Ty::V128, loop.offset(ptr, i * 16));
@@ -322,44 +398,35 @@ inline void count_range(Function& f, const Plan& p, Block* entry, Block* normal,
         add_operand(ptr, next);
         for (int k = 0; k < width; ++k) add_operand(acc[k], sum[k]);
         loop.branch(loop.cmp(Op::Ne, next, stop), body, end);
-        if constexpr (bins == 2) {
-            for (int k : {0, 1}) counts[k] = horizontal(reduce, sum[k]);
-            total = reduce.make(Op::Add, Ty::I32, {counts[0], counts[1]});
-        } else {
-            // Three ADDPs turn four independent .4S reductions into
-            // consecutive bin counts. Only the validation needs a GPR.
-            auto pair = [&](Inst* x, Inst* y) {
-                Inst* z = reduce.make(Op::VOp, Ty::V128, {x, y});
-                z->imm = neon_vop(false, 2, 23);
-                z->mem = Ty::I32;
-                return z;
-            };
-            for (int k = 0; k < width; k += 4) {
-                Inst* group_sum = pair(pair(sum[k], sum[k + 1]), pair(sum[k + 2], sum[k + 3]));
-                counts[(first_bin + k) / 4] = group_sum;
-                total = total ? reduce.make(Op::Add, Ty::V128, {total, group_sum}) : group_sum;
-                total->mem = Ty::I32;
-            }
+        // Three ADDPs turn four independent .4S reductions into
+        // consecutive bin counts. Only the validation needs a GPR.
+        auto pair = [&](Inst* x, Inst* y) {
+            Inst* z = reduce.make(Op::VOp, Ty::V128, {x, y});
+            z->imm = neon_vop(false, 2, 23);
+            z->mem = Ty::I32;
+            return z;
+        };
+        for (int k = 0; k < width; k += 4) {
+            Inst* group_sum = pair(pair(sum[k], sum[k + 1]), pair(sum[k + 2], sum[k + 3]));
+            counts[(first_bin + k) / 4] = group_sum;
+            total = total ? reduce.make(Op::Add, Ty::V128, {total, group_sum}) : group_sum;
+            total->mem = Ty::I32;
         }
         begin = end;
     }
-    if constexpr (bins >= 4) total = horizontal(verify, total);
+    total = sum_lanes(verify, total);
     Inst* expected = verify.make(Op::Shl, Ty::I32, {limit, verify.constant(Ty::I32, 2)});
     verify.branch(verify.cmp(Op::Eq, total, expected), done, normal);
     Inst* off = finish.make(Op::Shl, Ty::I64, {base, finish.constant(Ty::I64, 2)});
     Inst* first = plus(finish, p.dst, off);
-    constexpr Ty type = bins == 2 ? Ty::I32 : Ty::V128;
-    constexpr int lanes = bins == 2 ? 1 : 4;
-    for (int k = 0; k < bins; k += lanes) {
+    for (int k = 0; k < bins; k += 4) {
         Inst* bin = finish.offset(first, 4 * k);
-        Inst* old = finish.load(type, type, bin);
-        Inst* added = finish.make(Op::Add, type, {old, counts[k / lanes]});
-        Inst* store = finish.store(type, bin, added);
-        if constexpr (bins >= 4) {
-            old->set_align(1);
-            added->mem = Ty::I32;
-            store->set_align(1);
-        }
+        Inst* old = finish.load(Ty::V128, Ty::V128, bin);
+        Inst* added = finish.make(Op::Add, Ty::V128, {old, counts[k / 4]});
+        Inst* store = finish.store(Ty::V128, bin, added);
+        old->set_align(1);
+        added->mem = Ty::I32;
+        store->set_align(1);
     }
     finish.branch(nullptr, tail);
 }
@@ -390,7 +457,7 @@ inline Block* narrow_bins(Function& f, const Plan& p, Block* classify, Block* ta
     IRBuilder pair(f, small);
     Inst* second = pair.make(Op::And, Ty::I64, {bits, pair.constant(Ty::I64, i64(0x0202020202020202LL))});
     pair.branch(pair.cmp(Op::Eq, second, pair.constant(Ty::I64, 0)), two, four);
-    count_range<2>(f, p, two, normal, tail, base, key, limit);
+    count_two(f, p, two, normal, tail, base, key, limit);
     count_range<4>(f, p, four, normal, tail, base, key, limit);
     count_range<8>(f, p, eight, normal, tail, base, key, limit);
     return normal;

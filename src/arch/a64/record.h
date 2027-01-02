@@ -28,7 +28,7 @@ inline Inst* record_key(Block* pred, Inst* base, Inst* slot) {
 // A longer retry sequence saves range checks on dense A76 tables. Keep
 // the shorter group when the final wrap region would exceed a quarter
 // of the table, or when records cannot be read as a single doubleword.
-constexpr int long_span = 32;
+constexpr int long_span = 34;
 inline bool wide_probes(u32 mask) { return a64_cortex_a76 && mask + 1 >= 4 * long_span; }
 // Group sizes must be powers of two for the tail mask.
 inline int query_group(u32 mask, bool packed) {
@@ -89,14 +89,21 @@ inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, 
         // Use fixed offsets from one cursor. Only query loads move.
         // Table reads stay behind all preceding stores and probe tests.
         Inst* cursor = key->ops[0];
-        const int batch = target_os_macos ? apple_keys : (origin ? 8 : 16);
+        // For constant hashes start each group of six two probes
+        // early. This hides part of the load/multiply latency without
+        // keeping a full cache line of keys and indices live at once.
+        const int batch = target_os_macos ? apple_keys : (origin ? 6 : 16);
+        auto issue = [&](int j) {
+            int start = j - j % batch;
+            return keys[origin && start ? start - 2 : start]->block;
+        };
         for (int j = 1; j < count; ++j) {
             Inst* load = keys[j];
-            if (j % batch == 0) {
+            if (!origin && j % batch == 0) {
                 set_operand(load, 0, IRBuilder(f).before(load).offset(cursor, 4 * j));
                 continue;
             }
-            auto ib = IRBuilder(f).before_terminator(keys[j - j % batch]->block);
+            auto ib = IRBuilder(f).before_terminator(issue(j));
             Inst* word = ib.load(Ty::I32, Ty::I32, ib.offset(cursor, 4 * j));
             word->set_align(1);
             load->mem = Ty::None;
@@ -109,8 +116,7 @@ inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, 
             Inst* factor = IRBuilder(f).entry_const(Ty::I32, origin->ops[0]->ops[1]->imm);
             Inst* shift = IRBuilder(f).entry_const(Ty::I32, origin->ops[1]->imm);
             for (int j = 1; j < count; ++j) {
-                if (j % batch == 0) continue;
-                auto ib = IRBuilder(f).before_terminator(keys[j - j % batch]->block);
+                auto ib = IRBuilder(f).before_terminator(issue(j));
                 Inst* product = ib.make(Op::Mul, Ty::I32, {keys[j]->ops[0], factor});
                 Inst* slot = ib.make(Op::Shr, Ty::I32, {product, shift});
                 set_form(indices[j - 1], Op::Copy, {slot});
