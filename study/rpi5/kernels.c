@@ -116,13 +116,13 @@ int main(void) {
     if (long_probe(src, 256, out, NULL) != 256 || emit(256)) return 10;
 
     src[2 * 17] = 1;
-    // Exercise both sides of the 32-retry guard and the back edge,
+    // Exercise both sides of the 34-retry guard and the back edge,
     // with an exact hit or an empty slot ending the chain.
-    for (U start = 990; start <= 992; ++start) {
+    for (U start = 988; start <= 990; ++start) {
         U key = 2;
         while ((key * 2654435761u >> 22) != start) ++key;
         for (U i = 0; i < 65; ++i) src[2048 + i] = key;
-        for (U steps = 31; steps <= 65; ++steps) {
+        for (U steps = 33; steps <= 69; ++steps) {
             U last = 2 * ((start + steps) & 1023);
             for (U hit = 0; hit < 2; ++hit) {
                 src[last] = hit ? key : 0;
@@ -144,7 +144,7 @@ int main(void) {
         src[2 * i] = 0;
         src[2 * i + 1] = 100 + i;
     }
-    const U dest[] = {2047, 2048, 2049, 2055, 2056, 2057, 2063, 2064, 2065, 2079, 2080};
+    const U dest[] = {2047, 2048, 2049, 2051, 2052, 2053, 2054, 2055, 2056, 2057, 2063, 2064, 2065, 2079, 2080};
     for (U j = 0; j < sizeof dest / sizeof dest[0]; ++j) {
         for (U n = 30; n <= 97; ++n) {
             for (U i = 2047; i < 2178; ++i) src[i] = random_word();
@@ -218,6 +218,32 @@ int main(void) {
             }
         }
     }
+
+    // A repeated byte coalesces eight updates. Include wraparound
+    // and a different last scalar word after the complete batches.
+    for (U byte = 0; byte < 256; ++byte) {
+        for (U i = 0; i < 97; ++i) src[i] = 0x01010101u * byte;
+        src[96] ^= 0x80808080u;
+        for (U n = 32; n <= 97; n += 65) {
+            for (U i = 0; i < 256; ++i) out[i] = 0xffffffc0u + (i & 31);
+            out[256] = 0xdecafbad;
+            if (add_bytes(src, n, out, NULL) != 256 || emit(256)) return 17;
+        }
+    }
+
+    // Exercise every high bit in every lane of a later batch.
+    // The XOR check must see the mismatch even when the last batch
+    // is valid. Restart from the original counters on failure.
+    for (U i = 0; i < 96; ++i) src[i] = 0xfefeffffu ^ ((i & 2) << 15);
+    for (U k = 128; k < 256; ++k)
+        for (U bit = 1; bit < 8; ++bit) {
+            U flip = 1u << (8 * (k % 4) + bit);
+            src[k / 4] ^= flip;
+            for (U i = 0; i < 256; ++i) out[i] = i;
+            out[256] = 0xdecafbad;
+            if (add_bytes(src, 96, out, NULL) != 256 || emit(256)) return 18;
+            src[k / 4] ^= flip;
+        }
 
     // Shift both arrays one word and guard both ends of the output.
     for (U width = 4; width <= 16; width *= 2) {
