@@ -26,9 +26,15 @@ inline void vectors(const Plan& p, IRBuilder& setup, IRBuilder& loop, Inst* base
     // mirrored weights, visit taps with the same residue modulo four
     // together so neighboring output vectors can reuse both inputs.
     Inst* window[16 + 4 * (groups - 1)] = {};
+    // Give each word residue a base so the remaining displacements
+    // are multiples of 16 bytes, encodable by LDP Q even for taps 1..3.
+    const bool paired = target_os_macos && symmetric;
+    Inst* phase[4] = {base};
     auto load = [&](int t) {
         if (!window[t]) {
-            window[t] = loop.load(Ty::V128, Ty::V128, loop.offset(base, 4 * t));
+            int r = paired ? t % 4 : 0;
+            if (!phase[r]) phase[r] = loop.offset(base, 4 * r);
+            window[t] = loop.load(Ty::V128, Ty::V128, loop.offset(phase[r], 4 * (t - r)));
             window[t]->set_align(1);
         }
         return window[t];
@@ -37,7 +43,19 @@ inline void vectors(const Plan& p, IRBuilder& setup, IRBuilder& loop, Inst* base
     for (int t = 0; t < count; ++t) {
         for (int j = 0; j < groups; ++j) {
             int k = symmetric ? t / (count / 4) + 4 * (t % (count / 4)) : t - 4 * j;
+            // Mirroring swaps residues 0/3 and 1/2. Finish one pair
+            // before starting the other to shorten vector live ranges.
+            if (paired) {
+                constexpr int order[] = {0, 3, 2, 1};
+                k = (k & ~3) + order[k % 4];
+            }
             if (k < 0 || k >= p.taps) continue;
+            if (paired && j % 2 == 0) {
+                load(k + 4 * j);
+                load(k + 4 * j + 4);
+                load(p.taps - 1 - k + 4 * j);
+                load(p.taps - 1 - k + 4 * j + 4);
+            }
             Inst* v = load(k + 4 * j);
             if (symmetric) {
                 v = loop.make(Op::Add, Ty::V128, {v, load(p.taps - 1 - k + 4 * j)});
@@ -624,7 +642,8 @@ inline void widen(Function& f, const Plan& p) {
         // Only inspect coefficients after both range guards. For even
         // groups of four weights, equal mirrored pairs halve the number
         // of vector products. The sum and product both wrap modulo 2^32.
-        if (a64_cortex_a76 && p.taps % 8 == 0) {
+        const bool mirror = (a64_cortex_a76 || target_os_macos) && p.taps % 8 == 0;
+        if (mirror) {
             Block* folded = f.new_block();
             Inst* symmetric = nullptr;
             for (int k = 0; k < p.taps / 2; ++k) {
@@ -651,7 +670,9 @@ inline void widen(Function& f, const Plan& p) {
         loop.end(loop.cmp(Op::Ult, advance, limit), wide, tail);
         tail->preds.push_back(wide);
         wide->preds.push_back(wide);
-        if (!a64_cortex_a76) next = advance;
+        // Both vector loops stop at limit. Neither advance dominates
+        // the shared tail when the symmetry test is present.
+        if (!a64_cortex_a76 && !mirror) next = advance;
     }
     rest.branch(rest.cmp(Op::Ult, next, c.bound), c.body, c.exit);
     add_operand(c.iv, next);

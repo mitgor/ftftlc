@@ -9,9 +9,9 @@ using namespace IR;
 // terminator. Keep the scalar path for short tails and long continuations.
 struct Decoder : ByteFields::Stream {
     void lower(Function& f) {
-        // On Windows x64, duplicating the store and backedge also removes
-        // the jump to a shared commit block on each completed value.
-        const bool split_exits = a64_cortex_a76 || (target_is_x64 && target_os_windows);
+        // Duplicate the store and backedge to avoid a jump per value.
+        const bool insert = target_os_macos;
+        const bool split_exits = a64_cortex_a76 || insert || (target_is_x64 && target_os_windows);
         Block *loop = f.new_block(), *put = f.new_block(), *tail = f.new_block(), *fallback = f.new_block();
         // Keep the first continuation tests in the same 32-byte
         // fetch region regardless of the preceding function's size.
@@ -59,13 +59,22 @@ struct Decoder : ByteFields::Stream {
             };
             Inst* high = ib.make(Op::And, Ty::I32, {x, ib.constant(Ty::I32, 128)});
             Block* cont = j == 4 ? fallback : lanes[j + 1];
+            if (insert) {
+                // Keep the entire byte. AArch64 BFI replaces the previous
+                // continuation bit and everything above it. Test the original
+                // byte even at shift 28 where only four bits fit.
+                if (j) {
+                    acc = ib.make(Op::And, Ty::I32, {acc, ib.constant(Ty::I32, (1 << (7 * j)) - 1)});
+                    acc = append(ib, x);
+                } else acc = x;
+            }
             if (split_exits) {
                 // Let continuations fall through. A terminating byte is
                 // already below 128, so shift it directly into
                 // the result without masking its payload first.
                 Block* hit = f.new_block();
                 IRBuilder finish(f, hit);
-                Inst* done = emit_word(finish, append(finish, x));
+                Inst* done = emit_word(finish, insert ? acc : append(finish, x));
                 Inst* pos1 = advance(finish);
                 finish.branch(finish.cmp(Op::Ult, pos1, limit), loop, put);
                 add_operand(i, pos1);
@@ -73,7 +82,7 @@ struct Decoder : ByteFields::Stream {
                 add_operand(inc, done);
                 add_operand(next, pos1);
                 ib.branch(ib.cmp(Op::Eq, high, zero), hit, cont);
-                if (j < 4) {
+                if (j < 4 && !insert) {
                     IRBuilder more(f, cont);
                     acc = masked(more);
                 }
