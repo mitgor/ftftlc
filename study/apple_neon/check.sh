@@ -89,3 +89,17 @@ awk '
     END { if (groups != 2) exit 1 }
 ' "$d/cpp.s"
 echo "PASS NEON and polynomial assembly"
+
+# Compare every population on both boundary and interior rows without
+# permitting the reference compiler to contract FP expressions.
+channel=study/apple_fluid/channel.c
+clang -O0 -ffp-contract=off "$channel" -o "$d/ref"
+"$d/ref" > "$d/expected"
+for tuning in "" "-lockcputype"; do
+    build/ftftlc -O3 $tuning "$channel" -o "$d/channel"
+    "$d/channel" > "$d/actual"
+    cmp "$d/expected" "$d/actual"
+done
+otool -tvV "$d/channel" > "$d/channel.s"
+grep -q 'fmul.4s.*\[0\]' "$d/channel.s"
+echo "PASS scalar reference and NEON channel outputs"
