@@ -108,9 +108,15 @@ struct Batch {
             if (!in.tls && !out.tls && gap >= 0 && gap < in.size)
                 capacity = min(min((i64(in.size) - gap) / stride, i64(out.size) / 4), (i64{1} << 32) / stride);
         }
-        if (capacity)
-            require(init.cmp(Op::Ule, end, init.constant(Ty::I32, capacity)));
-        else {
+        if (capacity) {
+            // A proven unsigned upper bound also covers end = bound & ~3.
+            bool bounded = entry_decides(c.pre, true, [&](const Inst* g, bool taken) {
+                if (g->op != (taken ? Op::Ule : Op::Ugt) || g->ops[0] != c.bound || !g->ops[1]->is_const())
+                    return -1;
+                return u32(g->ops[1]->imm) <= capacity ? 1 : -1;
+            });
+            if (!bounded) require(init.cmp(Op::Ule, end, init.constant(Ty::I32, capacity)));
+        } else {
             Inst* n = init.make(Op::ZExt, Ty::I64, {end});
             Inst* size = init.make(Op::Mul, Ty::I64, {n, init.constant(Ty::I64, stride)});
             require(init.cmp(Op::Ule, size, init.constant(Ty::I64, i64{1} << 32)));
@@ -142,9 +148,10 @@ struct Batch {
             set_imm(addr, m.avx_vnni_flag);
             Inst* flag = choose.load(Ty::I32, Ty::I32, addr);
             Inst* enabled = choose.make(Op::And, Ty::I32, {flag, choose.constant(Ty::I32, 1)});
+            Inst* base = choose.offset(src, x86_sad_bias(gap, stride / 64));
             choose.branch(choose.cmp(Op::Ne, enabled, choose.constant(Ty::I32, 0)), quad, wide);
             IRBuilder loop(f, quad);
-            Inst* a = loop.make(Op::Phi, Ty::I64, {src});
+            Inst* a = loop.make(Op::Phi, Ty::I64, {base});
             Inst* out = loop.make(Op::Phi, Ty::I64, {dst});
             Inst* sums = loop.make(Op::VMem, Ty::None, {a, out});
             sums->imm = x86_vmem_sad4 | (i64(stride / 64) << 32) | u32(gap);

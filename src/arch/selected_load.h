@@ -108,6 +108,7 @@ inline void tree(Function& f, Block* test, Block* single, Block* both, Block* jo
                 if (inside(i->ops[j]->block) && (i->block != exit || i->op != Op::Phi || !inside(exit->preds[j])))
                     return;
 #ifdef FTL_ARCH_X64
+    bool peeled_leaf = false;
     Vec<Block*> map(f.blocks.size(), nullptr);
     ValueMap vm(usize(f.next_id));
     clone_region(f, body, map, vm);
@@ -125,7 +126,7 @@ inline void tree(Function& f, Block* test, Block* single, Block* both, Block* jo
     // Limit the number of descents using data-dependent branches even
     // for very large initial extents. Both strategies are exact.
     constexpr int max_branch_nodes = 2304;
-    ib.end(ib.cmp(Op::Ule, bound, ib.constant(Ty::I32, max_branch_nodes)), test, map[test->id]);
+    ib.end(ib.cmp(Op::Ugt, bound, ib.constant(Ty::I32, max_branch_nodes)), map[test->id], test);
     Block* take = f.new_block();
     both->take_last();
     IRBuilder(f, both).end(pick->ops[0], take, join);
@@ -209,10 +210,10 @@ inline void tree(Function& f, Block* test, Block* single, Block* both, Block* jo
         remove_pred(join, both);
         // On the bounded path both entry and latch compare the left index
         // with the same bound. Entry proves bound > 0. A left index below
-        // bound - 1 permits both loads, equality requires the guarded path,
+        // bound - 1 permits both loads, equality means one last child,
         // and a larger index exits without loading either child.
         if (adjacent && tail->ops[1] == bound && pre->preds[0]->terminator()->ops[0]->ops[1] == bound) {
-            Block* setup = split_edge(f, pre, usize(0));
+            Block* setup = split_edge(f, pre, usize(1));
             Vec<Block*> copies(f.blocks.size(), nullptr);
             ValueMap selected(usize(f.next_id));
             clone_region(f, {test, both, single, take, join, latch}, copies, selected);
@@ -230,7 +231,7 @@ inline void tree(Function& f, Block* test, Block* single, Block* both, Block* jo
             loop.end(loop.cmp(Op::Ult, next, last), hot, finish);
             finish->preds = {back};
             IRBuilder rest(f, finish);
-            rest.end(rest.cmp(Op::Eq, next, last), test, exit);
+            rest.end(rest.cmp(Op::Ne, next, last), exit, test);
             test->preds.push_back(finish);
             for (Inst* i : test->phis()) add_operand(i, selected.get(i->ops[1]));
             for (Block* from : {join, latch}) {
@@ -238,12 +239,27 @@ inline void tree(Function& f, Block* test, Block* single, Block* both, Block* jo
                 exit->preds.push_back(from == join ? copies[join->id] : finish);
                 for (Inst* i : exit->phis()) add_operand(i, selected.get(i->ops[pos]));
             }
+            // The only remaining entries to test have left == last.
+            // There is no right child. If the left child wins, its own
+            // left index is 2 * bound - 1, outside the heap without
+            // wrapping because this path has 1 <= bound <= 2304.
+            peeled_leaf = true;
+            for (Block* b : {test, latch}) {
+                Block* dead = b->succs[0];
+                Block* live = b->succs[1];
+                b->take_last();
+                IRBuilder(f, b).end(nullptr, live);
+                remove_pred(dead, b);
+            }
         }
 #endif
     }
     f.cfg_changed();
     compute_rpo(f);
     compute_dominators(f);
+#ifdef FTL_ARCH_X64
+    if (peeled_leaf) simplify_cfg(f);
+#endif
     eliminate_dead_code(f);
     if (verify_enabled()) {
         verify(f);
