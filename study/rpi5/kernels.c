@@ -116,13 +116,14 @@ int main(void) {
     if (long_probe(src, 256, out, NULL) != 256 || emit(256)) return 10;
 
     src[2 * 17] = 1;
-    // Exercise both sides of the 40-retry guard and the back edge,
+    // Exercise both sides of the range guard and the back edge,
     // with an exact hit or an empty slot ending the chain.
-    for (U start = 982; start <= 984; ++start) {
+    const U retries = 46;
+    for (U start = 1022 - retries; start <= 1024 - retries; ++start) {
         U key = 2;
         while ((key * 2654435761u >> 22) != start) ++key;
         for (U i = 0; i < 65; ++i) src[2048 + i] = key;
-        for (U steps = 39; steps <= 81; ++steps) {
+        for (U steps = retries - 1; steps <= 2 * retries + 1; ++steps) {
             U last = 2 * ((start + steps) & 1023);
             for (U hit = 0; hit < 2; ++hit) {
                 src[last] = hit ? key : 0;
@@ -131,6 +132,26 @@ int main(void) {
                     if (long_probe(src, n, out, NULL) != n || emit(n)) return 13;
                     for (U i = 0; i < n; ++i)
                         if (out[i] != src[last + 1]) return 13;
+                }
+            }
+            src[last] = 1;
+        }
+    }
+
+    // Each masked retry can terminate before or after wrapping.
+    for (U start = 1019; start < 1024; ++start) {
+        U key = 2;
+        while ((key * 2654435761u >> 22) != start) ++key;
+        for (U i = 0; i < 64; ++i) src[2048 + i] = key;
+        for (U steps = 1; steps <= 12; ++steps) {
+            U last = 2 * ((start + steps) & 1023);
+            for (U hit = 0; hit < 2; ++hit) {
+                src[last] = hit ? key : 0;
+                for (U n = 32; n <= 64; n += 32) {
+                    out[n] = 0xdecafbad;
+                    if (long_probe(src, n, out, NULL) != n || emit(n)) return 21;
+                    for (U i = 0; i < n; ++i)
+                        if (out[i] != src[last + 1]) return 21;
                 }
             }
             src[last] = 1;
@@ -262,21 +283,25 @@ int main(void) {
             src[k / 4] ^= flip;
         }
 
-    // Unequal populations in every aligned four-bin range. Change
-    // one byte outside the sample, including the last complete vector
-    // and each possible scalar tail. A failed check must restart once.
-    for (U base = 0; base < 256; base += 4) {
-        for (U n = 512; n < 516; ++n) {
-            for (U i = 0; i < n; ++i)
-                src[i] = 0x01010101u * base + (random_word() & 0x03030303u);
-            src[0] = 0x01010101u * base + 0x03020100u;
-            U positions[] = {0, 257, (n & ~3u) - 1, n - 1};
-            for (U k = 0; k < 4; ++k) {
-                U flip = k ? 4u << (8 * (base / 4 % 4)) : 0;
-                src[positions[k]] ^= flip;
-                out[256] = 0xdecafbad;
-                if (count_bytes(src, n, out, NULL) != 256 || emit(256)) return 20;
-                src[positions[k]] ^= flip;
+    // Unequal populations, including the two halves of each paired
+    // bin counter. Change a byte outside the sample in the middle,
+    // the last complete vector or the scalar tail.
+    for (U width = 4; width <= 16; width *= 2) {
+        for (U base = 0; base < 256; base += width) {
+            for (U n = 512; n < 516; ++n) {
+                U mask = 0x01010101u * (width - 1);
+                for (U i = 0; i < n; ++i)
+                    src[i] = 0x01010101u * base + (random_word() & mask);
+                src[0] = 0x01010101u * base + 0x03020100u + ((width - 4) << 24);
+                src[2] = src[0] ^ 1;
+                U positions[] = {0, 257, (n & ~3u) - 1, n - 1};
+                for (U k = 0; k < 4; ++k) {
+                    U flip = k ? width << (8 * (base / width % 4)) : 0;
+                    src[positions[k]] ^= flip;
+                    out[256] = 0xdecafbad;
+                    if (count_bytes(src, n, out, NULL) != 256 || emit(256)) return 20;
+                    src[positions[k]] ^= flip;
+                }
             }
         }
     }

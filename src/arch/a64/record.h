@@ -28,7 +28,7 @@ inline Inst* record_key(Block* pred, Inst* base, Inst* slot) {
 // A longer retry sequence saves range checks on dense A76 tables. Keep
 // the shorter group when the final wrap region would exceed a quarter
 // of the table, or when records cannot be read as a single doubleword.
-constexpr int long_span = 40;
+constexpr int long_span = 46;
 inline bool wide_probes(u32 mask) { return a64_cortex_a76 && mask + 1 >= 4 * long_span; }
 // Group sizes must be powers of two for the tail mask.
 inline int query_group(u32 mask, bool packed) {
@@ -47,6 +47,8 @@ inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, 
     Vec<Block*> region = {head, entry, retry, end};
     if (guard) {
         region.push_back(guard);
+        // Include both paths back to the range guard.
+        for (Block* b = retry->succs[0]; b != guard; b = b->succs[0]) region.push_back(b);
         for (Block* b = guard->succs[1]; b != guard; b = b->succs[0]) region.push_back(b);
     } else {
         for (Block* b = retry->succs[0]; b != retry; b = b->succs[0]) region.push_back(b);
@@ -283,7 +285,7 @@ inline Inst* load_pair(Function& f, Inst* key, Inst* index) {
 // AArch64 can issue loads at constant offsets from a single record
 // address. Prove the whole run is in range, but keep the original
 // termination test before every subsequent load. Near the end of the
-// table the masked loop takes one step and checks for room again.
+// table the masked loop can cross slot zero before checking again.
 constexpr int short_span = target_os_macos ? 11 : 18;
 inline Block* linear_probes(Function& f, Block* entry, Block* loop, Block* end, Inst* base, u32 mask,
                             Inst* origin, Inst* slot, Inst* next, Inst* pair, Inst* selected) {
@@ -329,7 +331,31 @@ inline Block* linear_probes(Function& f, Block* entry, Block* loop, Block* end, 
     guard->preds.push_back(before);
     auto inc = IRBuilder(f).before_terminator(before);
     add_operand(index, inc.make(Op::Add, Ty::I32, {index, inc.constant(Ty::I32, probe_span)}));
-    loop->succs.set(0, guard);
+    // Amortize the range test across four masked retries on large
+    // A76 tables. Every step still tests for a hit or an empty slot
+    // before loading the next record, even across a wrap.
+    Block* last = loop;
+    Inst* pos = next;
+    if (wide_probes(mask)) {
+        for (int k = 1; k < 4; ++k) {
+            Block* copy = f.new_block();
+            copy->hint_cold = true;
+            copy->preds = {last};
+            last->succs.set(0, copy);
+            ValueMap vm;
+            vm.set(slot, pos);
+            for (Inst* i : loop->insts)
+                if (i != slot) clone_mapped(f, i, copy, vm);
+            pos = vm.get(next);
+            end->preds.push_back(copy);
+            add_operand(selected, vm.get(pair));
+            copy->succs = {guard, end};
+            last = copy;
+        }
+        guard->preds.replace(loop, last);
+        set_operand(index, 1, pos);
+    }
+    last->succs.set(0, guard);
     loop->preds = {guard};
     set_form(slot, Op::Copy, {index});
     return guard;

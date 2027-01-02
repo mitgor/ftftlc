@@ -279,15 +279,16 @@ inline void count_two(Function& f, const Plan& p, Block* entry, Block* normal, B
                       Inst* base, Inst* key, Inst* limit) {
     Block *body = f.new_block(), *finish = f.new_block(), *done = f.new_block();
     IRBuilder init(f, entry), loop(f, body), reduce(f, finish), store(f, done);
+    done->align_loop32 = true;
     Inst* stop = plus(init, p.src, bytes(init, limit));
     Inst* zero = splat(init, init.constant(Ty::I32, 0));
     Inst* mask = init.make(Op::Splat, Ty::V128, {key});
     mask->mem = Ty::I64;
     init.branch(nullptr, body);
-    body->align_loop32 = body->stream_vectors = true;
     Inst* ptr = loop.make(Op::Phi, Ty::I64, {p.src});
     Inst* all = loop.make(Op::Phi, Ty::V128, {zero});
-    Inst* count = loop.make(Op::Phi, Ty::V128, {zero});
+    Inst* count[2];
+    for (Inst*& part : count) part = loop.make(Op::Phi, Ty::V128, {zero});
 
     // One 32-word batch per iteration. Reduce the validity bits in
     // parallel with the dot products instead of chaining eight ORs.
@@ -300,9 +301,11 @@ inline void count_two(Function& f, const Plan& p, Block* entry, Block* normal, B
         x = loop.make(Op::Xor, Ty::V128, {x, mask});
         x->mem = Ty::I8;
     }
-    Inst* sum = count;
-    for (Inst* x : data) {
-        sum = loop.make(Op::VOp, Ty::V128, {sum, x, x});
+    // Two independent dot chains share the validation tree.
+    Inst* sums[] = {count[0], count[1]};
+    for (int k = 0; k < 8; ++k) {
+        Inst*& sum = sums[k & 1];
+        sum = loop.make(Op::VOp, Ty::V128, {sum, data[k], data[k]});
         sum->imm = neon_byte_dot(true);
         sum->mem = Ty::I32;
     }
@@ -316,10 +319,12 @@ inline void count_two(Function& f, const Plan& p, Block* entry, Block* normal, B
     Inst* next = loop.offset(ptr, 128);
     add_operand(ptr, next);
     add_operand(all, bits);
-    add_operand(count, sum);
+    for (int k : {0, 1}) add_operand(count[k], sums[k]);
     loop.branch(loop.cmp(Op::Ne, next, stop), body, finish);
 
     check_bins(reduce, bits, 1, done, normal);
+    Inst* sum = store.make(Op::Add, Ty::V128, {sums[0], sums[1]});
+    sum->mem = Ty::I32;
     Inst* odd = sum_lanes(store, sum);
     Inst* total = store.make(Op::Shl, Ty::I32, {limit, store.constant(Ty::I32, 2)});
     Inst* first = plus(store, p.dst, store.make(Op::Shl, Ty::I64, {base, store.constant(Ty::I64, 2)}));
@@ -346,7 +351,7 @@ inline void count_four(Function& f, const Plan& p, Block* entry, Block* normal, 
     Inst* mask = init.make(Op::Splat, Ty::V128, {aligned});
     mask->mem = Ty::I64;
     init.branch(nullptr, body);
-    entry->align_loop32 = body->stream_vectors = true;
+    body->stream_vectors = true;
     Inst* ptr = loop.make(Op::Phi, Ty::I64, {p.src});
     Inst* all = loop.make(Op::Phi, Ty::V128, {zero});
     Inst* acc[3];
@@ -397,9 +402,10 @@ inline void count_four(Function& f, const Plan& p, Block* entry, Block* normal, 
     store.branch(nullptr, tail);
 }
 
-// An equal byte is -1, so a signed dot product with -1 adds one per hit.
-// Validate the whole prefix before touching any bin. The byte count must
-// fit in 32 bits for the equality check to rule out every missed byte.
+// Each key covers two bins that differ in bit 2. A matching byte
+// gives -1. Dotting the mask with itself counts both bins, and
+// dotting with the bit test counts only the upper bin. Validate the
+// total before touching memory, including across both 16-bin passes.
 template<int bins>
 inline void count_range(Function& f, const Plan& p, Block* entry, Block* normal, Block* tail,
                         Inst* base, Inst* key, Inst* limit) {
@@ -409,13 +415,12 @@ inline void count_range(Function& f, const Plan& p, Block* entry, Block* normal,
     base = setup.make(Op::And, Ty::I64, {base, setup.constant(Ty::I64, mask)});
     key = setup.make(Op::And, Ty::I64, {key, setup.constant(Ty::I64, i64(mask * 0x0101010101010101ULL))});
     Inst* stop = plus(setup, p.src, bytes(setup, limit));
-    Inst* minus = splat(setup, setup.constant(Ty::I32, -1));
+    Inst* clear = splat(setup, setup.constant(Ty::I32, i32(0xfbfbfbfbu)));
+    Inst* bit = splat(setup, setup.constant(Ty::I32, 0x04040404));
     Inst* zero = splat(setup, setup.constant(Ty::I32, 0));
     Inst* counts[bins / 4];
     Inst* total = nullptr;
-    // Keep at most eight broadcast keys and eight accumulators live.
-    // For sixteen bins, pack the first eight into two vectors before the
-    // second pass. Neither pass updates memory until both are verified.
+    // Four broadcast keys and eight accumulators per pass.
     static_assert(bins == 8 || bins == 16);
     constexpr int width = 8;
     Block* begin = entry;
@@ -423,35 +428,33 @@ inline void count_range(Function& f, const Plan& p, Block* entry, Block* normal,
         Block* end = first_bin + width == bins ? check : f.new_block();
         Block* body = first_bin ? f.new_block() : scan;
         IRBuilder init(f, begin), loop(f, body), reduce(f, end);
-        Inst *keys[width], *acc[width], *sum[width];
+        Inst *keys[4], *acc[width], *sum[width];
         Inst* ptr = loop.make(Op::Phi, Ty::I64, {p.src});
-        for (int k = 0; k < width; ++k) {
+        for (int k = 0; k < 4; ++k) {
             Inst* delta = init.constant(Ty::I64, (first_bin + k) * 0x0101010101010101LL);
             Inst* x = init.make(Op::Add, Ty::I64, {key, delta});
             keys[k] = init.make(Op::Splat, Ty::V128, {x});
             keys[k]->mem = Ty::I64;
-            sum[k] = acc[k] = loop.make(Op::Phi, Ty::V128, {zero});
         }
+        for (Inst*& a : acc) a = loop.make(Op::Phi, Ty::V128, {zero});
         init.branch(nullptr, body);
         body->stream_vectors = true;
         body->align_loop32 = true;
         Inst* x = loop.load(Ty::V128, Ty::V128, ptr);
         x->set_align(1);
-        // A pair of masks at a time leaves room for all eight keys
-        // and accumulators without spilling vectors in the hot loop.
-        constexpr int batch = 2;
-        for (int start = 0; start < width; start += batch) {
-            Inst* masks[batch];
-            for (int i = 0; i < batch; ++i) {
-                masks[i] = loop.make(Op::VOp, Ty::V128, {x, keys[start + i]});
-                masks[i]->imm = neon_vop(true, 0, neon_eq);
-                masks[i]->mem = Ty::I8;
-            }
-            for (int i = 0; i < batch; ++i) {
-                int k = start + i;
-                sum[k] = loop.make(Op::VOp, Ty::V128, {sum[k], masks[i], minus});
-                sum[k]->imm = neon_byte_dot(false);
-                sum[k]->mem = Ty::I32;
+        Inst* low = loop.make(Op::And, Ty::V128, {x, clear});
+        low->mem = Ty::I8;
+        Inst* high = loop.make(Op::VOp, Ty::V128, {x, bit});
+        high->imm = neon_vop(false, 0, neon_eq); // CMTST
+        high->mem = Ty::I8;
+        for (int k = 0; k < 4; ++k) {
+            Inst* match = loop.make(Op::VOp, Ty::V128, {low, keys[k]});
+            match->imm = neon_vop(true, 0, neon_eq);
+            match->mem = Ty::I8;
+            for (int j : {k, k + 4}) {
+                sum[j] = loop.make(Op::VOp, Ty::V128, {acc[j], match, j == k ? match : high});
+                sum[j]->imm = neon_byte_dot(false);
+                sum[j]->mem = Ty::I32;
             }
         }
         Inst* next = loop.offset(ptr, 16);
@@ -466,12 +469,14 @@ inline void count_range(Function& f, const Plan& p, Block* entry, Block* normal,
             z->mem = Ty::I32;
             return z;
         };
-        for (int k = 0; k < width; k += 4) {
-            Inst* group_sum = pair(pair(sum[k], sum[k + 1]), pair(sum[k + 2], sum[k + 3]));
-            counts[(first_bin + k) / 4] = group_sum;
-            total = total ? reduce.make(Op::Add, Ty::V128, {total, group_sum}) : group_sum;
-            total->mem = Ty::I32;
-        }
+        Inst* both = pair(pair(sum[0], sum[1]), pair(sum[2], sum[3]));
+        Inst* upper = pair(pair(sum[4], sum[5]), pair(sum[6], sum[7]));
+        Inst* lower = reduce.make(Op::Sub, Ty::V128, {both, upper});
+        lower->mem = Ty::I32;
+        counts[first_bin / 4] = lower;
+        counts[first_bin / 4 + 1] = upper;
+        total = total ? reduce.make(Op::Add, Ty::V128, {total, both}) : both;
+        total->mem = Ty::I32;
         begin = end;
     }
     total = sum_lanes(verify, total);
@@ -505,25 +510,28 @@ inline Block* narrow_bins(Function& f, const Plan& p, Block* classify, Block* ta
     Inst* upper = test.make(Op::And, Ty::I64, {bits, test.constant(Ty::I64, i64(0xf0f0f0f0f0f0f0f0ULL))});
     Inst* match = test.cmp(Op::Eq, upper, test.constant(Ty::I64, 0));
     Inst* fits = test.cmp(Op::Ult, p.c.bound, test.constant(Ty::I32, 1 << 29));
-    Block *more = f.new_block(), *sixteen = f.new_block();
+    Block *more = f.new_block(), *sixteen = f.new_block(), *two = f.new_block(), *small = f.new_block();
     test.branch(test.make(Op::And, Ty::I32, {match, fits}), more, normal);
-    classify->align_loop32 = more->align_loop32 = true;
-    IRBuilder range(f, more);
-    // The 4/8/16-bin scans consume one vector at a time. Include
-    // every complete vector in the validation and leave at most
-    // three words for the scalar loop. On failure restart at zero.
+    classify->align_loop32 = true;
+    two->align_loop32 = true;
+
+    // Check the smallest range first. The two-bin path can reuse
+    // the original 32-word limit without rounding a second time.
+    IRBuilder tiny(f, more);
+    Inst* changes = tiny.make(Op::And, Ty::I64, {bits, tiny.constant(Ty::I64, 0x0e0e0e0e0e0e0e0eLL)});
+    tiny.branch(tiny.cmp(Op::Eq, changes, tiny.constant(Ty::I64, 0)), two, small);
+    count_two(f, p, two, normal, tail, base, key, limit);
+
+    // Every wider scan includes all complete vectors, leaving at
+    // most three words for the scalar loop.
+    IRBuilder range(f, small);
     Block* rest = f.new_block();
     Inst* words = range.make(Op::And, Ty::I32, {p.c.bound, range.constant(Ty::I32, -4)});
-    Inst* high = range.make(Op::And, Ty::I64, {bits, range.constant(Ty::I64, 0x0808080808080808LL)});
-    range.branch(range.cmp(Op::Eq, high, range.constant(Ty::I64, 0)), choose, sixteen);
+    Inst* high = range.make(Op::And, Ty::I64, {bits, range.constant(Ty::I64, 0x0c0c0c0c0c0c0c0cLL)});
+    range.branch(range.cmp(Op::Eq, high, range.constant(Ty::I64, 0)), four, choose);
     count_range<16>(f, p, sixteen, normal, rest, base, key, words);
-    Inst* bit = select.make(Op::And, Ty::I64, {bits, select.constant(Ty::I64, 0x0404040404040404LL)});
-    Block *two = f.new_block(), *small = f.new_block();
-    select.branch(select.cmp(Op::Eq, bit, select.constant(Ty::I64, 0)), small, eight);
-    IRBuilder pair(f, small);
-    Inst* second = pair.make(Op::And, Ty::I64, {bits, pair.constant(Ty::I64, i64(0x0202020202020202LL))});
-    pair.branch(pair.cmp(Op::Eq, second, pair.constant(Ty::I64, 0)), two, four);
-    count_two(f, p, two, normal, tail, base, key, limit);
+    Inst* bit = select.make(Op::And, Ty::I64, {bits, select.constant(Ty::I64, 0x0808080808080808LL)});
+    select.branch(select.cmp(Op::Eq, bit, select.constant(Ty::I64, 0)), eight, sixteen);
     count_four(f, p, four, normal, rest, base, key, words);
     count_range<8>(f, p, eight, normal, rest, base, key, words);
     IRBuilder finish(f, rest);

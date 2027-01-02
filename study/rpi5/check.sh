@@ -106,12 +106,14 @@ for src in study/rpi5/loop_exits.c study/rpi5/kernels.c study/rpi5/sad.c study/r
             "$cc" -mcpu=rpi5 "$opt" -g -Ibuild "$src" -o "$d/blend"
             objdump -d "$d/blend" > "$d/blend.s"
             # Two bins use eight UDOTs per batch and four bins use
-            # three more. Wider ranges still count signed byte masks.
+            # three more. Each eight-bin scan tests bit 2 and uses
+            # eight signed dot products to accumulate paired bins.
             awk '/^[0-9a-f]+ <histogram([.][^>]*)?>:/ { histogram=1 }
                  /^$/ { histogram=0 }
                  histogram && $3 == "udot" { u++ }
                  histogram && $3 == "sdot" { s++ }
-                 END { exit !(u>=11 && s>=24) }' "$d/blend.s"
+                 histogram && $3 == "cmtst" { t++ }
+                 END { exit !(u>=11 && s>=24 && t>=3) }' "$d/blend.s"
             "$cc" -mcpu=rpi5+nodotprod "$opt" -Ibuild "$src" -o "$d/no-dot"
             "$d/no-dot" > "$d/actual"
             cmp "$d/expected" "$d/actual"

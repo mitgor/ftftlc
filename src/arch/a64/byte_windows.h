@@ -343,6 +343,31 @@ struct Dots {
         return acc;
     }
 
+    // Finish one to three SAD results at a known block offset.
+    // The initial group can reuse loads issued before the length tests.
+    void finish_short_sad(Function& f, Block* single, Block* pair, Block* triple, Inst* other,
+                          Inst* ones, int j, const SadPrefix* prefix = nullptr) const {
+        IRBuilder one(f, single);
+        Inst* block = sad_block(one, one.offset(src, j * stride), one.offset(other, j * stride), ones, prefix);
+        Inst* sum = vec(one, neon_sum_words, {block}, Ty::I32);
+        Inst* word = one.make(Op::VToInt, Ty::F32, {sum});
+        word->imm = i64(VToIntKind::LowF32);
+        one.store(Ty::F32, one.offset(dst, 4 * j), word)->set_align(1);
+        one.branch(nullptr, c.exit);
+
+        if (!f.profiled) single->hint_cold = pair->hint_cold = triple->hint_cold = true;
+        pair->align_loop32 = true;
+        for (int n : {2, 3}) {
+            Block* path = n == 2 ? pair : triple;
+            IRBuilder body(f, path);
+            path->stream_vectors = true;
+            Inst* sums[3];
+            sad_group(body, src, other, j, ones, sums, n, j != 0, prefix);
+            store_short(body, dst, j, reduce_pair(body, sums[0], sums[1]), n == 3 ? sums[2] : nullptr);
+            body.branch(nullptr, c.exit);
+        }
+    }
+
     // The entry guard guarantees one block. Start its loads before
     // choosing how many independent sums to keep in flight.
     void short_sad(Function& f, Block* first) const {
@@ -351,31 +376,15 @@ struct Dots {
         ones->mem = Ty::I64;
         Inst* other = init.offset(src, gap);
         Block *one = f.new_block(), *smaller = f.new_block(), *pair = f.new_block(), *triple = f.new_block();
-        if (!f.profiled) one->hint_cold = pair->hint_cold = triple->hint_cold = true;
-        pair->align_loop32 = pair->stream_vectors = true;
         SadPrefix prefix;
         for (int i = 0; i < 4; ++i) prefix.x[i] = read_vector(init, src, 16 * i);
         for (int i = 0; i < 4; ++i) prefix.y[i] = read_vector(init, other, 16 * i);
         // Enter the three independent reductions after one test.
         init.branch(init.cmp(Op::Eq, c.bound, init.constant(Ty::I32, 3)), triple, smaller);
-        IRBuilder choose(f, smaller), single(f, one);
+        IRBuilder choose(f, smaller);
         choose.branch(choose.cmp(Op::Eq, c.bound, choose.constant(Ty::I32, 2)), pair, one);
-        Inst* result = sad_block(single, src, other, ones, &prefix);
-        Inst* sum = vec(single, neon_sum_words, {result}, Ty::I32);
-        Inst* word = single.make(Op::VToInt, Ty::F32, {sum});
-        word->imm = i64(VToIntKind::LowF32);
-        single.store(Ty::F32, dst, word)->set_align(1);
-        single.branch(nullptr, c.exit);
-
-        triple->stream_vectors = true;
         triple->align_loop32 = true;
-        for (int n : {2, 3}) {
-            IRBuilder ib(f, n == 2 ? pair : triple);
-            Inst* acc[3];
-            sad_group(ib, src, other, 0, ones, acc, n, false, &prefix);
-            store_short(ib, dst, 0, reduce_pair(ib, acc[0], acc[1]), n == 3 ? acc[2] : nullptr);
-            ib.branch(nullptr, c.exit);
-        }
+        finish_short_sad(f, one, pair, triple, other, ones, 0, &prefix);
     }
 
     void sad_tail(Function& f, Block* check, Inst* aligned, bool direct = false) {
@@ -462,7 +471,16 @@ struct Dots {
         little->align_loop32 = true;
         IRBuilder short_run(f, little);
         short_run.store(Ty::V128, dst, first)->set_align(1);
-        short_run.branch(short_run.cmp(Op::Eq, c.bound, quartet), c.exit, cleanup);
+        // A short run has already stored four results. Use the fixed
+        // offsets of the next one to three blocks, avoiding the general
+        // tail's rounded count, scaled index and three cursors.
+        Block *small = f.new_block(), *pair4 = f.new_block(), *odd4 = f.new_block();
+        Block *one4 = f.new_block(), *three4 = f.new_block();
+        short_run.branch(short_run.cmp(Op::Eq, c.bound, quartet), c.exit, small);
+        IRBuilder pick(f, small), decide(f, odd4);
+        pick.branch(pick.cmp(Op::Eq, c.bound, pick.constant(Ty::I32, 6)), pair4, odd4);
+        decide.branch(decide.cmp(Op::Eq, c.bound, decide.constant(Ty::I32, 5)), one4, three4);
+        finish_short_sad(f, one4, pair4, three4, other, ones, 4);
 
         tail->align_loop32 = true;
         Block* current = wide;
@@ -500,9 +518,8 @@ struct Dots {
         work.store(Ty::V128, limit, sad_four(work, a, b, 0, ones, true))->set_align(1);
         work.branch(work.cmp(Op::Ult, aligned, c.bound), check, c.exit);
         IRBuilder(f, check).branch(nullptr, cleanup);
-        Inst* consumed = IRBuilder(f, cleanup).make(Op::Phi, Ty::I32, {quartet, aligned});
 
-        // One to three blocks remain, and consumed is a multiple of
+        // One to three blocks remain, and aligned is a multiple of
         // four. Keep a single result on the original indexed path.
         // For two or three results, alternate independent reductions
         // and store the first pair together.
@@ -510,11 +527,11 @@ struct Dots {
         IRBuilder which(f, cleanup), select(f, multi);
         Inst* high = which.make(Op::And, Ty::I32, {c.bound, which.constant(Ty::I32, 2)});
         which.branch(which.cmp(Op::Eq, high, which.constant(Ty::I32, 0)), single, multi);
-        Inst* n = select.make(Op::ZExt, Ty::I64, {consumed});
+        Inst* n = select.make(Op::ZExt, Ty::I64, {aligned});
         Inst* off = select.make(Op::Shl, Ty::I64, {n, select.constant(Ty::I64, 8)});
         Inst* x = plus(select, src, off);
         Inst* y = select.offset(x, gap);
-        Inst* result = plus(select, dst, bytes(select, consumed));
+        Inst* result = plus(select, dst, bytes(select, aligned));
         Inst* odd = select.make(Op::And, Ty::I32, {c.bound, select.constant(Ty::I32, 1)});
         select.branch(select.cmp(Op::Eq, odd, select.constant(Ty::I32, 0)), pair, triple);
         pair->align_loop32 = true;
@@ -526,7 +543,7 @@ struct Dots {
             store_short(ib, result, 0, reduce_pair(ib, acc[0], acc[1]), count == 3 ? acc[2] : nullptr);
             ib.branch(nullptr, c.exit);
         }
-        sad_tail(f, single, consumed, true);
+        sad_tail(f, single, aligned, true);
         remove_pred(c.body, c.body);
         c.body->take_last();
         IRBuilder(f, c.body).end(nullptr, c.exit);
@@ -542,7 +559,9 @@ struct Dots {
         // The original loop guard excludes zero. Neither short case
         // needs a masked count, merged cursors or an odd-result test.
         init.branch(init.cmp(Op::Ule, c.bound, init.constant(Ty::I32, 2)), little, ready);
-        choose.branch(choose.cmp(Op::Eq, c.bound, choose.constant(Ty::I32, 2)), pair, one);
+        // A single bit distinguishes the two remaining lengths.
+        Inst* odd = choose.make(Op::And, Ty::I32, {c.bound, choose.constant(Ty::I32, 1)});
+        choose.branch(choose.cmp(Op::Eq, odd, choose.constant(Ty::I32, 0)), pair, one);
         single_dot(single, src, single.offset(src, gap), dst, 0);
         pair->stream_vectors = true;
         store_dots(two, src, two.offset(src, gap), dst, 0, 2);
@@ -688,7 +707,7 @@ struct Dots {
         // so the low two bits suffice for both branches.
         if (prefix) pair->align_loop32 = true;
         auto remaining = [&](IRBuilder& ib, int n) {
-            if (!prefix) return ib.cmp(Op::Eq, rem, ib.constant(Ty::I32, consumed + n));
+            if (!prefix && j != 4) return ib.cmp(Op::Eq, rem, ib.constant(Ty::I32, consumed + n));
             Inst* bit = ib.make(Op::And, Ty::I32, {rem, ib.constant(Ty::I32, 3 - n)});
             return ib.cmp(Op::Eq, bit, ib.constant(Ty::I32, 0));
         };
