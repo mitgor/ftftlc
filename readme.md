@@ -6,6 +6,14 @@
 
 [Release notes](docs/releases/0.5.0.md) · [FTLC 0.6.2 integration](docs/ftftlc.md#upstream-integration) · [Checksums](https://github.com/mitgor/ftftlc/releases/download/v0.5.0/SHA256SUMS)
 
+## CPU tuning in source builds
+
+Use `-mtune=native` to tune cache decisions or `-lockcputype` to specialize for the selected CPU. A locked binary may require instructions unavailable on another machine. [Export a profile or run calibration](study/cpu/README.md).
+
+In a [separate native-target comparison](study/cpu/results.md), locked FTFTLC recorded the lowest median CPU time among the four compilers on 15/15 Apple M4 Max workloads and 13/15 Ryzen 9 9950X3D workloads. Clang led Windows FIR and varints. Compared with default FTFTLC, locking cut M4 Max lookup time by 3.29% and grew that worker by 82,560 bytes. The suite-wide change was under 0.2% on either host.
+
+[Chart of changes from plain `-O3`](study/cpu/comparison.svg) · [Results and binary sizes](study/cpu/results.md) · [Working sets from 4 KiB to 256 MiB](study/cpu/calibration.md)
+
 ## Apple Silicon after 0.5.0
 
 On an Apple M4 Max, the updated compiler recorded the lowest median **CPU time, cycles and retired instructions on all 15 workloads**. At `-O3` the geometric mean CPU speedup was **2.60×** over FTLC 0.6.2, **2.03×** over Apple Clang 21 and **2.40×** over GCC 16.2. All 15 CPU-time wins held when including batches with core migrations.
