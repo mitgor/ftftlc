@@ -3,6 +3,7 @@
 import argparse
 import gzip
 import json
+import re
 import sys
 from statistics import median
 
@@ -237,7 +238,7 @@ def rotation_rows(folder, data, lengths, *, pilot=False):
 
 
 def generation_rows(folder, data, archived, baseline):
-    lengths = (*SHORT_STREAMS, 256) if baseline == "q8-short-loads" else GENERATIONS
+    lengths = (*SHORT_STREAMS, 256) if baseline in ("q8-short-loads", "q8-fifteen") else GENERATIONS
     folder = folder / "generations"
     extra = json.loads((folder / "run.json").read_text())
     labels = ("ftftlc", "previous", "before", "clang", "gcc")
@@ -254,6 +255,7 @@ def generation_rows(folder, data, archived, baseline):
     assert inputs == extra["inputs"]
     assert set(extra["results"]) == set(extra["batches"]) == set(inputs)
     change, description = {
+        "q8-fifteen": ("standalone 15", "the standalone 15-block change"),
         "q8-eight": ("fixed offsets", "the fixed-offset change"),
         "q8-31": ("streamed remainder", "the streamed remainder"),
         "q8-throughput": ("midpoint preload", "the midpoint preload"),
@@ -563,7 +565,83 @@ def check_stream_entry(body):
     return start
 
 
+def check_full_stream(body, previous):
+    # Compare complete schedules, allowing the allocator to rename cursors.
+    # Preserve the vector registers, the offsets and all pointer dependencies.
+    def schedule(rows):
+        names = {}
+
+        def rename(match):
+            return names.setdefault(match[0], f"p{len(names)}")
+
+        return [re.sub(r"\bx[0-9]+\b", rename, " ".join(row[1:])) for row in rows]
+
+    old = check_dispatch(previous, 0)
+    check_middle(old, fixed=True, longest=True, carry=True, deep=True, standalone=True)
+    ref = [line.split() for line in old[check_stream_entry(old) :]]
+    code = [line.split() for line in check_dispatch(body, 0)]
+    index = {int(row[0], 16): i for i, row in enumerate(code)}
+
+    def target(row):
+        return index[int(row[-1], 16)]
+
+    # A nonzero aligned count enters the preload. Only one full group
+    # bypasses the loop, landing immediately after its backward CBNZ.
+    assert code[3][1:] == ["cmp", code[0][2], "#0x1"] and code[4][1] == "b.eq"
+    assert code[5][1:] == ["cmp", code[0][2], "#0x3"] and code[6][1] == "b.ls"
+    assert code[7][1:] == ["and", code[9][2], code[0][2], "#0xfffffff0"]
+    assert code[9][1] == "cbnz" and target(code[9]) == 17
+    pre = code[17:25]
+    assert [row[1] for row in pre] == ["ld1.16b", "sub", "cbnz", "mov", "mov", "b", "mov", "mov"]
+    counter = pre[1][2]
+    assert pre[1][3:] == [code[7][2], "#0x10"]
+    assert pre[2][2] == counter and target(pre[2]) == 23
+    assert [row[1:] for row in pre[3:5]] == [row[1:] for row in pre[6:]]
+    last = target(pre[5])
+    assert code[last - 2][1:] == ["sub", counter, counter, "#0x10"]
+    assert code[last - 1][1:3] == ["cbnz", counter] and target(code[last - 1]) == 25
+    loop = code[25 : last - 2]
+    finish = code[last : last + 76]
+    assert len(loop) == 77
+    assert schedule([pre[0], *loop, *finish]) == schedule(ref[:154])
+    loads = [row for row in loop if row[1] == "ld1.16b"]
+    assert len(loads) == 16 and loads[-2][1:] == pre[0][1:]
+    assert sum(row[1] == "ld1.16b" for row in finish) == 15
+    assert all("[sp" not in " ".join(row) for row in code[: last + 76])
+
+    # The long fifteen moves its advanced A cursor before joining the
+    # standalone preload. Both start the shared arithmetic on a 32-byte boundary.
+    tail = code[last + 76 : target(code[6])]
+    assert tail[1][1:] == ["b.hs", code[2][-1]]
+    assert code[10][1:] == ["cmp", code[0][2], "#0xf"]
+    assert code[11][1] == "b.ne" and code[target(code[11])] == tail[5]
+    assert tail[5][1] == "add" and tail[5][-1] == "#2"
+    assert tail[2][1] == "and" and tail[2][3:] == [code[0][2], "#0xf"]
+    assert tail[3][1:] == ["cmp", tail[2][2], "#0xf"]
+    assert tail[4][1] == "b.eq" and target(tail[4]) + 3 == target(code[16])
+    start = target(code[16])
+    assert int(code[start][0], 16) % 32 == 0
+    assert [row[1] for row in code[start - 3 : start]] == ["ld1.16b", "mov", "nop"]
+    assert code[start - 2][2:] == [code[14][2], code[start - 3][-2][1:-2]]
+    assert [row[1] for row in code[12:17]] == ["ldp", "ldp", "add", "mov", "b"]
+    regs = ["q" + v[1:].rstrip(",") + "," for v in code[start - 3][3:7]]
+    assert code[12][2:4] + code[13][2:4] == regs
+
+    def short_paths(rows, skip):
+        ops = [row[1] for row in rows]
+        eight = ops.index("tbz") + 1
+        fifteen = ops.index("ld1.16b", ops.index("tbnz")) + skip
+        return (
+            schedule(rows[eight : ops.index("tst", eight)]),
+            schedule(rows[fifteen : ops.index("b", fifteen)]),
+        )
+
+    assert short_paths(code, 3) == short_paths(ref, 1)
+    return 1 + 15 * (len(loop) + 2) + len(finish)
+
+
 def check_wide(folder, data, focus):
+    flow = focus == "q8-full-stream"
     middle = focus == "q8-middle"
     ahead = focus == "q8-ahead"
     tail = focus == "q8-tail"
@@ -573,7 +651,16 @@ def check_wide(folder, data, focus):
     deep = focus == "q8-short-loads" or standalone
     carry = focus == "q8-pairs" or deep
     throughput = focus == "q8-throughput" or carry
-    if standalone:
+    if flow:
+        source = HERE / "q8-fifteen"
+        prior = json.loads((source / "rebuild.json").read_text())
+        assert data["sources"] == json.loads((source / "run.json").read_text())["sources"]
+        assert data["compilers"]["previous"]["sha256"] == (
+            "df9e820b95a05107fb726b91a86e470dc906f599cf3d8bf9f6dcfd6cc7e41967"
+        )
+        for worker in ("native", "c"):
+            assert data["binaries"]["ftftlc"][worker] == prior["binaries"]["ftftlc"][worker]
+    elif standalone:
         source = HERE / "q8-short-loads"
         prior = json.loads((source / "merged/run.json").read_text())
         assert data["sources"] == prior["sources"]
@@ -704,6 +791,9 @@ def check_wide(folder, data, focus):
         header, digest, *body = section.splitlines()
         assert header.startswith(f"; {label} |")
         assert digest == "; SHA-256 " + data["binaries"][label]["cpp"]
+        if flow and label == "ftftlc":
+            counts[label] = check_full_stream(body, previous)
+            continue
         if (tail or eight or longest or throughput) and label == "ftftlc":
             body = check_dispatch(body, 0)
             check_middle(
@@ -712,7 +802,7 @@ def check_wide(folder, data, focus):
             )
             if throughput:
                 body = body[check_stream_entry(body) :]
-        if carry and label == "previous":
+        if (carry or flow) and label == "previous":
             body = check_dispatch(body, 0)
             body = body[check_stream_entry(body) :]
         if deep and label in ("ftftlc", "previous"):
@@ -756,8 +846,8 @@ def check_wide(folder, data, focus):
             assert loop.count("addp.4s") == 24 and loop.count("movi.2d") == 32
             assert loop.count("ld1.16b") == 32 and loop.count("st1.16b") == 2
     assert counts == {
-        "ftftlc": 1248,
-        "previous": 1248 if ahead or middle or tail or eight or longest or throughput else 1576,
+        "ftftlc": 1262 if flow else 1248,
+        "previous": 1248 if flow or ahead or middle or tail or eight or longest or throughput else 1576,
         "clang": 2816,
         "gcc": 2816,
     }
@@ -867,6 +957,7 @@ def render(folder, archived, focus):
         "q8": ("Q8", "Q8 store scheduling"),
         "q8-loads": ("Q8", "Q8 loads and cleanup"),
         "q8-wide": ("Q8", "Q8 four-register transfers"),
+        "q8-full-stream": ("Q8", "Q8 carry across loop iterations"),
         "q8-fifteen": ("Q8", "Q8 standalone 15-block inputs"),
         "q8-short-loads": ("Q8", "Q8 eight-block load order"),
         "q8-pairs": ("Q8", "Q8 at eight and 31 blocks"),
@@ -884,6 +975,7 @@ def render(folder, archived, focus):
     check_inputs(data, archived, focus=focus)
     wide = focus == "q8-wide"
     generation_base = {
+        "q8-full-stream": "q8-fifteen",
         "q8-fifteen": "q8-short-loads",
         "q8-short-loads": "q8-pairs",
         "q8-31": "q8-eight", "q8-throughput": "q8-31", "q8-pairs": "q8-throughput",
@@ -937,10 +1029,13 @@ def render(folder, archived, focus):
         extra.extend(length_rows(folder, data, cleanup=True))
     if generation_base and (archived or (folder / "generations/run.json").exists()):
         extra.extend(generation_rows(folder, data, archived, generation_base))
-    if generation_base in ("q8-throughput", "q8-pairs", "q8-short-loads") and (
+    if generation_base in ("q8-throughput", "q8-pairs", "q8-short-loads", "q8-fifteen") and (
         archived or (folder / "pairs/run.json").exists()
     ):
-        sizes = SHORT_STREAMS if generation_base == "q8-short-loads" else PAIRS
+        sizes = {
+            "q8-fifteen": (*SHORT_STREAMS, 256),
+            "q8-short-loads": SHORT_STREAMS,
+        }.get(generation_base, PAIRS)
         extra.extend(rotation_rows(folder, data, sizes))
         if archived and generation_base == "q8-short-loads":
             extra.extend(rotation_rows(folder, data, sizes, pilot=True))
@@ -961,6 +1056,13 @@ if __name__ == "__main__":
         "--local", action="store_true", help="summarize the local batch run"
     )
     studies = add_studies(parser)
+    studies.add_argument(
+        "--q8-full-stream",
+        action="store_const",
+        const="q8-full-stream",
+        dest="focus",
+        help="check the 256-block Q8 stream and rotating short controls",
+    )
     studies.add_argument(
         "--q8-fifteen",
         action="store_const",
@@ -1045,7 +1147,11 @@ if __name__ == "__main__":
         else HERE / ("hash" if args.focus == "nginx_hash" else args.focus)
     )
     reports = {folder: render(folder, not args.local, args.focus)}
-    integration = {"q8-short-loads": "apple_wide", "q8-fifteen": "apple_cursor"}
+    integration = {
+        "q8-short-loads": "apple_wide",
+        "q8-fifteen": "apple_cursor",
+        "q8-full-stream": "apple_spans",
+    }
     if not args.local and args.focus in integration:
         reports[folder / "merged"] = integrated_report(
             folder / "merged", args.focus, integration[args.focus]

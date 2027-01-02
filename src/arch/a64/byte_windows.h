@@ -702,6 +702,7 @@ struct Dots {
         Inst* mask = test.constant(Ty::I32, 15);
         Inst* rem = test.make(Op::And, Ty::I32, {c.bound, mask});
         test.branch(test.cmp(Op::Eq, rem, mask), full, fallback);
+        join->align_loop32 = true;
         join->stream_vectors = early->stream_vectors = full->stream_vectors = true;
         auto enter = [&](Block* entry, Inst*& a, Inst* first[4]) {
             IRBuilder pre(f, entry);
@@ -775,6 +776,57 @@ struct Dots {
         test.end(any(test, 1), c.body, c.exit);
         c.exit->preds.push_back(entry);
         finish_dot(f, entry, last);
+    }
+
+    // Keep the first two blocks of B live across every 16-result store.
+    // Peel the final group so the loop can always read one pair ahead,
+    // including on its last trip. The peeled group makes no such read.
+    void stream_groups(Function& f, Block* head, Block* wide, Block* last, Inst* safe,
+                       Inst* end, Inst* second) {
+        Block *small = f.new_block(), *entry = f.new_block();
+        Block *fallback = f.new_block(), *check = f.new_block();
+        IRBuilder init(f, head), pre(f, entry), loop(f, wide), finish(f, last);
+        init.branch(safe, entry, small);
+        entry->stream_vectors = wide->stream_vectors = last->stream_vectors = true;
+        Inst *base = second, *first[4], *x[2][4];
+        load_four(pre, base, first);
+        Inst* remaining = pre.make(Op::Sub, Ty::I32, {end, pre.constant(Ty::I32, 16)});
+        pre.branch(pre.cmp(Op::Eq, remaining, pre.constant(Ty::I32, 0)), last, wide);
+
+        Inst* carry[4];
+        for (int i = 0; i < 4; ++i)
+            x[0][i] = carry[i] = loop.make(Op::Phi, Ty::V128, {first[i]});
+        Inst* b = loop.make(Op::Phi, Ty::I64, {base});
+        Inst* a = loop.make(Op::Phi, Ty::I64, {src});
+        Inst* out = loop.make(Op::Phi, Ty::I64, {dst});
+        Inst* count = loop.make(Op::Phi, Ty::I32, {remaining});
+        Inst *pb = b, *pa = a;
+        stream_half(loop, pb, pa, out, x, true);
+        Inst* next = loop.offset(out, 64);
+        Inst* left = loop.make(Op::Sub, Ty::I32, {count, loop.constant(Ty::I32, 16)});
+        for (int i = 0; i < 4; ++i) add_operand(carry[i], x[0][i]);
+        add_operand(b, pb);
+        add_operand(a, pa);
+        add_operand(out, next);
+        add_operand(count, left);
+        loop.branch(loop.cmp(Op::Ne, left, loop.constant(Ty::I32, 0)), wide, last);
+
+        // A single group arrives directly from the preload.
+        auto merge = [&](Inst* initial, Inst* advanced) {
+            return finish.make(Op::Phi, initial->ty, {initial, advanced});
+        };
+        for (int i = 0; i < 4; ++i) x[0][i] = merge(first[i], x[0][i]);
+        pb = merge(base, pb);
+        pa = merge(src, pa);
+        next = merge(dst, next);
+        stream_half(finish, pb, pa, next, x);
+        next = finish.offset(next, 64);
+        finish.branch(finish.cmp(Op::Ult, end, c.bound), check, c.exit);
+        stream_fifteen(f, small, check, fallback, second, pa, pb, next);
+        // The countdown needs no end pointer. Compute it only for cleanup.
+        IRBuilder short_tail(f, fallback);
+        Inst* cursor = plus(short_tail, dst, bytes(short_tail, end));
+        stream_tail(f, fallback, end, cursor);
     }
 
     void emit(Function& f) {
@@ -853,20 +905,23 @@ struct Dots {
             ones = init.make(Op::Splat, Ty::V128, {init.constant(Ty::I64, 0x0101010101010101LL)});
             ones->mem = Ty::I64;
         }
+        if (stream) {
+            stream_groups(f, head, wide, tail, safe, end, second);
+            if (direct) {
+                // Add this predecessor after finish_dot has removed the back edge.
+                IRBuilder pair(f, direct);
+                Inst* index = pair.constant(Ty::I32, 2);
+                pair.branch(pair.cmp(Op::Eq, c.bound, pair.constant(Ty::I32, 3)), c.body, c.exit);
+                add_operand(c.iv, index);
+            }
+            return;
+        }
         Inst* limit = plus(init, dst, bytes(init, end));
         Block* fallback = large || long_sad ? f.new_block() : c.body;
-        Block* dispatch = stream ? f.new_block() : head;
-        Block* lead = stream ? f.new_block() : nullptr;
-        Block* last = stream || halves ? f.new_block() : wide;
-        Block* short_run = halves || stream ? f.new_block() : fallback;
-        if (stream) {
-            init.end(safe, dispatch, short_run);
-            dispatch->preds = {head};
-            IRBuilder choose(f, dispatch);
-            Inst* odd = choose.make(Op::And, Ty::I32, {c.bound, choose.constant(Ty::I32, 16)});
-            choose.end(choose.cmp(Op::Eq, odd, choose.constant(Ty::I32, 0)), wide, lead);
-        } else init.end(safe, wide, short_run);
-        wide->preds = {dispatch, last};
+        Block* last = halves ? f.new_block() : wide;
+        Block* short_run = halves ? f.new_block() : fallback;
+        init.end(safe, wide, short_run);
+        wide->preds = {head, last};
         Inst* a = loop.make(Op::Phi, Ty::I64, {src});
         Inst* b = loop.make(Op::Phi, Ty::I64, {second});
         Inst* out = loop.make(Op::Phi, Ty::I64, {dst});
@@ -881,30 +936,6 @@ struct Dots {
         const bool immediate = streaming && !a64_cortex_a76;
         Inst* results[8];
         Inst *pa = a, *pb = b, *next = out;
-        if (stream) {
-            // Lead with the second plane so the odd entry can advance
-            // its cursor in one LD1 without overwriting the source base.
-            // Both paths supply the same pair to the last sixteen dots.
-            wide->stream_vectors = last->stream_vectors = lead->stream_vectors = true;
-            lead->preds = {dispatch};
-            IRBuilder pre(f, lead);
-            Inst *odd_b = second, *first[4], *x[2][4];
-            load_four(pre, odd_b, first);
-            load_four(loop, pb, x[0]);
-            stream_half(loop, pb, pa, next, x, true);
-            next = loop.offset(next, 64);
-            loop.branch(nullptr, last);
-            pre.branch(nullptr, last);
-            last->preds = {lead, wide};
-            IRBuilder half(f, last);
-            for (int i = 0; i < 4; ++i)
-                x[0][i] = half.make(Op::Phi, Ty::V128, {first[i], x[0][i]});
-            pb = half.make(Op::Phi, Ty::I64, {odd_b, pb});
-            pa = half.make(Op::Phi, Ty::I64, {src, pa});
-            next = half.make(Op::Phi, Ty::I64, {dst, next});
-            stream_half(half, pb, pa, next, x);
-            next = half.offset(next, 64);
-        }
         Block* partial = halves ? f.new_block() : nullptr;
         if (halves) {
             // Stop after the first sixteen Q8 results when
@@ -932,7 +963,7 @@ struct Dots {
             pb = half.offset(b, group * stride);
             next = half.offset(out, 4 * group);
         }
-        for (int j = 0; !stream && !halves && j < group; j += 4) {
+        for (int j = 0; !halves && j < group; j += 4) {
             if (streaming) {
                 if (immediate) store_dots(loop, a, b, out, j);
                 else results[j / 4] = paired_dots(loop, a, b, j);
@@ -980,7 +1011,7 @@ struct Dots {
         if (!immediate && !halves)
             for (int i = 0; i < group / 4; ++i)
                 loop.store(Ty::V128, loop.offset(out, 16 * i), results[i])->set_align(1);
-        if (!stream && !halves) {
+        if (!halves) {
             pa = loop.offset(a, group * stride);
             pb = loop.offset(b, group * stride);
             next = loop.offset(out, 4 * group);
@@ -994,30 +1025,16 @@ struct Dots {
         if (halves) partial->preds = {wide};
         if (large || long_sad) {
             short_run->preds = {head};
-            if (stream) {
-                Block* check = f.new_block();
-                rest.branch(rest.cmp(Op::Ult, end, c.bound), check, c.exit);
-                stream_fifteen(f, short_run, check, fallback, second, pa, pb, next);
-                stream_tail(f, fallback, end, limit);
-            } else {
-                rest.branch(rest.cmp(Op::Ult, end, c.bound), fallback, c.exit);
-                if (halves) {
-                    dot_tail(f, short_run, fallback, end, limit, second);
-                    partial_half(f, partial, a, b, out);
-                    // The single branch at a split exit forwards to the
-                    // common continuation. Align the actual target so a
-                    // short run can return in one fetch group.
-                    if (c.exit->insts.size() == 1 && c.exit->succs.size() == 1)
-                        c.exit->succs[0]->align_loop32 = true;
-                } else sad_quartets(f, fallback, end, limit, ones);
-            }
-            if (direct) {
-                // Add this predecessor after finish_dot has removed the back edge.
-                IRBuilder pair(f, direct);
-                Inst* index = pair.constant(Ty::I32, 2);
-                pair.branch(pair.cmp(Op::Eq, c.bound, pair.constant(Ty::I32, 3)), c.body, c.exit);
-                add_operand(c.iv, index);
-            }
+            rest.branch(rest.cmp(Op::Ult, end, c.bound), fallback, c.exit);
+            if (halves) {
+                dot_tail(f, short_run, fallback, end, limit, second);
+                partial_half(f, partial, a, b, out);
+                // The single branch at a split exit forwards to the
+                // common continuation. Align the actual target so a
+                // short run can return in one fetch group.
+                if (c.exit->insts.size() == 1 && c.exit->succs.size() == 1)
+                    c.exit->succs[0]->align_loop32 = true;
+            } else sad_quartets(f, fallback, end, limit, ones);
             return;
         }
         rest.branch(rest.cmp(Op::Ult, end, c.bound), c.body, c.exit);

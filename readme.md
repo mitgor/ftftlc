@@ -18,20 +18,18 @@ The [standard suite](benchmarks/README.md#standard-native-suite) runs **15 workl
 
 ### Apple M4 Max Q8 scheduling
 
-[Sharing the streamed finish](benchmarks/apple/q8-fifteen/README.md#what-changed-in-the-assembly) cut the 15-block Q8 path from 128 to 103 instructions per call. Median process CPU time fell **1.01%** against prior main across four rounds. The new build used **1.59%** less CPU time than the build from before the regression in a separate [three-generation check](benchmarks/apple/q8-fifteen/results.md#three-ftftlc-generations). The new build beat prior main, Apple Clang and GCC at 15 blocks in all 40 [synchronized samples](benchmarks/apple/q8-fifteen/results.md#rotating-worker-order) on both CPU time and cycles.
+The [Apple ARM64 loop](benchmarks/apple/q8-full-stream/README.md#assembly) carries two input blocks across each 16-result store. A separate final group stops the preload at the input boundary. In the [integrated 256-block test](benchmarks/apple/q8-full-stream/merged/results.md#paired-q8-cpu-time-in-ns-per-call), median CPU time fell from 120.32 to **120.10 ns**. The lead grew from 4.19% to **4.37% over Clang** and from 3.94% to **4.12% over GCC**. The [first run](benchmarks/apple/q8-full-stream/README.md#standard-workload) also showed a small reduction in CPU time and cycles, with 13 extra instructions per call.
 
-| Q8 blocks | FTFTLC ns | Prior FTFTLC ns | Apple Clang ns | GCC ns |
-|---|---:|---:|---:|---:|
-| 8 | **3.910** | 3.912 | 4.043 | 4.161 |
-| 15 | **7.246** | 7.320 | 7.479 | 7.565 |
-| 31 | **14.792** | 14.867 | 15.118 | 15.245 |
-| 256 (standard) | **88.98** | 89.30 | 94.54 | 93.30 |
+| Q8 blocks | FTFTLC ns | Prior main ns | Clang ns | GCC ns |
+|---:|---:|---:|---:|---:|
+| 8 | 3.6299 | 3.6312 | 3.7793 | 3.8722 |
+| 15 | 6.5867 | 6.5699 | 6.8032 | 6.8801 |
+| 31 | 13.0185 | 13.0299 | 13.3064 | 13.4353 |
+| 256 | 104.4394 | 104.6032 | 109.3251 | 109.0723 |
 
-The short rows pool four rounds with rotating worker order. At 15 blocks the CPU-time advantage grew from 2.13% to 3.12% over Clang and from 3.24% to 4.22% over GCC. Eight blocks stayed within 0.05% of prior main. At 31 blocks CPU time fell 0.50%. The 256-block row uses ten samples from the [standard run](benchmarks/apple/q8-fifteen/results.md), which isolates the Q8 change. Compare timings within each row because system load varied.
+The table shows [four additional rounds](benchmarks/apple/q8-full-stream/results.md#rotating-worker-order) with rotating worker order. At 256 blocks, the new compiler beat prior main in all 40 CPU-time and cycle comparisons. CPU time fell 0.16% and cycles fell 0.21%. Compare within rows because CPU frequency changed across tests.
 
-In a [second 15-workload run](benchmarks/apple/q8-fifteen/merged/results.md) that included the [lookup and RGBA changes](study/apple_cursor/README.md), FTFTLC again led FTLC, Clang and GCC in median CPU time, cycles and retired instructions on **all 15 workloads**. Performance cores retired 99.946% of the included instructions. Both FTFTLC builds used 345.77 cycles at 256 blocks. In that run FTFTLC took 0.42% more CPU time than prior main and 4.10% less than Clang.
-
-The [final merge check](benchmarks/apple/q8-fifteen/README.md#final-merge-check) confirmed that the five compute workloads use the same binaries after PR #25. The other ten use the worker measured in the [PR #25 run](study/apple_runs/results.md).
+All three shorter lengths stayed ahead of Clang and GCC. Against prior main, eight and 31 blocks were within 0.1% on median CPU time. Fifteen blocks took 0.26% more CPU time in those rounds and 0.24% less in the [cleanup test](benchmarks/apple/q8-full-stream/results.md#q8-cleanup-groups). The [three-generation comparison](benchmarks/apple/q8-full-stream/results.md#three-ftftlc-generations) still measured a 1.50% saving against the compiler before the [standalone 15-block optimization](benchmarks/apple/q8-fifteen/README.md).
 
 The [0.4.0 control](study/windows/results/release-macos.json) and [Apple build compared with 0.4.0](https://github.com/mitgor/ftftlc/commit/ebb4856fc572233397c0f1375a5fed0f84f1cc8e) include the same Q8 schedule. The [earlier comparison with PR #18](study/apple_groups/results.md) remains available.
 
@@ -51,10 +49,10 @@ See the [Q8 remainder study](benchmarks/apple/q8-31/README.md), earlier [Q8 resu
 
 ### Windows x64
 
-On a Ryzen 9 9950X3D, FTFTLC recorded the lowest median process CPU time and the fewest estimated dynamic instructions on **15 of 15 workloads** against FTLC 0.5.9, Clang 23.1.8 and GCC 16.2 at plain `-O3`. Across the 15 per-workload ratios, the geometric mean CPU speedup was **3.58× over Clang**, **3.45× over GCC** and **3.53× over FTLC**. The CPU-time gap to FTLC on block SAD was under 1%.
+On a Ryzen 9 9950X3D, FTFTLC recorded the lowest median process CPU time and the fewest estimated dynamic instructions on **15 of 15 workloads** against FTLC 0.5.9, Clang 23.1.8 and GCC 16.2 at plain `-O3`. Across the 15 per-workload ratios, the geometric mean CPU speedup was **3.58× over Clang**, **3.44× over GCC** and **3.53× over FTLC**. The CPU-time gap to FTLC on block SAD was under 1%.
 
-* **Alpha compositing** took 0.0982 µs per 2,048 pixels versus 1.5129 µs for Clang and 3.8141 µs for GCC. The [AVX-512BW path](study/windows/blend.md#alpha-compositing) now processes 128 pixels per main iteration and keeps complete 16-pixel vectors on the wide path. Against PR #25, [short spans](study/windows/results/summary.md#short-spans) took 30.44% less CPU time at 48 pixels and 29.23% less at 112 pixels. At 64 pixels CPU time rose 2.80%. Standard compositing saved 1.77% of instructions with essentially unchanged time.
-* **Lookup** took 1.3843 µs per 2,048 queries versus 2.3616 µs for Clang and 2.5337 µs for GCC. The [range check](study/windows/blend.md#key-value-lookup) covers up to 16 further records. In a [paired comparison with PR #25](study/windows/results/summary.md#windows-compositing-and-lookup), the CPU median fell 0.47% and estimated instructions fell 0.82%. The native worker grew from 89,600 to 94,208 bytes.
+* **Alpha compositing** took 0.0982 µs per 2,048 pixels versus 1.5132 µs for Clang and 3.8026 µs for GCC. The standard span was effectively unchanged against PR #27. With [output eight pixels ahead of the background](study/windows/results/summary.md#eight-pixel-forward-overlap), selecting AVX2 instead of the scalar loop reduced CPU time by **67.21%**. That separate overlap test is excluded from the charts.
+* **Lookup** took 1.3981 µs per 2,048 queries versus 2.3779 µs for Clang and 2.5452 µs for GCC. [Loading four keys together and shortening the retry sequence](study/windows/blend.md#key-value-lookup) reduced the function from 15,185 to 13,370 bytes. In the [paired comparison with PR #27](study/windows/results/summary.md#windows-compositing-and-lookup), CPU time fell 2.26% at 25% occupancy, rose 1.11% on the standard 75% table and rose 0.58% at 87.5%.
 
 The [x64 NGINX study](study/windows/nginx/x64/README.md) compares Windows 11 and Ubuntu on WSL 2 on the same Ryzen. Across two rounds, FTFTLC throughput was within 0.8% of FTLC on Windows and 27–51% above a native Clang/Win32 build with a different runtime. The [round-by-round data](study/windows/nginx/x64/results.md#throughput-by-round) show substantial variation on two inputs. A native Linux Xeon reference is listed separately.
 
@@ -97,21 +95,21 @@ Each result is median process CPU time in **µs per complete task**. Lower is be
 <!-- windows-native -->
 | Workload | FTFTLC | FTLC | Clang | GCC |
 |---|---:|---:|---:|---:|
-| Heapsort | **4.586** | 15.673 | 11.076 | 4.816 |
-| FIR | **1.299** | 8.969 | 6.331 | 11.030 |
-| Fluid | **13.403** | 18.579 | 20.652 | 19.227 |
-| JSON scan | **3.013** | 9.695 | 7.276 | 7.079 |
-| Lookup | **1.384** | 2.601 | 2.362 | 2.534 |
-| Decimal | **1.905** | 6.256 | 4.990 | 5.724 |
-| Histogram | **2.213** | 3.067 | 2.581 | 2.586 |
-| Gzip | **70.469** | 130.591 | 119.474 | 106.482 |
-| Composite | **0.098** | 3.986 | 1.513 | 3.814 |
-| Varints | **2.091** | 4.089 | 3.309 | 5.122 |
-| Q8 dot | **0.0536** | 0.2396 | 0.4893 | 0.3438 |
-| Sobel | **0.1997** | 2.9579 | 2.9806 | 3.1433 |
-| Block SAD | **0.0476** | 0.0479 | 0.4384 | 0.0948 |
-| NGINX hash | **1.0972** | 2.9918 | 2.6263 | 2.7249 |
-| NGINX escape | **0.3896** | 2.7060 | 2.7968 | 3.2210 |
+| Heapsort | **4.599** | 15.705 | 11.086 | 4.811 |
+| FIR | **1.298** | 8.984 | 6.344 | 11.056 |
+| Fluid | **13.435** | 18.536 | 20.682 | 19.219 |
+| JSON scan | **3.010** | 9.671 | 7.266 | 7.068 |
+| Lookup | **1.398** | 2.604 | 2.378 | 2.545 |
+| Decimal | **1.899** | 6.256 | 4.980 | 5.695 |
+| Histogram | **2.216** | 3.069 | 2.577 | 2.576 |
+| Gzip | **70.749** | 130.429 | 119.510 | 106.898 |
+| Composite | **0.098** | 3.978 | 1.513 | 3.803 |
+| Varints | **2.094** | 4.060 | 3.307 | 5.160 |
+| Q8 dot | **0.0538** | 0.2398 | 0.4891 | 0.3447 |
+| Sobel | **0.1997** | 2.9563 | 2.9702 | 3.0934 |
+| Block SAD | **0.0476** | 0.0478 | 0.4403 | 0.0948 |
+| NGINX hash | **1.0951** | 2.9842 | 2.6313 | 2.7262 |
+| NGINX escape | **0.3883** | 2.7027 | 2.8032 | 3.1961 |
 <!-- windows-native -->
 
 [See dynamic instructions on both hosts](study/windows/results/instructions.svg) and [download all measurements](study/windows/results/native.csv), including wall time, variability, scheduling share and Apple performance-core share. Windows cycle units come from the OS. Its instruction counts come from separate DynamoRIO runs. The Mac had substantial concurrent load. See the [additional Windows inputs](study/windows/results/summary.md#additional-windows-inputs) for heap size, key distribution and input order effects.
