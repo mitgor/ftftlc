@@ -177,13 +177,20 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     Inst* limit = ib.make(Op::And, Ty::I32, {c.bound, ib.constant(Ty::I32, -step)});
     Inst* enough = ib.cmp(Op::Uge, c.bound, ib.constant(Ty::I32, step));
     Inst* valid = ib.cmp(Op::Ule, c.bound, ib.constant(Ty::I32, 0x80000000LL));
-    Inst* safe;
-    if constexpr (avx2 || apple) {
-        // Both paths read 16 pixels from both planes before writing
-        // them. Each group stores before the next group loads. Only
-        // a positive gap strictly below the group width is unsafe.
-        // On shorter spans the largest group is eight pixels on x64
-        // and four on Apple. Ignore top-byte tags for comparison only.
+    Inst *safe, *distance = nullptr;
+    if constexpr (avx2) {
+        // Subtract one so that in-place and backward writes compare as
+        // large unsigned distances. The nearer forward plane limits the
+        // vector width. Each vector stores before the next one loads.
+        auto gap = [&](Inst* plane) {
+            return ib.offset(ib.make(Op::Sub, Ty::I64, {p.dst, plane}), -1);
+        };
+        Inst *fg = gap(p.src), *bg = gap(plus(ib, p.src, size));
+        distance = ib.make(Op::Select, Ty::I64, {ib.cmp(Op::Ult, fg, bg), fg, bg});
+        safe = ib.cmp(Op::Uge, distance, ib.constant(Ty::I64, 4 * step - 1));
+    } else if constexpr (apple) {
+        // Apple reads 16 pixels per group, or four for shorter spans.
+        // Ignore top-byte tags for comparison only.
         auto address = [&](Inst* ptr) {
             if constexpr (apple)
                 return ib.make(Op::And, Ty::I64, {ptr, ib.constant(Ty::I64, 0x00ffffffffffffffLL)});
@@ -217,6 +224,9 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
         Inst* zero = test.constant(Ty::I32, 0);
         wide_end = test.make(Op::And, Ty::I32, {c.bound, test.constant(Ty::I32, -16)});
         Inst* use = test.make(Op::And, Ty::I32, {enabled, test.cmp(Op::Ne, wide_end, zero)});
+        // For a 32..63 byte forward gap, process the whole span in octets.
+        Inst* clear = test.cmp(Op::Uge, distance, test.constant(Ty::I64, 63));
+        use = test.make(Op::And, Ty::I32, {use, clear});
         test.branch(test.cmp(Op::Ne, use, zero), constants, setup);
         Inst* words = prepare.make(Op::GlobalAddr, Ty::I64);
         set_imm(words, pool_constant(m, f, reinterpret_cast<const u8*>(blend_masks), sizeof blend_masks));
