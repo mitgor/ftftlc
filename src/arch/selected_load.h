@@ -92,9 +92,15 @@ inline void tree(Function& f, Block* test, Block* single, Block* both, Block* jo
     if (inside(pre) || inside(exit) || pre == exit || inside(bound->block) || !dominates(bound->block, pre)) return;
     for (Block* p : body) {
         if (p->insts.size() > 32 || p->in_handler) return;
-        for (Inst* i : p->insts)
+        for (Inst* i : p->insts) {
+#ifdef FTL_ARCH_X64
+            // The upstream tree pass now inserts prefetch hints in the header.
+            // Only the one-operand hint is safe here, not general VMem operations.
+            if (p == test && is_prefetch(i)) continue;
+#endif
             if (!is_pure(i->op) && i->op != Op::Load && i->op != Op::Store && i->op != Op::Phi && i != p->terminator())
                 return;
+        }
     }
     for (Inst* i : insts_of(f))
         if (!inside(i->block))
@@ -105,6 +111,10 @@ inline void tree(Function& f, Block* test, Block* single, Block* both, Block* jo
     Vec<Block*> map(f.blocks.size(), nullptr);
     ValueMap vm(usize(f.next_id));
     clone_region(f, body, map, vm);
+    // Keep hints in the large-tree clone. The bounded branch path works on
+    // at most 9 KiB and can omit the lookahead address calculations.
+    for (usize j = test->insts.size(); j > 0; --j)
+        if (is_prefetch(test->insts[j - 1])) test->erase_at(j - 1);
     for (Block* from : {join, latch}) {
         usize edge = pred_index(exit, from);
         exit->preds.push_back(map[from->id]);
