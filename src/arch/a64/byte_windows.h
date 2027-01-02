@@ -532,8 +532,8 @@ struct Dots {
         IRBuilder(f, c.body).end(nullptr, c.exit);
     }
 
-    // Short inputs have fixed addresses throughout. The remainder
-    // after a full trip starts at the advanced cursors instead.
+    // Use fixed addresses through the third quartet. Only inputs with
+    // 13 to 15 blocks share a partial quartet with the wide loop.
     void dot_tail(Function& f, Block* small, Block* entry, Inst* end, Inst* out, Inst* second) {
         Block *advance = f.new_block(), *group = f.new_block(), *ready = f.new_block();
         Block *little = f.new_block(), *one = f.new_block(), *pair = f.new_block();
@@ -548,7 +548,9 @@ struct Dots {
         store_dots(two, src, two.offset(src, gap), dst, 0, 2);
         two.branch(nullptr, c.exit);
 
-        Block *full = f.new_block(), *three = f.new_block();
+        // A triple and the first quartet use the same fixed bases as
+        // the wide loop. Delay merging the pointers until after the store.
+        Block *full = f.new_block(), *three = f.new_block(), *merge = f.new_block();
         join.branch(join.cmp(Op::Eq, c.bound, join.constant(Ty::I32, 3)), three, full);
         IRBuilder four(f, full), short_three(f, three);
         full->stream_vectors = three->stream_vectors = true;
@@ -556,24 +558,29 @@ struct Dots {
         store_dots(short_three, src, second, dst, 0, 3);
         short_three.branch(nullptr, c.exit);
         store_dots(four, src, second, dst, 0);
-        // A short run has at most fifteen blocks. Use the original
-        // bound for the next two quartets and all three partial exits.
-        Block* current = full;
-        for (int j : {4, 8}) {
-            Block *check = f.new_block(), *partial = f.new_block(), *work = f.new_block();
-            IRBuilder prev(f, current), choose(f, check), body(f, work);
-            prev.branch(prev.cmp(Op::Eq, c.bound, prev.constant(Ty::I32, j)), c.exit, check);
-            choose.branch(choose.cmp(Op::Uge, c.bound, choose.constant(Ty::I32, j + 4)), work, partial);
-            work->stream_vectors = true;
-            if (j == 8) work->align_loop32 = true;
-            store_dots(body, src, second, dst, j);
-            finish_quartet(f, partial, src, second, dst, j, c.bound, j);
-            current = work;
-        }
-        IRBuilder twelve(f, current);
-        Block* tail = f.new_block();
-        twelve.branch(twelve.cmp(Op::Eq, c.bound, twelve.constant(Ty::I32, 12)), c.exit, tail);
-        finish_quartet(f, tail, src, second, dst, 12, c.bound, 12);
+        Block *check8 = f.new_block(), *tail = f.new_block();
+        IRBuilder eight(f, check8);
+        four.branch(four.cmp(Op::Eq, c.bound, four.constant(Ty::I32, 4)), c.exit, check8);
+        // The second quartet is still at fixed addresses. An exact
+        // eight-block input never needs the shared remainder cursors.
+        Block* second_four = f.new_block();
+        IRBuilder more(f, second_four);
+        second_four->stream_vectors = true;
+        store_dots(more, src, second, dst, 4);
+        Block* check12 = f.new_block();
+        more.branch(more.cmp(Op::Eq, c.bound, more.constant(Ty::I32, 8)), c.exit, check12);
+
+        // Keep 9..11 on a direct path. The shared exit below only
+        // handles the final one to three blocks of a 16-block group.
+        Block *third = f.new_block(), *short_tail = f.new_block();
+        IRBuilder test12(f, check12), twelve(f, third);
+        test12.branch(test12.cmp(Op::Ult, c.bound, test12.constant(Ty::I32, 12)), short_tail, third);
+        finish_quartet(f, short_tail, src, second, dst, 8, c.bound, 8);
+        third->stream_vectors = true;
+        store_dots(twelve, src, second, dst, 8);
+        twelve.branch(twelve.cmp(Op::Eq, c.bound, twelve.constant(Ty::I32, 12)), c.exit, merge);
+        eight.branch(eight.cmp(Op::Uge, c.bound, eight.constant(Ty::I32, 8)), second_four, tail);
+        finish_quartet(f, tail, src, second, dst, 4, c.bound, 4);
 
         // A remainder after a full trip must advance both planes.
         if (!f.profiled) entry->hint_cold = advance->hint_cold = true;
@@ -588,21 +595,31 @@ struct Dots {
         Inst* y = IRBuilder(f, group).offset(x, gap);
         Inst* rem = left;
         for (int j = 0; j < 16; j += 4) {
+            if (j == 12) {
+                // Both paths have written three quartets. The short input
+                // starts at dst, the long input at the next output.
+                group->align_loop32 = true;
+                IRBuilder cursors(f, group);
+                out = cursors.make(Op::Phi, Ty::I64, {dst, out});
+                x = cursors.make(Op::Phi, Ty::I64, {src, next});
+                y = cursors.make(Op::Phi, Ty::I64, {second, y});
+                rem = c.bound;
+            }
             Block* partial = f.new_block();
             IRBuilder check(f, group);
-            // The one-result remainder has already branched away.
-            // Issue the first pair of loads on each plane before deciding
-            // whether the remaining group contains two, three or four dots.
+            // At least one block is available at either end. Load it
+            // while selecting the number of results to store.
             DotPrefix first;
-            if (!j) {
+            const DotPrefix* prefix = nullptr;
+            if (!j || j == 12) {
                 group->stream_vectors = true;
-                first = load_dot(check, x, y, 0);
+                first = load_dot(check, x, y, j);
+                prefix = &first;
             }
-            const DotPrefix* prefix = j ? nullptr : &first;
             if (j == 12) check.branch(nullptr, partial);
             else {
                 Block* work = f.new_block();
-                group = f.new_block();
+                group = j == 8 ? merge : f.new_block();
                 check.branch(check.cmp(Op::Ult, rem, check.constant(Ty::I32, j + 4)), partial, work);
                 work->stream_vectors = true;
                 IRBuilder ib(f, work);
@@ -619,14 +636,20 @@ struct Dots {
                 Block* last = f.new_block();
                 last->stream_vectors = true;
                 IRBuilder single(f, last);
-                single_dot(single, x, y, out, j);
-                tail.branch(tail.cmp(Op::Eq, rem, tail.constant(Ty::I32, j + 1)), last, select);
+                single_dot(single, x, y, out, j, prefix);
+                // At the shared exit the low bits of the original
+                // bound encode the one, two or three remaining blocks.
+                Inst* count = j == 12 ? tail.make(Op::And, Ty::I32, {rem, tail.constant(Ty::I32, 2)}) : rem;
+                tail.branch(tail.cmp(Op::Eq, count, tail.constant(Ty::I32, j == 12 ? 0 : j + 1)), last, select);
             }
             Block *triple = f.new_block(), *doublet = f.new_block();
             IRBuilder pick(f, select), three(f, triple), both(f, doublet);
-            pick.branch(pick.cmp(Op::Eq, rem, pick.constant(Ty::I32, j + 3)), triple, doublet);
+            if (j == 12) {
+                Inst* odd = pick.make(Op::And, Ty::I32, {rem, pick.constant(Ty::I32, 1)});
+                pick.branch(pick.cmp(Op::Ne, odd, pick.constant(Ty::I32, 0)), triple, doublet);
+            } else pick.branch(pick.cmp(Op::Eq, rem, pick.constant(Ty::I32, j + 3)), triple, doublet);
             // Keep the loads in order and align the triples at both
-            // ends of the remainder (3 and 15 blocks).
+            // ends of the short path (3 and 15 blocks).
             if (!j || j == 12) {
                 triple->stream_vectors = true;
                 triple->align_loop32 = true;
@@ -646,14 +669,14 @@ struct Dots {
                         int j, Inst* rem, int consumed) {
         Block *one = f.new_block(), *pair = f.new_block(), *triple = f.new_block(), *more = f.new_block();
         IRBuilder check(f, partial), pick(f, more), single(f, one), two(f, pair), three(f, triple);
+        if (j == 8) pair->align_loop32 = triple->align_loop32 = true;
         if (j == 4) pair->stream_vectors = triple->stream_vectors = true;
-        if (j == 12) triple->align_loop32 = true;
-        // A nonempty partial group is guaranteed here. Overlap the
-        // first block's loads with selection of the one-, two- or
-        // three-dot exit at the middle offsets.
+        // A nonempty partial group is guaranteed here. In the first
+        // three groups of the second half, overlap the first block's
+        // paired loads with selection of the one-, two- or three-dot exit.
         DotPrefix loaded;
         const DotPrefix* prefix = nullptr;
-        if (j >= 8 && j < 28) {
+        if (j >= 16 && j < 28) {
             partial->stream_vectors = true;
             loaded = load_dot(check, a, b, j);
             prefix = &loaded;
