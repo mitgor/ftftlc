@@ -681,10 +681,10 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
 #endif
         if (target_has_x86_vector_ops) {
 #if FTLC_CUDA
-            GATED(loops, prefetch_tree_descents(f));
+            GATED(loops, prefetch_tree_descents(m, f));
             if (GATED(loops, prefetch_search_probes(f))) eliminate_dead_code(f);
 #else
-            prefetch_tree_descents(f);
+            prefetch_tree_descents(m, f);
             if (prefetch_search_probes(f)) eliminate_dead_code(f);
 #endif
         }
@@ -775,6 +775,24 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
             if constexpr (target_os_windows) {
                 Backend::ByteTables::lower(m, f);
                 Backend::Radix::lower(f);
+                // Replace only our private feature word. Range, alias and
+                // remainder tests remain data dependent.
+                if (cpu_tune.dispatch >= 0 && m.avx_vnni_flag >= 0) {
+                    Replacer repl(f);
+                    bool changed = false;
+                    for (Inst* i : insts_of(f)) {
+                        if (i->op != Op::Load || i->ty != Ty::I32 || i->ops[0]->op != Op::GlobalAddr ||
+                            i->ops[0]->imm != m.avx_vnni_flag) continue;
+                        repl.set(i, IRBuilder(f).entry_const(Ty::I32, cpu_tune.dispatch));
+                        changed = true;
+                    }
+                    if (changed) {
+                        repl.apply(f);
+                        simplify(f);
+                        simplify_cfg(f);
+                        eliminate_dead_code(f);
+                    }
+                }
             }
 #endif
             Backend::Base128::lower(f);

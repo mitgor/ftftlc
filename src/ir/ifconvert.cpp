@@ -1069,7 +1069,7 @@ Optional<Linear> linear_in(const Inst* x, const Inst* p, int depth, int& budget)
 }
 }
 
-bool prefetch_tree_descents(Function& f) {
+bool prefetch_tree_descents(const Module& m, Function& f) {
     auto small = [](i64 v) { return v >= -(i64{1} << 16) && v <= i64{1} << 16; };
     auto geometric = [&](const Inst* p, const Inst* v) {
         int budget = 64;
@@ -1120,21 +1120,31 @@ bool prefetch_tree_descents(Function& f) {
                     first = min(first, at), last = max(last, at + (step->hi - step->lo) * ks + ty_size(ld->mem));
                 }
             }
-            if (!base || last - first > 64) continue;
+            const i64 line = cpu_tune.line;
+            if (!base || last - first > line) continue;
             IRBuilder ib = IRBuilder(f).after_phis(h);
+            // Large static trees can pollute the private caches. Target
+            // farther levels for speculative hints only. Unknown sizes
+            // keep the existing T0 policy.
+            int locality = 3;
+            if (base->op == Op::GlobalAddr && usize(base->imm) < m.globals.size()) {
+                u64 bytes = m.globals[base->imm].size;
+                if (cpu_tune.l3 && bytes > u64(cpu_tune.l3) * 1024) locality = 1;
+                else if (cpu_tune.l2 && bytes > u64(cpu_tune.l2) * 1024) locality = 2;
+            }
             i64 m = step->coef * ks;
             for (;;) {
                 i64 lo = first + step->lo * m, hi = last + step->hi * m;
-                if (hi - lo > 64 || !small(m * step->coef) || !small(lo) || !small(hi)) break;
+                if (hi - lo > line || !small(m * step->coef) || !small(lo) || !small(hi)) break;
                 first = lo, last = hi, m *= step->coef;
             }
             Inst* wide = p->ty == Ty::I64 ? p : ib.make(Op::SExt, Ty::I64, {p});
             Inst* idx = (m & (m - 1)) == 0 ? ib.make(Op::Shl, Ty::I64, {wide, ib.constant(Ty::I64, std::countr_zero(u64(m)))})
                                            : ib.make(Op::Mul, Ty::I64, {wide, ib.constant(Ty::I64, m)});
             Inst* at = ib.make(Op::Add, Ty::I64, {base, idx});
-            for (i64 k = first;; k = min(k + 64, last - 1)) {
+            for (i64 k = first;; k = min(k + line, last - 1)) {
                 Inst* pf = ib.make(Op::VMem, Ty::None, {ib.offset(at, k)});
-            set_imm(pf, 3);
+                set_imm(pf, locality);
                 if (k == last - 1 || last - first <= 16) break;
             }
             changed = true;

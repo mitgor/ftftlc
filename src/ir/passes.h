@@ -224,7 +224,7 @@ bool fold_nested_minimums(Function& f);
 bool branch_loaded_steps(Function& f);
 bool branch_recurrent_selects(Function& f);
 bool recurrent_select(const Inst* s);
-bool prefetch_tree_descents(Function& f);
+bool prefetch_tree_descents(const Module& m, Function& f);
 bool prefetch_search_probes(Function& f);
 void sink_increments(Function& f);
 bool sink_into_arms(Function& f);

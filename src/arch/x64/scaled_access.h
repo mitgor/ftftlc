@@ -14,9 +14,14 @@ inline bool narrow(Inst* i) {
     return i->op == Op::And && i->ops[1]->is_const() && i->ops[1]->imm >= 0;
 }
 
-constexpr int query_group = 32;
+// Replicated probe sites compete for L1I. Preserve the established
+// 32-site layout unless a small cache or a measured profile says otherwise.
+inline int probe_count() {
+    if (cpu_tune.probe_group) return cpu_tune.probe_group;
+    return cpu_tune.l1i && cpu_tune.l1i < 32 ? 16 : 32;
+}
 constexpr int key_batch = 4;
-static_assert(query_group % key_batch == 0);
+
 
 // Recognize the address of either word in a pair of 32-bit entries.
 inline bool field(Inst* load, Inst* base, Inst* slot, bool payload) {
@@ -109,6 +114,7 @@ inline bool group_queries(Function& f, Block* head, Block* match, Block* entry,
 
     pre->take_last();
     IRBuilder setup(f, pre);
+    const int query_group = probe_count();
     Inst* limit = setup.make(Op::And, Ty::I32, {count, setup.constant(Ty::I32, -query_group)});
     Inst* safe = setup.cmp(Op::Ule, count, setup.constant(Ty::I32, -bias));
     safe = setup.make(Op::And, Ty::I32, {safe, setup.cmp(Op::Ne, limit, setup.constant(Ty::I32, 0))});
@@ -242,8 +248,9 @@ inline void expand_queries(Function& f, Block* head, Block* match, Block* entry,
     if (slot && (slot->op != Op::Shr || slot->ty != Ty::I32 || !slot->ops[1]->is_const() ||
                  slot->ops[0]->op != Op::Mul || slot->ops[0]->ops[0] != key || !slot->ops[0]->ops[1]->is_const()))
         slot = nullptr;
-    Inst* keys[query_group] = {key};
-    Inst* indices[query_group] = {};
+    const int query_group = probe_count();
+    Inst* keys[64] = {key};
+    Inst* indices[64] = {};
     for (int j = 1; j < query_group; ++j) {
         Vec<Block*> map(f.blocks.size(), nullptr);
         ValueMap vm(usize(f.next_id));

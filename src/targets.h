@@ -131,6 +131,13 @@ inline bool a64_lse = target_os_macos;
 inline bool a64_dotprod = target_os_macos;
 inline bool a64_crc = target_os_macos;
 inline bool a64_cortex_a76 = false;
+// Set once before worker threads start. Cache sizes are KiB. Zero means
+// unknown. Only dispatch authorizes instructions beyond the base ISA.
+struct CpuTuning {
+    int line = 64, l1i = 0, l1d = 0, l2 = 0, l3 = 0;
+    int tree_nodes = 0, probe_group = 0, dispatch = -1;
+};
+inline CpuTuning cpu_tune;
 // CPU tuning is independent of the platform ABI and optional instructions.
 inline bool a64_tuned() { return target_os_macos || a64_cortex_a76; }
 inline constexpr bool target_has_fma = per_arch(true, true, false);

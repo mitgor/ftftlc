@@ -125,7 +125,10 @@ inline void tree(Function& f, Block* test, Block* single, Block* both, Block* jo
     IRBuilder ib(f, pre);
     // Limit the number of descents using data-dependent branches even
     // for very large initial extents. Both strategies are exact.
-    constexpr int max_branch_nodes = 2304;
+    // Spend at most a quarter of L1D on the branch path. Keep the
+    // predictor cap even on CPUs with very large private caches.
+    int max_branch_nodes = cpu_tune.l1d ? min(2304, cpu_tune.l1d * 64) : 2304;
+    if (cpu_tune.tree_nodes) max_branch_nodes = cpu_tune.tree_nodes;
     ib.end(ib.cmp(Op::Ugt, bound, ib.constant(Ty::I32, max_branch_nodes)), map[test->id], test);
     Block* take = f.new_block();
     both->take_last();
