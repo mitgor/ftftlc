@@ -58,6 +58,8 @@ build/ftftlc -O3 -lockcputype -mcpu-profile=local.json hello.c -o hello
 
 The [CPU profile guide](../study/cpu/README.md) covers Windows and Linux x64, Apple Silicon, named presets, calibration and [native performance](../study/cpu/results.md).
 
+On Apple Silicon, `-O3` checks for mirrored eight- and sixteen-tap unsigned FIR coefficients before selecting a NEON loop with paired loads. For eligible base-128 decoders it uses ARM64 bitfield inserts and a separate exit for each encoded length. The [Apple native study](../study/apple_fir/README.md) compares both FTFTLC modes with FTLC 0.6.2, Apple Clang and GCC at `-O3 -mcpu=native`.
+
 Source builds on Windows x64 can process 32 FIR outputs with paired AVX-512 vectors and use separate exits for one- through five-byte unsigned varints. Both optimizations work at plain `-O3`. Use `-mno-avx512f` to keep the AVX2 filter path. The [native comparison](../study/windows/fir/README.md) includes both FTFTLC modes and tests reordered inputs.
 
 ## Raspberry Pi 5

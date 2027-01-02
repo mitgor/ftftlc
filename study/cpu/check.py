@@ -74,10 +74,18 @@ with tempfile.TemporaryDirectory() as work:
     for g in ([64, 128, 256, 512] if mac else [16, 32, 64]):
         replay(dict(profile, probe_group=g))
 
-    if sys.platform.startswith("linux") or win:
-        bounds = "study/windows/fir/bounds.c"
-        build(src=bounds)
-        build("-lockcputype", src=bounds)
+    bounds = "study/windows/fir/bounds.c"
+    build(src=bounds)
+    build("-lockcputype", src=bounds)
+    if mac:
+        asm = sp.check_output(["otool", "-tvV", binary], text=True)
+        # Mirrored 8- and 16-tap windows have 4 * (4 + 8) vector pre-adds.
+        assert asm.count("add.4s") >= 48
+        for shift in (7, 14, 21, 28):
+            assert any(
+                "bfi" in line and f"#{shift}, #{32-shift}" in line for line in asm.splitlines()
+            )
+    else:
         build("-lockcputype", "-mno-avx512f", src=bounds)
 
     if win:

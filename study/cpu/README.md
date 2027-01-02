@@ -2,7 +2,7 @@
 
 [Native measurements](results.md) · [CPU chart](comparison.svg) · [Calibration](calibration.md) · [CSV](native.csv)
 
-The [Windows follow-up](../windows/fir/README.md) reruns all 15 workloads with new FIR and varint code generation using the same native flags. The results here preserve the original CPU profile comparison.
+The [Apple Silicon](../apple_fir/README.md) and [Windows](../windows/fir/README.md) follow-ups rerun all 15 workloads with new FIR and varint code generation using the same native flags. The results here preserve the original CPU profile comparison.
 
 ## Findings
 

@@ -12,6 +12,26 @@ Use `-mtune=native` to tune cache decisions or `-lockcputype` to specialize for 
 
 The [original profile comparison](study/cpu/results.md) found that locking cut M4 Max lookup time by 3.29% and grew that worker by 82,560 bytes. The suite-wide change was under 0.2% on either host. [Chart of changes from plain `-O3`](study/cpu/comparison.svg) · [Working sets from 4 KiB to 256 MiB](study/cpu/calibration.md)
 
+## Apple Silicon with native targets
+
+On the Apple M4 Max, locked FTFTLC recorded lower median **CPU time, cycles and retired instructions on all 15 workloads** than FTLC 0.6.2, Apple Clang and GCC. The geometric mean speedups in CPU time were **2.73×**, **2.13×** and **2.51×** respectively. FTFTLC used `-O3 -lockcputype` and the other compilers used `-O3 -mcpu=native`. Plain FTFTLC also gets the two new ARM64 optimizations.
+
+| CPU time per call | FTFTLC default | FTFTLC locked | FTLC 0.6.2 | Apple Clang 21 | GCC 16.2.0 |
+|---|---:|---:|---:|---:|---:|
+| FIR, 4,080 outputs | **1.2830 µs** | 1.2939 µs | 9.7437 µs | 1.8593 µs | 7.7418 µs |
+| Varints, 3,072 values | 1.8014 µs | **1.7951 µs** | 4.9129 µs | 3.4209 µs | 3.8831 µs |
+
+For mirrored FIR coefficients the compiler pairs NEON loads and halves the vector multiplies. Base-128 decoding uses bitfield inserts and a direct exit for each length. Locked FTFTLC used **30.4% less CPU time on FIR** and **47.5% less on varints** than native Apple Clang.
+
+[All 15 results](study/apple_fir/results.md) · [Assembly and controls](study/apple_fir/README.md) · [CSV](study/apple_fir/apple.csv)
+
+<details>
+<summary>Apple Silicon CPU time and instructions with native targets</summary>
+
+![Locked FTFTLC and the three native comparison builds on Apple Silicon](study/apple_fir/comparison.svg)
+
+</details>
+
 ## Windows x64 with native targets
 
 On a Ryzen 9 9950X3D, locked FTFTLC recorded lower median process CPU time than FTLC 0.6.2, Clang and GCC on **15 of 15 workloads**. The geometric mean speedups were **3.86×**, **2.30×** and **3.18×** respectively. All used `-O3`. FTFTLC used `-lockcputype` and the others used `-march=native`. The table also includes plain FTFTLC from the same run.
@@ -32,7 +52,7 @@ Paired AVX-512 vectors and separate varint exits cut locked CPU time relative to
 
 </details>
 
-## Apple Silicon after 0.5.0
+## Earlier Apple Silicon comparison with default targets
 
 On an Apple M4 Max, the updated compiler recorded the lowest median **CPU time, cycles and retired instructions on all 15 workloads**. At `-O3` the geometric mean CPU speedup was **2.60×** over FTLC 0.6.2, **2.03×** over Apple Clang 21 and **2.40×** over GCC 16.2. All 15 CPU-time wins held when including batches with core migrations.
 
