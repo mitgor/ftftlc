@@ -34,13 +34,16 @@ inline bool wide_probes(u32 mask) { return a64_cortex_a76 && mask + 1 >= 4 * lon
 inline int query_group(u32 mask, bool packed) {
     // More distinct first-probe sites help on long streams. Only
     // expand the large aligned-record layout, not every masked loop.
-    if (target_os_macos) return packed && mask >= 255 ? 128 : 64;
+    if (target_os_macos) return packed && mask >= 255 ? 256 : 64;
     return packed && wide_probes(mask) ? 32 : 16;
 }
 
-// Copy a short group of queries under a single loop test. By default
-// each copy reads its key after the preceding payload store. On the A76
-// the disjoint path can instead load one cache line of keys together.
+// Keep eight independent keys live on Apple. The A76 uses a full
+// cache line on its disjoint path. Only complete batches may preload.
+constexpr int keys_per_batch = target_os_macos ? 8 : 16;
+
+// Copy a group of queries under a single loop test. By default each
+// copy reads its key after the preceding payload store.
 inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, Block* end, Block* guard,
                           int count, Inst* key) {
     Vec<Block*> region = {head, entry, retry, end};
@@ -87,7 +90,7 @@ inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, 
         // Use fixed offsets from one cursor. Only query loads move.
         // Table reads stay behind all preceding stores and probe tests.
         Inst* cursor = key->ops[0];
-        constexpr int batch = 16;
+        constexpr int batch = keys_per_batch;
         for (int j = 1; j < count; ++j) {
             Inst* load = keys[j];
             if (j % batch == 0) {
@@ -197,13 +200,23 @@ inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end, 
     if (grouped) {
         safe = setup.make(Op::And, Ty::I32, {safe, setup.cmp(Op::Uge, count, setup.constant(Ty::I32, group))});
         if (packed) {
-            // The compact loop preserves dependencies when results can
-            // overwrite future queries. Compare the full tagged ranges
-            // before reading any key from the next part of the group.
-            if (wide_probes(mask) && key->ty == Ty::I32 && key->mem == Ty::I32) {
-                Inst* size = WordLoops::bytes(setup, count);
-                Inst* disjoint = WordLoops::separate(setup, first, size, addr->ops[0], size);
-                safe = setup.make(Op::And, Ty::I32, {safe, disjoint});
+            const bool batch = target_os_macos ? mask >= 255 : wide_probes(mask);
+            if (batch && key->ty == Ty::I32 && key->mem == Ty::I32) {
+                Inst* clear;
+                if constexpr (target_os_macos) {
+                    // A forward store into the next seven keys would
+                    // change a preloaded value. Ignore top-byte tags
+                    // only for comparison. Zero and backward gaps are safe.
+                    auto address = [&](Inst* ptr) {
+                        return setup.make(Op::And, Ty::I64, {ptr, setup.constant(Ty::I64, 0x00ffffffffffffffLL)});
+                    };
+                    Inst* gap = setup.make(Op::Sub, Ty::I64, {address(addr->ops[0]), address(first)});
+                    clear = setup.cmp(Op::Uge, setup.offset(gap, -1), setup.constant(Ty::I64, 4 * keys_per_batch - 1));
+                } else {
+                    Inst* size = WordLoops::bytes(setup, count);
+                    clear = WordLoops::separate(setup, first, size, addr->ops[0], size);
+                }
+                safe = setup.make(Op::And, Ty::I32, {safe, clear});
                 preload = key;
             }
             // Keep each widened access within one aligned doubleword.

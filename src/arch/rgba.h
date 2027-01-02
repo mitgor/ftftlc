@@ -178,32 +178,22 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     Inst* enough = ib.cmp(Op::Uge, c.bound, ib.constant(Ty::I32, step));
     Inst* valid = ib.cmp(Op::Ule, c.bound, ib.constant(Ty::I32, 0x80000000LL));
     Inst *safe, *distance = nullptr;
-    if constexpr (avx2) {
+    if constexpr (avx2 || apple) {
         // Subtract one so that in-place and backward writes compare as
         // large unsigned distances. The nearer forward plane limits the
-        // vector width. Each vector stores before the next one loads.
-        auto gap = [&](Inst* plane) {
-            return ib.offset(ib.make(Op::Sub, Ty::I64, {p.dst, plane}), -1);
-        };
-        Inst *fg = gap(p.src), *bg = gap(plus(ib, p.src, size));
-        distance = ib.make(Op::Select, Ty::I64, {ib.cmp(Op::Ult, fg, bg), fg, bg});
-        safe = ib.cmp(Op::Uge, distance, ib.constant(Ty::I64, 4 * step - 1));
-    } else if constexpr (apple) {
-        // Apple reads 16 pixels per group, or four for shorter spans.
-        // Ignore top-byte tags for comparison only.
+        // vector width. Each group stores before the next group loads.
         auto address = [&](Inst* ptr) {
             if constexpr (apple)
                 return ib.make(Op::And, Ty::I64, {ptr, ib.constant(Ty::I64, 0x00ffffffffffffffLL)});
             return ptr;
         };
         Inst *src = address(p.src), *dst = address(p.dst);
-        Inst* wide = ib.cmp(Op::Uge, c.bound, ib.constant(Ty::I32, 16));
-        Inst* hazard = ib.make(Op::Select, Ty::I64, {wide, ib.constant(Ty::I64, 63), ib.constant(Ty::I64, 4 * step - 1)});
-        auto clear = [&](Inst* plane) {
-            Inst* gap = ib.make(Op::Sub, Ty::I64, {dst, plane});
-            return ib.cmp(Op::Uge, ib.offset(gap, -1), hazard);
+        auto gap = [&](Inst* plane) {
+            return ib.offset(ib.make(Op::Sub, Ty::I64, {dst, plane}), -1);
         };
-        safe = ib.make(Op::And, Ty::I32, {clear(src), clear(plus(ib, src, size))});
+        Inst *fg = gap(src), *bg = gap(plus(ib, src, size));
+        distance = ib.make(Op::Select, Ty::I64, {ib.cmp(Op::Ult, fg, bg), fg, bg});
+        safe = ib.cmp(Op::Uge, distance, ib.constant(Ty::I64, 4 * step - 1));
     } else {
         safe = separate(ib, p.src, plus(ib, size, size), p.dst, size);
     }
@@ -277,11 +267,15 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
         // Eight 16-pixel groups share one loop branch. Keep a
         // single-group loop for short spans and the last 16..127 pixels.
         Block* small = f.new_block();
+        // For a 16..63 byte forward gap, skip both 64-byte loops.
+        // Leave the full span for the four-pixel NEON loop below.
+        Inst* clear = init.cmp(Op::Uge, distance, init.constant(Ty::I64, 63));
+        Inst* bound = init.make(Op::Select, Ty::I32, {clear, c.bound, start});
         constexpr int bulk_groups = 8;
         for (int groups_per_loop : {bulk_groups, 1}) {
             Block *bulk = f.new_block(), *check = f.new_block();
             IRBuilder enter(f, groups_per_loop == bulk_groups ? setup : small), batch(f, bulk), cleanup(f, check);
-            Inst* stop = enter.make(Op::And, Ty::I32, {c.bound, enter.constant(Ty::I32, -16 * groups_per_loop)});
+            Inst* stop = enter.make(Op::And, Ty::I32, {bound, enter.constant(Ty::I32, -16 * groups_per_loop)});
             Inst* end = plus(enter, p.dst, bytes(enter, stop));
             Inst* offset = groups_per_loop == bulk_groups ? nullptr : bytes(enter, start);
             auto cursor = [&](Inst* ptr) {
