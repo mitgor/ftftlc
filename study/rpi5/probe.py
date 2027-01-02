@@ -213,21 +213,17 @@ HISTOGRAM_WORDS = (31, 32, 64, 96, 127, 128, 191, 256, 384, 511, 512)
 
 
 def control_hashes():
-    # The push predates the FTLC 0.6.2 merge. Use a second control
-    # built from main with that merge and without the Pi changes.
-    results = Path(__file__).parent / "results"
-    return {
-        "8437574": json.loads((results / "latest/main.json").read_text())["binaries"]["previous"],
-        "be1de4a": json.loads((results / "overlap/control.json").read_text())["binaries"]["ftftlc"],
-    }
+    path = Path(__file__).parent / "results/exits/control.json"
+    hashes = json.loads(path.read_text())["binaries"]
+    return {"be1de4a": hashes["previous"], "b7dc178": hashes["ftftlc"]}
 
 
 def extended_trials(path, original):
-    revision = "8437574"
+    revision = "be1de4a"
     hashes = control_hashes()
     for folder, label, name in (
         (original, revision, revision),
-        (ROOT, "previous", "be1de4a"),
+        (ROOT, "previous", "b7dc178"),
     ):
         for lang in ("c", "cpp", "native"):
             worker = folder / lang / label
@@ -255,7 +251,7 @@ def pinned_trials(path, original, name, lengths):
     # All three workers inherit the same affinity from the runner.
     # Rotate first position equally often within each core.
     allowed = os.sched_getaffinity(0)
-    earlier = ("8437574", original, "8437574")
+    earlier = ("be1de4a", original, "be1de4a")
     try:
         with path.open("w") as stream:
             writer = csv.writer(stream, lineterminator="\n")
@@ -294,12 +290,12 @@ def lookup_trials(path):
 def retry_trials(path, control):
     # Compare the push and the updated main with the tuned merge.
     hashes = control_hashes()
-    for binary, label in ((control, "8437574"), (ROOT / "native/previous", "be1de4a")):
+    for binary, label in ((control, "be1de4a"), (ROOT / "native/previous", "b7dc178")):
         if hashlib.sha256(binary.read_bytes()).hexdigest() != hashes[label]["native"]:
             raise ValueError(f"{binary} does not match the saved control")
     data = (ROOT / "fixtures/lookup.bin").read_bytes()
     expected = (ROOT / "fixtures/lookup.ref").read_bytes()
-    paths = {"previous": ROOT / "native/previous", "8437574": control, "ftftlc": ROOT / "native/ftftlc"}
+    paths = {"previous": ROOT / "native/previous", "be1de4a": control, "ftftlc": ROOT / "native/ftftlc"}
     allowed = os.sched_getaffinity(0)
     try:
         with path.open("w") as stream:
@@ -329,9 +325,9 @@ def main():
     parser.add_argument(
         "--original",
         type=Path,
-        help="directory with the historical workers including c, cpp and native workers named 8437574",
+        help="directory with the historical workers including c, cpp and native workers named be1de4a",
     )
-    parser.add_argument("--retry-control", type=Path, help="run only the three-worker lookup test with the native worker from 8437574")
+    parser.add_argument("--retry-control", type=Path, help="run only the three-worker lookup test with the native worker from be1de4a")
     args = parser.parse_args()
     if sys.platform != "linux" or platform.machine() != "aarch64":
         raise SystemExit("Run on 64-bit ARM Linux")
@@ -357,7 +353,7 @@ def main():
         extended_trials(dest / "boundaries.csv", args.original)
         pinned_trials(dest / "cores.csv", args.original, "q8", PINNED)
         pinned_trials(dest / "sad-cores.csv", args.original, "sad", SAD_PINNED)
-        retry_trials(dest / "lookup-verify.csv", args.original / "native/8437574")
+        retry_trials(dest / "lookup-verify.csv", args.original / "native/be1de4a")
     lookup_trials(dest / "lookup-cores.csv")
     with (dest / "lookup-density.csv").open("w") as stream:
         writer = csv.writer(stream, lineterminator="\n")

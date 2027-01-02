@@ -73,7 +73,7 @@ Each worker warmed up for three CPU seconds and ran ten samples of at least two 
 
 On the Pi running 64-bit Linux, on Apple Silicon macOS or on Linux x86-64, run `sh build.sh --rpi5` and then `build/ftftlc-rpi5 -O3 hello.c -o hello`. Run the resulting ARM64 Linux executable on the Pi. The [Cortex-A76 guide](study/rpi5/README.md) covers the native driver, NEON scheduling, feature overrides and all 15 correctness checks.
 
-In the [Pi 5 tuning run](study/rpi5/results/latest/summary.md) with FTLC 0.6.2, FTFTLC led all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup over the fastest competitor on each workload was **1.89×**. The [counter trials](study/rpi5/README.md#longer-probes-and-short-vector-tails) cover table occupancy, short histograms, SAD and Q8 dot.
+In the [Pi 5 tuning run](study/rpi5/results/latest/summary.md), FTFTLC led all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup over the fastest of GCC, Clang and FTLC 0.6.2 on each workload was **1.89×**. The [counter trials](study/rpi5/README.md#four-bin-counts-and-short-reductions) cover lookup density, histogram ranges, SAD and Q8 dot.
 
 ## Earlier architecture studies
 
