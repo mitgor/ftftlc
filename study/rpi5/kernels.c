@@ -116,13 +116,13 @@ int main(void) {
     if (long_probe(src, 256, out, NULL) != 256 || emit(256)) return 10;
 
     src[2 * 17] = 1;
-    // Exercise both sides of the 34-retry guard and the back edge,
+    // Exercise both sides of the 40-retry guard and the back edge,
     // with an exact hit or an empty slot ending the chain.
-    for (U start = 988; start <= 990; ++start) {
+    for (U start = 982; start <= 984; ++start) {
         U key = 2;
         while ((key * 2654435761u >> 22) != start) ++key;
         for (U i = 0; i < 65; ++i) src[2048 + i] = key;
-        for (U steps = 33; steps <= 69; ++steps) {
+        for (U steps = 39; steps <= 81; ++steps) {
             U last = 2 * ((start + steps) & 1023);
             for (U hit = 0; hit < 2; ++hit) {
                 src[last] = hit ? key : 0;
@@ -215,6 +215,23 @@ int main(void) {
                 out[256] = 0xdecafbad;
                 if (add_bytes(src, n, out, NULL) != 256 || emit(256)) return 12;
                 if (k < 4 * n) src[k / 4] ^= flip;
+            }
+        }
+    }
+
+    // After the first complete batch, include one to seven extra
+    // vectors and each possible scalar suffix. Put a bad byte at the
+    // last vector boundary or just past it, with both arrays shifted.
+    for (U width = 4; width <= 16; width *= 2) {
+        for (U n = 36; n < 64; ++n) {
+            U end = n & ~3u;
+            for (U bad = end - 1; bad <= end; ++bad) {
+                for (U i = 0; i < n; ++i)
+                    src[1 + i] = 0x01010101u * (240 + (i == 2 ? width - 1 : i % width));
+                if (bad < n) src[1 + bad] ^= width;
+                out[0] = out[257] = 0xdecafbad;
+                for (U i = 1; i <= 256; ++i) out[i] = 0xfffffff0u;
+                if (add_bytes(src + 1, n, out + 1, NULL) != 256 || out[0] != 0xdecafbad || emit(257)) return 19;
             }
         }
     }
