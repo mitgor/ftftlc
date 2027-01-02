@@ -528,13 +528,13 @@ For lookup, the disjoint path fetches each group of six query keys three probes 
 
 For SAD, a short input loads one cache line from each plane and tests for three blocks first. A triple enters its three independent accumulations after a single length test.
 
-The [first Q8 revision](results/latest/initial-q8.csv) kept short inputs separate from the wide loop through 15 blocks. It saved 2.80% at ten blocks but cost 12.43% at one block. The caller recomputed the output address, and aligning the second half of the 32-block loop added four NOPs per trip. The Pi reran all benchmarks after the following changes.
+The [first Q8 revision](results/fourbins/initial-q8.csv) kept short inputs separate from the wide loop through 15 blocks. It saved 2.80% at ten blocks but cost 12.43% at one block. The caller recomputed the output address, and aligning the second half of the 32-block loop added four NOPs per trip. The Pi reran all benchmarks after the following changes.
 
 Q8 now uses fixed addresses through the third quartet. Inputs of 9 to 11 blocks finish directly. At 13 to 15 blocks the two input planes and the output share the last partial quartet with the wide loop. The first loads in that quartet overlap tests of the two low bits of the original count. The caller can reuse the output address and the wide loop has its original instruction count again.
 
-The Pi ran [all 15 workloads](results/latest/summary.md) with GCC 12.2, Clang 19.1.7, FTLC 0.6.2 and FTFTLC at `8898153`. FTFTLC had the lowest median CPU time on all 15. The geometric mean speedup was 1.89× over the fastest rival per workload. The board reported no throttling in 105 readings during the run, with temperatures from 56.75 to 68.85 °C.
+The Pi ran [all 15 workloads](results/fourbins/summary.md) with GCC 12.2, Clang 19.1.7, FTLC 0.6.2 and FTFTLC at `8898153`. FTFTLC had the lowest median CPU time on all 15. The geometric mean speedup was 1.89× over the fastest rival per workload. The board reported no throttling in 105 readings during the run, with temperatures from 56.75 to 68.85 °C.
 
-The [separate comparison with the push](results/latest/summary.md#effect-of-the-cortex-a76-optimizations) used the standard fixtures. Each change below compares medians per call.
+The [separate comparison with the push](results/fourbins/summary.md#effect-of-the-cortex-a76-optimizations) used the standard fixtures. Each change below compares medians per call.
 
 | Workload | CPU time | User cycles | Instructions |
 |---|---:|---:|---:|
@@ -544,7 +544,7 @@ The [separate comparison with the push](results/latest/summary.md#effect-of-the-
 | Q8 dot | −0.03% | 0.00% | 0.00% |
 | Varints | +0.03% | −0.02% | 0.00% |
 
-The three-way comparisons used 15 rounds per case, rotating the order of the workers. These are median user cycles per call from the [Q8 sweep](results/latest/summary.md#q8-short-inputs-and-wide-loop-remainders) and the [SAD, histogram and lookup trials](results/latest/summary.md#dense-lookup-histogram-and-sad). The final column compares the tuned build with the push.
+The three-way comparisons used 15 rounds per case, rotating the order of the workers. These are median user cycles per call from the [Q8 sweep](results/fourbins/summary.md#q8-short-inputs-and-wide-loop-remainders) and the [SAD, histogram and lookup trials](results/fourbins/summary.md#dense-lookup-histogram-and-sad). The final column compares the tuned build with the push.
 
 | Input | Earlier `be1de4a` | Push `b7dc178` | Tuned `8898153` | vs push |
 |---|---:|---:|---:|---:|
@@ -566,7 +566,56 @@ At ten blocks Q8 retired 92 instructions per call, down from 97. The largest cyc
 
 Lookup retired fewer instructions at all eight occupancies. It took fewer cycles at six of them, including reductions of 1.98% at 800 occupied slots and 1.91% at 832. At 960 and 992 occupied slots branch misses rose from 45.34 to 70.81 and from 78.58 to 93.48 per call. Cycles increased by 0.43% and 0.10% respectively. Both remained below the earlier build.
 
-In the pinned trials, each core used fewer cycles than the push at all three target inputs. The savings were 3.50–3.61% for [ten-block Q8](results/latest/summary.md#q8-on-individual-cores), 1.02–1.05% for [three-block SAD](results/latest/summary.md#sad-on-individual-cores) and 19.53–19.86% for the [full four-bin histogram](results/latest/summary.md#histogram-on-individual-cores). Six-block SAD used 0.71–0.74% more cycles on every core. The separate [length sweep](results/latest/summary.md#effect-of-block-count) showed fewer cycles at 31 of 39 Q8 lengths and 16 of 32 SAD lengths.
+In the pinned trials, each core used fewer cycles than the push at all three target inputs. The savings were 3.50–3.61% for [ten-block Q8](results/fourbins/summary.md#q8-on-individual-cores), 1.02–1.05% for [three-block SAD](results/fourbins/summary.md#sad-on-individual-cores) and 19.53–19.86% for the [full four-bin histogram](results/fourbins/summary.md#histogram-on-individual-cores). Six-block SAD used 0.71–0.74% more cycles on every core. The separate [length sweep](results/fourbins/summary.md#effect-of-block-count) showed fewer cycles at 31 of 39 Q8 lengths and 16 of 32 SAD lengths.
+
+### Masked retries and short histograms
+
+The control is `e3d178b` on main. The Pi rebuilt all three workers and matched their SHA-256 hashes to the previous run. The three-way checks also include the workers from `b7dc178`, before the previous round of tuning.
+
+**Lookup.** The range check now covers 46 retries on large tables. When a probe reaches the end of the table, up to four masked retries share the next range check. Every record load still follows the preceding hit or empty-slot test. The tests cover chains ending at each step on either side of slot zero.
+
+**Histogram.** The two-bin path now runs two independent UDOT sums alongside its validation tree. Eight- and sixteen-bin inputs use four comparisons per vector in each eight-bin pass. Clearing bit 2 groups the bytes into four pairs. Squaring a signed equality mask with SDOT counts both members, and taking its dot product with a CMTST mask counts just the upper member. Subtraction gives the lower count. The sum of the pair totals must match the input length in bytes before any bin is updated.
+
+**SAD.** For five to seven blocks the first four results have fixed addresses, so the remaining one to three can use fixed offsets too. Six blocks go directly to a pair of independent SAD accumulators. Larger runs keep the general tail.
+
+**Q8 dot.** The short path uses the low count bit to select one or two results. When five to seven blocks are present, the first four have already been stored. The two low count bits distinguish the remaining one, two or three outputs. The 32-block loop is unchanged.
+
+The [paired measurements](results/latest/summary.md#effect-of-the-cortex-a76-optimizations) compare the standard inputs with the push. Changes use median values per call. The time ranges overlapped for every workload. Lookup retired 110 fewer instructions per call.
+
+| Workload | CPU time | User cycles | Instructions |
+|---|---:|---:|---:|
+| Lookup | +0.07% | −0.01% | −0.27% |
+| Histogram | −0.14% | −0.15% | 0.00% |
+| SAD | +0.18% | +0.01% | 0.00% |
+| Q8 dot | +0.14% | +0.12% | 0.00% |
+| Varints | +0.06% | +0.07% | 0.00% |
+
+The [15-workload run](results/latest/summary.md) used the compiler from `ca42d24`. FTFTLC recorded the lowest median CPU time on all 15 workloads. The geometric mean speedup was **1.89×** over the fastest competitor for each workload, 2.34× over GCC, 2.14× over Clang and 2.48× over FTLC. All 600 samples ran for at least two CPU seconds each. The 100 temperature readings ranged from 56.2 to 69.4 °C. All throttle flags were zero.
+
+The [SAD, histogram and lookup trials](results/latest/summary.md#dense-lookup-histogram-and-sad) and [Q8 trials](results/latest/summary.md#q8-short-inputs-and-wide-loop-remainders) rotated all three builds through 15 rounds. Values are median user cycles per call. The last column compares the new build with the push.
+
+| Input | `b7dc178` | `e3d178b` | `ca42d24` | Change |
+|---|---:|---:|---:|---:|
+| SAD, 5 blocks | 101.15 | 101.51 | 100.68 | −0.81% |
+| SAD, 6 blocks | 118.68 | 119.64 | 113.72 | −4.95% |
+| SAD, 7 blocks | 135.51 | 135.48 | 133.78 | −1.26% |
+| Eight bins, 32 words | 168.89 | 168.77 | 157.23 | −6.84% |
+| Two bins, 128 words | 140.77 | 144.14 | 139.66 | −3.11% |
+| Eight bins, full input | 8,356.68 | 8,360.72 | 7,629.22 | −8.75% |
+| Sixteen bins, full input | 16,638.34 | 16,635.72 | 15,203.48 | −8.61% |
+| Lookup, 960 slots occupied | 40,592.10 | 40,391.80 | 40,125.01 | −0.66% |
+| Lookup, 992 slots occupied | 75,544.31 | 75,166.84 | 74,883.22 | −0.38% |
+| Q8, 5 blocks | 14.62 | 14.51 | 14.08 | −2.92% |
+| Q8, 7 blocks | 18.99 | 18.98 | 19.10 | +0.64% |
+| Q8, 8 blocks | 20.80 | 20.79 | 20.55 | −1.19% |
+
+Six-block SAD retired 356 instructions per call, up from 328, while completing in fewer cycles. The two short histogram cases retired 37 and 16 fewer instructions respectively. At 960 and 992 occupied slots, lookup retired 453 and 1,058 fewer instructions per call. Branch misses fell from 55.33 to 49.31 and from 75.80 to 68.86. At 768 and 896 occupied slots, lookup used 0.49% and 0.30% more cycles.
+
+The [per-core SAD checks](results/latest/summary.md#sad-on-individual-cores) showed a 4.86–4.97% reduction at six blocks. The [histogram checks](results/latest/summary.md#histogram-on-individual-cores) showed reductions of 6.56–8.32% at 32 words with eight bins and 3.43–4.15% at 128 words with two bins. [Dense lookup](results/latest/summary.md#dense-lookup-on-individual-cores) took 0.01–0.41% fewer cycles at 960 occupied slots and 0.04–0.94% fewer at 992. Other compilation jobs were active during the dense lookup checks, so small differences merit caution.
+
+[Q8 on individual cores](results/latest/summary.md#q8-on-individual-cores) used 3.12–3.29% fewer cycles at five blocks and 1.12–1.26% fewer at eight. At seven blocks it used 0.69–0.77% more despite retiring two fewer instructions. In the separate [length sweep](results/latest/summary.md#effect-of-block-count), Q8 used fewer cycles at 26 of 39 lengths and SAD at 14 of 32. The largest increases were 1.40% for Q8 at 256 blocks and 0.80% for SAD at 25.
+
+The [histogram length sweep](results/latest/summary.md#histogram-length-and-distribution) found lower cycle counts at 10 of 11 eight-bin lengths and all 11 sixteen-bin lengths. Shorter runs with one or four bins were mixed. At 64 words the single-bin case took 8.3% more cycles and four bins took 4.1% more. At 128 words the single-bin case took 4.8% more. The additional pinned checks at those three inputs gave increases of 7.89%, 4.14% and 3.62% respectively, comparing medians of the 36 samples per build. Four bins at 32 words also cost 0.77–0.98% more on every core. The 3.09% increase at 31 words with sixteen bins in the three-way trial varied by core, from −0.11% to +3.93%.
 
 ## Verification and measurement
 
@@ -593,7 +642,7 @@ cmp build/wrap.expected build/wrap.actual
 
 ## Measurements on the board
 
-The [latest four-compiler report](results/latest/summary.md) includes the [raw samples](results/latest/final.json), [per-call hardware counts](results/latest/medians.csv) and controlled comparisons for varints, lookup, histogram, SAD and Q8 dot. Earlier runs cover [longer probes and short vector tails](results/exits/summary.md), [overlapping probes, two-bin counts and block remainders](results/overlap/summary.md), [lookup hashes, short histograms and vector tails](results/hashes/summary.md), [batched lookup and vector histograms](results/batched/summary.md), [Q8 early loads and SAD layout](results/early/summary.md), [dense lookup and short vector tails](results/linear/summary.md), [four-bin histograms and short Q8](results/quartets/summary.md), [grouped lookup and Q8 remainders](results/groups/summary.md), [Q8 pairs and short histograms](results/pairs/summary.md), [Q8 at 20 to 30 blocks](results/halves/summary.md), [Q8 boundaries and SAD tails](results/tails/summary.md), [varint alignment and Q8 boundaries](results/alignment/summary.md), [short inputs and the varint regression](results/short/summary.md), [block scheduling and short inputs](results/blocks/summary.md), [lookup recovery and loop scheduling](results/recovery/summary.md), [heapsort, composite, varints and fluid](results/blend/summary.md), [lookup, histogram and SAD](results/lookup/summary.md), [FIR, varints, fluid and SAD](results/four/summary.md) and [heapsort](results/summary.md). Run `python3 study/rpi5/report.py` to validate all twenty sets of saved measurements and check the tables. Use `--write` to regenerate the tables.
+The [latest four-compiler report](results/latest/summary.md) includes the [raw samples](results/latest/final.json), [per-call hardware counts](results/latest/medians.csv) and controlled comparisons for varints, lookup, histogram, SAD and Q8 dot. Earlier runs cover [four-bin counts and short reductions](results/fourbins/summary.md), [longer probes and short vector tails](results/exits/summary.md), [overlapping probes, two-bin counts and block remainders](results/overlap/summary.md), [lookup hashes, short histograms and vector tails](results/hashes/summary.md), [batched lookup and vector histograms](results/batched/summary.md), [Q8 early loads and SAD layout](results/early/summary.md), [dense lookup and short vector tails](results/linear/summary.md), [four-bin histograms and short Q8](results/quartets/summary.md), [grouped lookup and Q8 remainders](results/groups/summary.md), [Q8 pairs and short histograms](results/pairs/summary.md), [Q8 at 20 to 30 blocks](results/halves/summary.md), [Q8 boundaries and SAD tails](results/tails/summary.md), [varint alignment and Q8 boundaries](results/alignment/summary.md), [short inputs and the varint regression](results/short/summary.md), [block scheduling and short inputs](results/blocks/summary.md), [lookup recovery and loop scheduling](results/recovery/summary.md), [heapsort, composite, varints and fluid](results/blend/summary.md), [lookup, histogram and SAD](results/lookup/summary.md), [FIR, varints, fluid and SAD](results/four/summary.md) and [heapsort](results/summary.md). Run `python3 study/rpi5/report.py` to validate all twenty-one sets of saved measurements and check the tables. Use `--write` to regenerate the tables.
 
 To repeat the experiment, put Clang and GCC on the path alongside their C++ frontends. The standard Linux build already supplies the pinned upstream FTLC driver. Save the original FTFTLC driver as `build/before` before rebuilding with the optimization if a comparison is desired.
 
@@ -621,7 +670,7 @@ nice -n 19 python3 study/rpi5/probe.py
 
 The [probe runner](probe.py) writes `probes.csv`, `histogram.csv`, `histogram-lengths.csv`, `lookup-density.csv` and `lengths.csv` under `build/rpi5-probes`. It expects the paired comparison's `previous` and `ftftlc` executables in the `native`, `c` and `cpp` worker directories. For the additional short-input comparisons, pass `--original build/original`. Put the C and C++ workers compiled by `7744d4a` at `build/original/c/previous` and `build/original/cpp/previous`. Put those compiled by `6af77b5` at `build/original/c/ftftlc` and `build/original/cpp/ftftlc`. The runner checks all four SHA-256 hashes against the [saved control](results/blocks/control.json) before writing `recovery.csv`.
 
-For the three-way checks, place the workers from `be1de4a` in `build/original/{native,c,cpp}/be1de4a`. The [previous comparison](results/exits/control.json) supplies SHA-256 hashes for both the earlier workers and the push at `b7dc178`. The three-way checks cover Q8 (`boundaries.csv`), lookup on each core (`lookup-verify.csv`), eight lookup densities, histograms with 1, 2, 4, 8 and 16 active bins, fourteen short histogram cases and eighteen SAD lengths (`regressions.csv`). Pass `--retry-control build/original/native/be1de4a` to run only the three-worker lookup check. The runner also measures Q8 at 2 through 8, 10, 14, 16 through 32, 255 and 256 blocks (`cores.csv`) and SAD at 1 through 9, 17, 24, 26, 27, 28, 29 and 32 blocks (`sad-cores.csv`) on each allowed core in turn and restores its affinity afterward. The runner repeats the per-core Q8 tests for 11 selected lengths in `repeat.csv`. The runner also checks seven histogram cases on each core (`histogram-repeat.csv`). The `lookup-cores.csv` trials run both lookup workers on each core, alternating the first worker over ten rounds. The additional `extended.csv` trials alternate the two current workers at full length for 15 rounds of about 400 ms each.
+For the three-way checks, place the workers from `b7dc178` in `build/original/{native,c,cpp}/b7dc178`. The [previous comparison](results/fourbins/control.json) supplies SHA-256 hashes for both the earlier workers and the push at `e3d178b`. The three-way checks cover Q8 (`boundaries.csv`), lookup on each core (`lookup-verify.csv`), eight lookup densities, histograms with 1, 2, 4, 8 and 16 active bins, fourteen short histogram cases and eighteen SAD lengths (`regressions.csv`). Pass `--retry-control build/original/native/b7dc178` to run only the three-worker lookup check. The runner also measures Q8 at 2 through 8, 10, 14, 16 through 32, 255 and 256 blocks (`cores.csv`) and SAD at 1 through 9, 17, 24, 26, 27, 28, 29 and 32 blocks (`sad-cores.csv`) on each allowed core in turn and restores its affinity afterward. The runner repeats the per-core Q8 tests for 15 selected lengths in `repeat.csv`. It also checks fourteen histogram cases (`histogram-repeat.csv`) and lookup at 896, 928, 960 and 992 occupied slots (`dense-cores.csv`) on each core. The `lookup-cores.csv` trials run both lookup workers on each core, alternating the first worker over ten rounds. The additional `extended.csv` trials alternate the two current workers at full length for 15 rounds of about 400 ms each.
 
 The historical lookup check used a separate saved pre-regression compiler with `--names lookup --labels ftftlc --previous PATH`. Run the short trials before changing either worker.
 

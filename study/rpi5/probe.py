@@ -201,29 +201,33 @@ def sweep(path, trials, extended=False):
 # Compare every affected length with the worker before the regression.
 Q8_BOUNDARIES = (*range(1, 34), 255, 256)
 PINNED = (2, 3, 4, 5, 6, 7, 8, 10, 14, *range(16, 33), 255, 256)
-Q8_REPEAT = (1, 8, 9, 10, 14, 18, 23, 27, 28, 29, 255)
+Q8_REPEAT = (1, 2, 3, 5, 6, 8, 9, 10, 14, 18, 23, 27, 28, 29, 255)
 SAD_PINNED = (1, 2, 3, 4, 5, 6, 7, 8, 9, 17, 24, 26, 27, 28, 29, 32)
 SAD_CHECKS = (1, 2, 3, 4, 5, 6, 7, 8, 13, 16, 17, 18, 24, 26, 27, 28, 29, 32)
 SHORT_HISTOGRAMS = (
     (31, 16), (31, 256), (32, 2), (32, 4), (32, 8), (32, 16), (96, 1),
     (96, 4), (96, 8), (128, 2), (191, 4), (191, 8), (256, 8), (511, 4),
 )
-HISTOGRAM_REPEAT = ((31, 16), (32, 16), (96, 1), (96, 4), (191, 4), (511, 4), (None, 4))
+HISTOGRAM_REPEAT = (
+    (31, 16), (32, 2), (32, 4), (32, 8), (32, 16), (96, 1), (96, 4),
+    (128, 2), (191, 4), (511, 4), (None, 4), (64, 1), (64, 4), (128, 1),
+)
+DENSE_LOOKUP = (896, 928, 960, 992)
 HISTOGRAM_WORDS = (31, 32, 64, 96, 127, 128, 191, 256, 384, 511, 512)
 
 
 def control_hashes():
-    path = Path(__file__).parent / "results/exits/control.json"
+    path = Path(__file__).parent / "results/fourbins/control.json"
     hashes = json.loads(path.read_text())["binaries"]
-    return {"be1de4a": hashes["previous"], "b7dc178": hashes["ftftlc"]}
+    return {"b7dc178": hashes["previous"], "e3d178b": hashes["ftftlc"]}
 
 
 def extended_trials(path, original):
-    revision = "be1de4a"
+    revision = "b7dc178"
     hashes = control_hashes()
     for folder, label, name in (
         (original, revision, revision),
-        (ROOT, "previous", "b7dc178"),
+        (ROOT, "previous", "e3d178b"),
     ):
         for lang in ("c", "cpp", "native"):
             worker = folder / lang / label
@@ -251,11 +255,11 @@ def pinned_trials(path, original, name, lengths):
     # All three workers inherit the same affinity from the runner.
     # Rotate first position equally often within each core.
     allowed = os.sched_getaffinity(0)
-    earlier = ("be1de4a", original, "be1de4a")
+    earlier = ("b7dc178", original, "b7dc178")
     try:
         with path.open("w") as stream:
             writer = csv.writer(stream, lineterminator="\n")
-            size = "words_bins" if name == "histogram" else "blocks"
+            size = {"histogram": "words_bins", "lookup": "occupied"}.get(name, "blocks")
             writer.writerow(["core", size, "workload", "compiler", "sample", "cpu_ns", *EVENTS])
             for core in sorted(allowed):
                 os.sched_setaffinity(0, {core})
@@ -264,6 +268,8 @@ def pinned_trials(path, original, name, lengths):
                         words, bins = n
                         size = f"{words or 'full'}/{bins}"
                         args = dict(words=words, bins=bins)
+                    elif name == "lookup":
+                        size, args = n, dict(occupied=n)
                     else:
                         size, args = n, dict(blocks=n)
                     for row in trial(name, original=earlier, extended=True, pinned=True, **args):
@@ -290,12 +296,12 @@ def lookup_trials(path):
 def retry_trials(path, control):
     # Compare the push and the updated main with the tuned merge.
     hashes = control_hashes()
-    for binary, label in ((control, "be1de4a"), (ROOT / "native/previous", "b7dc178")):
+    for binary, label in ((control, "b7dc178"), (ROOT / "native/previous", "e3d178b")):
         if hashlib.sha256(binary.read_bytes()).hexdigest() != hashes[label]["native"]:
             raise ValueError(f"{binary} does not match the saved control")
     data = (ROOT / "fixtures/lookup.bin").read_bytes()
     expected = (ROOT / "fixtures/lookup.ref").read_bytes()
-    paths = {"previous": ROOT / "native/previous", "be1de4a": control, "ftftlc": ROOT / "native/ftftlc"}
+    paths = {"previous": ROOT / "native/previous", "b7dc178": control, "ftftlc": ROOT / "native/ftftlc"}
     allowed = os.sched_getaffinity(0)
     try:
         with path.open("w") as stream:
@@ -325,9 +331,9 @@ def main():
     parser.add_argument(
         "--original",
         type=Path,
-        help="directory with the historical workers including c, cpp and native workers named be1de4a",
+        help="directory with the historical workers including c, cpp and native workers named b7dc178",
     )
-    parser.add_argument("--retry-control", type=Path, help="run only the three-worker lookup test with the native worker from be1de4a")
+    parser.add_argument("--retry-control", type=Path, help="run only the three-worker lookup test with the native worker from b7dc178")
     args = parser.parse_args()
     if sys.platform != "linux" or platform.machine() != "aarch64":
         raise SystemExit("Run on 64-bit ARM Linux")
@@ -353,7 +359,7 @@ def main():
         extended_trials(dest / "boundaries.csv", args.original)
         pinned_trials(dest / "cores.csv", args.original, "q8", PINNED)
         pinned_trials(dest / "sad-cores.csv", args.original, "sad", SAD_PINNED)
-        retry_trials(dest / "lookup-verify.csv", args.original / "native/be1de4a")
+        retry_trials(dest / "lookup-verify.csv", args.original / "native/b7dc178")
     lookup_trials(dest / "lookup-cores.csv")
     with (dest / "lookup-density.csv").open("w") as stream:
         writer = csv.writer(stream, lineterminator="\n")
@@ -387,6 +393,7 @@ def main():
     if args.original:
         pinned_trials(dest / "repeat.csv", args.original, "q8", Q8_REPEAT)
         pinned_trials(dest / "histogram-repeat.csv", args.original, "histogram", HISTOGRAM_REPEAT)
+        pinned_trials(dest / "dense-cores.csv", args.original, "lookup", DENSE_LOOKUP)
 
 
 if __name__ == "__main__":

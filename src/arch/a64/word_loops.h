@@ -273,7 +273,7 @@ inline void check_bins(IRBuilder& reduce, Inst* bits, int last, Block* done, Blo
 }
 
 // XOR with the even key maps the two bins to 0 and 1. On these
-// values x*x == x, so UDOT needs only one accumulator and no weight
+// values x*x == x, so the two UDOT chains need no separate weight
 // vector. Reject any other value before committing either count.
 inline void count_two(Function& f, const Plan& p, Block* entry, Block* normal, Block* tail,
                       Inst* base, Inst* key, Inst* limit) {

@@ -154,6 +154,7 @@ RUNS = {
     RESULTS / "hashes": ["varints", "lookup", "histogram", "sad", "q8"],
     RESULTS / "overlap": ["varints", "lookup", "histogram", "sad", "q8"],
     RESULTS / "exits": ["varints", "lookup", "histogram", "sad", "q8"],
+    RESULTS / "fourbins": ["varints", "lookup", "histogram", "sad", "q8"],
     RESULTS / "latest": ["varints", "lookup", "histogram", "sad", "q8"],
 }
 
@@ -194,6 +195,9 @@ def tuned_comparison(paired, names, directory):
             "[Earlier lookup, histogram and SAD experiment](../lookup/summary.md)"
         )
     elif directory == RESULTS / "latest":
+        section = "masked-retries-and-short-histograms"
+        previous = "[Previous four-bin counts and short reductions](../fourbins/summary.md)"
+    elif directory == RESULTS / "fourbins":
         section = "four-bin-counts-and-short-reductions"
         previous = "[Previous longer probes and short vector tails](../exits/summary.md)"
     elif directory == RESULTS / "exits":
@@ -339,8 +343,10 @@ def regression_checks(path):
             earlier, pushed, end, folder = "4f48d06", "98a1deb", "ed7110a", "hashes"
         elif path.parent == RESULTS / "exits":
             earlier, pushed, end, folder = "8437574", "be1de4a", "172bb33", "overlap"
-        else:
+        elif path.parent == RESULTS / "fourbins":
             earlier, pushed, end, folder = "be1de4a", "b7dc178", "8898153", "exits"
+        else:
+            earlier, pushed, end, folder = "b7dc178", "e3d178b", "ca42d24", "fourbins"
         if path.parent == RESULTS / "batched":
             sad_lengths = (1, 2, 3, 4, 6, 7, 8, 13, 16, 17, 18, 24, 29, 32)
         elif path.parent == RESULTS / "hashes":
@@ -403,6 +409,9 @@ def control_sources(path, folder, previous="earlier measurements"):
 
 def lookup_recovery(path):
     if path.parent == RESULTS / "latest":
+        earlier, start, end, folder = "b7dc178", "e3d178b", "ca42d24", "fourbins"
+        title = "Lookup across three builds"
+    elif path.parent == RESULTS / "fourbins":
         earlier, start, end, folder = "be1de4a", "b7dc178", "8898153", "exits"
         title = "Lookup across three builds"
     elif path.parent == RESULTS / "exits":
@@ -694,7 +703,8 @@ def boundary_trials(path):
             "batched": ("513a923", "c484305", "early"),
             "hashes": ("c484305", "4f48d06", "batched"),
             "overlap": ("4f48d06", "98a1deb", "hashes"),
-            "latest": ("be1de4a", "b7dc178", "exits"),
+            "latest": ("b7dc178", "e3d178b", "fourbins"),
+            "fourbins": ("be1de4a", "b7dc178", "exits"),
             "exits": ("8437574", "be1de4a", "overlap"),
         }[path.parent.name]
         trials = (("q8", Q8_BOUNDARIES, earlier),)
@@ -780,10 +790,14 @@ def core_trials(path, name="q8"):
         rows = list(csv.DictReader(stream))
     if path.parent in runs_since("batched"):
         if __package__:
-            from .probe import HISTOGRAM_REPEAT, PINNED, Q8_REPEAT, SAD_PINNED
+            from .probe import DENSE_LOOKUP, HISTOGRAM_REPEAT, PINNED, Q8_REPEAT, SAD_PINNED
         else:
-            from probe import HISTOGRAM_REPEAT, PINNED, Q8_REPEAT, SAD_PINNED
-        revision = "8437574" if path.parent == RESULTS / "exits" else "be1de4a"
+            from probe import DENSE_LOOKUP, HISTOGRAM_REPEAT, PINNED, Q8_REPEAT, SAD_PINNED
+        revision = "b7dc178"
+        if path.parent in (RESULTS / "exits", RESULTS / "fourbins"):
+            revision = "8437574" if path.parent == RESULTS / "exits" else "be1de4a"
+            Q8_REPEAT = (1, 8, 9, 10, 14, 18, 23, 27, 28, 29, 255)
+            HISTOGRAM_REPEAT = ((31, 16), (32, 16), (96, 1), (96, 4), (191, 4), (511, 4), (None, 4))
         if path.parent == RESULTS / "overlap":
             revision = "4f48d06"
             Q8_REPEAT = (21, 22, 25, 26, 28, 255)
@@ -800,6 +814,8 @@ def core_trials(path, name="q8"):
         lengths = SAD_PINNED if name == "sad" else PINNED
         if name == "histogram":
             lengths = [f"{words or 'full'}/{bins}" for words, bins in HISTOGRAM_REPEAT]
+        elif name == "lookup":
+            lengths = DENSE_LOOKUP
         if path.name == "repeat.csv":
             lengths = Q8_REPEAT
     elif path.parent == RESULTS / "early":
@@ -822,7 +838,7 @@ def core_trials(path, name="q8"):
         lengths, revision = (20, 23, 26, 29, 30), "cab48ef"
     else:
         lengths, revision = (16, 17, 33), "40f2eb8"
-    size = "words_bins" if name == "histogram" else "blocks"
+    size = {"histogram": "words_bins", "lookup": "occupied"}.get(name, "blocks")
     assert len(rows) == 4 * len(lengths) * 3 * 9
     table = []
     for n in lengths:
@@ -859,6 +875,9 @@ def core_trials(path, name="q8"):
     if name == "histogram":
         column = "Words / bins"
         heading = "Histogram on individual cores"
+    elif name == "lookup":
+        column = "Occupied slots"
+        heading = "Dense lookup on individual cores"
     return f"""## {heading}
 
 In this [additional check]({path.name}), all three workers ran on the same core, one at a time. Each took the first position three times in nine rounds of about 100 ms per worker. The table shows median user cycles per call with the same baselines as above. These samples are separate from the unpinned runs.
@@ -895,13 +914,18 @@ def render(directory):
             "batched": ("c484305", "227fc00"),
             "hashes": ("4f48d06", "37459f6"),
             "overlap": ("98a1deb", "ed7110a"),
-            "latest": ("b7dc178", "8898153"),
+            "latest": ("e3d178b", "ca42d24"),
+            "fourbins": ("b7dc178", "8898153"),
             "exits": ("be1de4a", "172bb33"),
         }[directory.name]
         comparison += f"""
 
 The starting compiler was built from `{start}` on main. The optimized compiler was built from `{end}`. The native Pi build and the cross-build produced identical benchmark executables for all three workers. The timing comparisons use the same benchmark sources, fixtures and compiler options."""
         if directory == RESULTS / "latest":
+            comparison += """
+
+After the timed run, main advanced to `aa68142`. The merge at `055ec21` included the CPU profile and Windows changes. The Pi rebuilt the native and standalone compilers and reran the 15-workload smoke test. Both compilers and the macOS cross-build reproduced the three timed FTFTLC executables byte for byte."""
+        if directory == RESULTS / "fourbins":
             initial = load(directory / "initial.json", NAMES, COMPILERS)
             before = load(directory / "initial-control.json", names, ["ftftlc", "previous"])
             check_control(initial, before, names)
@@ -962,6 +986,8 @@ The last change affected only the C worker. The Pi reran the full 15-workload su
             comparison += "\n\n" + lookup_recovery(directory / "lookup-verify.csv")
         if directory in runs_since("pairs"):
             comparison += "\n\n" + lookup_density(directory / "lookup-density.csv")
+        if directory == RESULTS / "latest":
+            comparison += "\n\n" + core_trials(directory / "dense-cores.csv", "lookup")
         comparison += "\n\n" + histogram_trials(directory / "histogram.csv", latest=True)
         if directory in runs_since("pairs"):
             comparison += "\n\n" + short_histograms(directory / "histogram-lengths.csv")
