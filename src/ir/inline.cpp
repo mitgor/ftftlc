@@ -2661,10 +2661,17 @@ bool inline_calls(Module& m, bool vector_only, CallScan* scan) {
                     Facts::not_inlined(*f, *g, c, {gs, size, cap, limit, cold_inline_cost, recursive[gi] != 0, site_cold(), loop});
                 }
 #if defined(FTL_A64_SHARE) && defined(FTL_ARCH_A64)
-                // Share loop bodies called at multiple sites outside loops.
-                if (a64_tuned() && ok && !vector_only && !g->always_inline && !intrinsic[gi]
-                    && !in_loop.contains(c) && sites(g) > 1 && has_cycle(*g))
-                    ok = false;
+                // Inlining a bounded-size loop can expose a caller's scalar
+                // local to promotion. Charge its cost to the existing budget.
+                if (a64_tuned() && !vector_only && !g->always_inline && !intrinsic[gi]) {
+                    bool promote = target_os_macos && local_args && !m.optimize_size && !recursive[gi]
+                        && !g->is_runtime && !f->is_runtime && size < cap && gs <= cap - size
+                        && gs <= loop_plain_limit && sites(g) <= scc_sites && !site_cold();
+                    if (promote && has_cycle(*g)) ok = true;
+                    // Share other loop bodies called at multiple sites outside loops.
+                    else if (ok && !in_loop.contains(c) && sites(g) > 1 && has_cycle(*g))
+                        ok = false;
+                }
 #endif
 #ifdef FTL_IA32_EXPORT
                 // Limit duplication of large, branchy callees on size-limited MCUs.

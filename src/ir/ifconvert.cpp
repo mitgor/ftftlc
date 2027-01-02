@@ -60,6 +60,74 @@ Inst* select_offset(IRBuilder& ab, Inst* cond, Inst* vt, Inst* ve, const Block* 
     return ab.make(Op::FToSI, vt->ty, {ab.make(Op::FAdd, fty, {x, ab.select(cond, ct, ce)})});
 }
 
+// A comparison against a product involving a loaded weight can be hard
+// to predict. A64 can share flags across the state and weight selects.
+struct WeightUpdate {
+    Inst *yes, *no;
+
+    static Inst* arm(Block* b, Block* parent, usize& count) {
+        if (b->in_handler || b->terminator()->op != Op::Br || b->preds.size() != 1 || b->preds[0] != parent || b->succs.size() != 1) return nullptr;
+        Inst* store = nullptr;
+        count = 0;
+        for (Inst* i : b->insts) {
+            if (i->op == Op::Br || i->op == Op::Const) continue;
+            // Exactly one ordinary store. No speculative reads, calls or
+            // volatile/atomic accesses, even when both arms contain them.
+            if (i->op == Op::Store && !store && is_int_ty(i->mem)) store = i;
+            else if (!is_int_alu(i->op) || ++count > 7) return nullptr;
+        }
+        return store;
+    }
+
+    static std::optional<WeightUpdate> match(Block* a, Inst* c, usize& nt, usize& ne) {
+        if (c->op != Op::Ult && c->op != Op::Uge && c->op != Op::Ugt && c->op != Op::Ule) return {};
+        const Inst* product = c->ops[1]->op == Op::Mul ? c->ops[1] : c->ops[0];
+        if (product->op != Op::Mul) return {};
+        Block *t = a->succs[0], *e = a->succs[1];
+        Inst* x = arm(t, a, nt);
+        if (!x) return {};
+        Inst* y = arm(e, a, ne);
+        if (!y || t->succs[0] != e->succs[0] || x->mem != y->mem || x->ops[0] != y->ops[0]
+            || !is_int_ty(x->ops[1]->ty) || x->ops[1]->ty != y->ops[1]->ty) return {};
+        for (const Inst* v : product->ops)
+            if (v->op == Op::Load && v->mem == x->mem && v->ops[0] == x->ops[0]) return WeightUpdate{x, y};
+        return {};
+    }
+
+    // If the decision also picks the next table index, converting it to
+    // a select puts the multiply and comparison on the next load's
+    // address path. Keeping the branch lets a correct prediction start
+    // that load while the current decision is still in flight.
+    bool feeds_next_lookup(Block* join) const {
+        Inst* br = join->terminator();
+        if (!br || br->op != Op::CondBr) return false;
+        Inst* test = br->ops[0];
+        if (test->op != Op::Ult || !test->ops[1]->is_const()) return false;
+        Inst* next = test->ops[0];
+        if (next->op != Op::Phi || next->block != join) return false;
+
+        Block* head = join->succs[0];
+        Inst* addr = yes->ops[0];
+        if (addr->block != head || addr->op != Op::Add || head->preds.size() != 2) return false;
+        Inst* index = addr->ops[1];
+        if (index->op == Op::Shl && index->ops[1]->is_const()) index = index->ops[0];
+        if (index->op == Op::ZExt || index->op == Op::SExt) index = index->ops[0];
+        if (index->op != Op::Phi || index->block != head) return false;
+        usize back = pred_index(head, join);
+        return back != SIZE_MAX && index->ops[back] == next;
+    }
+
+    static Inst* value(Inst* store) {
+        // The narrow store discards these high bits on either path.
+        Inst* v = store->ops[1];
+        if (((store->mem == Ty::I16 && (v->op == Op::ZExt16 || v->op == Op::SExt16))
+             || (store->mem == Ty::I8 && (v->op == Op::ZExt8 || v->op == Op::SExt8)))
+            && v->ops[0]->ty == v->ty)
+            return v->ops[0];
+        return v;
+    }
+};
+
 bool is_arm(Block* b, Block* a, usize& count, usize max_insts, bool floats, bool wide) {
     if (b->preds.size() != 1 || b->preds[0] != a || b->succs.size() != 1) return false;
     count = 0;
@@ -464,6 +532,13 @@ bool if_convert(Function& f, bool wide, bool floats, bool extremes) {
         usize nt = 0, ne = 0;
         const ArmLimits& lim = br->unpredictable ? unpredictable_limits : arm_limits;
         bool arm_t = is_arm(t, a, nt, lim.arm_insts, floats, wide), arm_e = is_arm(e, a, ne, lim.arm_insts, floats, wide);
+        std::optional<WeightUpdate> update;
+        if constexpr (target_os_macos) {
+            if (!floats && !extremes && !arm_t && !arm_e) {
+                update = WeightUpdate::match(a, br->ops[0], nt, ne);
+                if (update) arm_t = arm_e = true;
+            }
+        }
         Block* j = nullptr;
         Block* from_t = nullptr;
         Block* from_e = nullptr;
@@ -484,7 +559,8 @@ bool if_convert(Function& f, bool wide, bool floats, bool extremes) {
         } else {
             continue;
         }
-        if (j == a || nt * arm_t + ne * arm_e > lim.total_insts) continue;
+        if (j == a || nt * arm_t + ne * arm_e > (update ? 13 : lim.total_insts)) continue;
+        if (update && !br->unpredictable && update->feeds_next_lookup(j)) continue;
         usize k_t = pred_index(j, from_t), k_e = pred_index(j, from_e);
         if (k_t == SIZE_MAX || k_e == SIZE_MAX || k_t == k_e) continue;
         if (floats && (!(arm_t && arm_e) || nt == 0 || ne == 0) && !br->unpredictable
@@ -560,6 +636,14 @@ bool if_convert(Function& f, bool wide, bool floats, bool extremes) {
         Inst* cond = br->ops[0];
         IRBuilder ab = IRBuilder(f).before_terminator(a);
         if (cond->ty != Ty::I32) cond = ab.cmp(Op::Ne, cond, ab.constant(cond->ty, 0));
+        Inst *lhs = nullptr, *rhs = nullptr, *addr = nullptr;
+        Ty mem = Ty::None;
+        if (update) {
+            lhs = WeightUpdate::value(update->yes);
+            rhs = WeightUpdate::value(update->no);
+            addr = update->yes->ops[0];
+            mem = update->yes->mem;
+        }
         for (Block* arm : {arm_t ? t : nullptr, arm_e ? e : nullptr}) {
             if (!arm) continue;
             Vec<Pair<Inst*, Inst*>> known;
@@ -569,14 +653,14 @@ bool if_convert(Function& f, bool wide, bool floats, bool extremes) {
                 return o;
             };
             for (Inst* i : arm->insts)
-                if (i->op != Op::Br) {
+                if (i->op != Op::Br && i->op != Op::Store) {
 #if FTLC_CUDA
                     i->leave_branch(machine.never_traps);
 #else
                     i->drop_ub_flags();
 #endif
                     if (!known.empty()) map_operands(i, resolve);
-                    if (Inst* same = arm == e && arm_t ? computed_in(a, i) : nullptr) known.push_back({i, same});
+                    if (Inst* same = arm == e && arm_t && !update ? computed_in(a, i) : nullptr) known.push_back({i, same});
                     else a->insert_before_terminator(i);
                 }
             arm->truncate(0);
@@ -599,6 +683,7 @@ bool if_convert(Function& f, bool wide, bool floats, bool extremes) {
             }
             merged.push_back(v);
         }
+        if (update) ab.store(mem, addr, ab.select(cond, lhs, rhs));
         usize keep = min(k_t, k_e), drop = max(k_t, k_e);
         for (usize p = 0; p < merged.size(); ++p) {
             Inst* phi = j->insts[p];
