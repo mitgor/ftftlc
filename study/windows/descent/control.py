@@ -1,4 +1,4 @@
-"""Use the same workers for focused comparisons against the 0.5.0 release."""
+"""Use the same workers for focused comparisons against 0.5.0 or the previous Windows run."""
 
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -16,7 +16,12 @@ if not __debug__ or not run.WIN:
 run.args = SimpleNamespace(smoke=False)
 root = Path("build/standard")
 manifest = json.loads((root / "run.json").read_text())
-old = json.loads(Path("study/release05/raw/windows.json").read_text())
+# "release" is the control worker key in both archives. Verify the
+# compiled bytes before timing either version of the worker.
+baseline = (
+    "study/windows/descent/run.json" if "--leaf" in sys.argv else "study/release05/raw/windows.json"
+)
+old = json.loads(Path(baseline).read_text())
 report = dict(binaries={}, inputs={}, results={})
 
 

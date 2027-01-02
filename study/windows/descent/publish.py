@@ -1,4 +1,4 @@
-"""Verify the stored Windows run and regenerate the comparison with --write."""
+"""Verify the original or --leaf Windows run. Regenerate with --write."""
 
 import csv
 from hashlib import sha256
@@ -8,7 +8,9 @@ from pathlib import Path
 from statistics import geometric_mean, median
 import sys
 
-HERE = Path(__file__).resolve().parent
+DESCENT = Path(__file__).resolve().parent
+LEAF = "--leaf" in sys.argv
+HERE = DESCENT.parent / "leaf" if LEAF else DESCENT
 ROOT = HERE.parents[2]
 ARCHIVE = ROOT / "study/release05/raw"
 sys.path.insert(0, str(ROOT / "study"))
@@ -54,7 +56,8 @@ def instructions(trace, task, cc):
 
 def collect():
     run, trace = read("run"), read("trace")
-    release, prior = read("windows", ARCHIVE), read("trace", ARCHIVE)
+    baseline = DESCENT if LEAF else ARCHIVE
+    release, prior = read("run" if LEAF else "windows", baseline), read("trace", baseline)
     assert not run["smoke"] and run["flags"] == ["-O3"]
     assert run["workers"] == release["workers"]
     assert run["sources"] == release["sources"]
@@ -106,6 +109,36 @@ def collect():
     return data, paired, prior
 
 
+def long_comparison():
+    control = read("control")
+    traces = read("long-trace")
+    rows = [
+        "",
+        "## Longer instruction traces",
+        "",
+        "The standard whole-process counts above include startup variation. These [additional traces](long-trace.json) use five pairs of longer runs on the same two FTFTLC builds. Each cell gives the median instructions per call and the range across pairs. These measurements stay outside the 15-task comparison.",
+        "",
+        "| Task | Calls per pair | PR #33 | Current | Change per call |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    for task, kind in [("heapsort", "native"), ("sad", "c")]:
+        trace = traces[task]
+        low, high = trace["calls"]
+        assert (low, high) == ((1000, 3048) if kind == "native" else (10000, 75536))
+        cells = [TASKS[task], f"{low:,} and {high:,}"]
+        values = []
+        for cc in ("release", "ftftlc"):
+            assert trace["binaries"][cc] == control["binaries"][kind][cc]
+            pairs = trace["totals"][cc]
+            assert len(pairs) == 5 and all(b > a > 0 for a, b in pairs)
+            counts = [(b - a) / (high - low) for a, b in pairs]
+            values.append(median(counts))
+            cells.append(f"{median(counts):,.2f} ({min(counts):,.2f}–{max(counts):,.2f})")
+        cells.append(f"{values[1] - values[0]:+.2f}")
+        rows.append("| " + " | ".join(cells) + " |")
+    return rows
+
+
 def main():
     if not __debug__:
         raise RuntimeError("Enable Python assertions")
@@ -125,10 +158,13 @@ def main():
         for cc, item in row.items():
             out.writerow([name, cc, *(f"{v:.7f}" for v in item.values())])
     save(HERE / "windows.csv", table.getvalue())
+    previous = "PR #33" if LEAF else "0.5.0"
+    trace_path = "../descent" if LEAF else "../../release05/raw"
+    control = "previous build" if LEAF else "release"
     rows = [
         "# Windows x64 results",
         "",
-        "[Assembly and method](README.md) · [CSV](windows.csv) · [Raw timings](run.json) · [Instruction traces](trace.json) · [Release control](control.json)",
+        f"[Assembly and method](README.md) · [CSV](windows.csv) · [Raw timings](run.json) · [Instruction traces](trace.json) · [{control.capitalize()} control](control.json)",
         "",
         "All 15 tasks used unchanged sources at `-O3` on a Ryzen 9 9950X3D. A speedup is the rival median divided by FTFTLC's median, combined across tasks with a geometric mean.",
         "",
@@ -151,11 +187,11 @@ def main():
         "",
         "![CPU time and instruction counts](comparison.svg)",
         "",
-        "## Changes from 0.5.0",
+        f"## Changes from {previous}",
         "",
-        "CPU medians below come from a separate two-worker comparison on the same fixtures. Instruction estimates use [0.5.0 traces](../../release05/raw/trace.json) and fresh [traces](trace.json) of those binaries. Negative changes indicate a reduction.",
+        f"CPU medians below come from a separate two-worker comparison on the same fixtures. Instruction estimates use [{previous} traces]({trace_path}/trace.json) and fresh [traces](trace.json) of those binaries. Negative changes indicate a reduction.",
         "",
-        "| Task | 0.5.0 µs | Current µs | CPU change | 0.5.0 instructions | Current instructions | Instruction change |",
+        f"| Task | {previous} µs | Current µs | CPU change | {previous} instructions | Current instructions | Instruction change |",
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
     for task in ("heapsort", "sad"):
@@ -169,9 +205,9 @@ def main():
         "",
         "## Additional heap inputs",
         "",
-        "These separate four-worker trials include the release control, Clang and GCC. They use the existing [heap sensitivity inputs](../../cycles/sensitivity.py). The CPU change is relative to 0.5.0. These inputs are excluded from the standard benchmarks.",
+        f"These separate four-worker trials include the {control} control, Clang and GCC. They use the existing [heap sensitivity inputs](../../cycles/sensitivity.py). The CPU change is relative to {previous}. These inputs are excluded from the standard benchmarks.",
         "",
-        "| Elements | 0.5.0 µs | FTFTLC µs | CPU change | Clang µs | GCC µs |",
+        f"| Elements | {previous} µs | FTFTLC µs | CPU change | Clang µs | GCC µs |",
         "|---:|---:|---:|---:|---:|---:|",
     ]
     for n in (1024, 4096):
@@ -179,6 +215,8 @@ def main():
         rows.append(
             f"| {n:,} | {r['release']:.4f} | {r['ftftlc']:.4f} | {100*(r['ftftlc']/r['release']-1):+.2f}% | {r['clang']:.4f} | {r['gcc']:.4f} |"
         )
+    if LEAF:
+        rows += long_comparison()
     rows += [
         "",
         "## Standard suite",
