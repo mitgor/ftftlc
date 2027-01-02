@@ -1,5 +1,7 @@
 # Native Windows x64 optimizations
 
+The [latest x64 study](../x64_fluid/README.md) covers fluid dynamics, 7-Zip LZMA and the full 15-workload suite on both operating systems.
+
 The [Windows and Linux x64 comparison](../x64_pair/README.md) measures mirrored FIR and packed varints on the Ryzen 9 9950X3D.
 
 The [earlier Windows x64 study](fir/README.md) compares paired FIR vectors and split varint exits with native Clang, GCC and FTLC 0.6.2 across [all 15 workloads](fir/results.md).
