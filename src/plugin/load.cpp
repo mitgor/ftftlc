@@ -158,6 +158,9 @@ struct LoadFile {
 };
 
 bool load_file_exists(const String& p) {
+#if FTLC_CUDA
+    Track::other_inputs = true;
+#endif
     Track::probe(p);
     struct stat st;
     return ::stat(p.c_str(), &st) == 0 || (errno != ENOENT && errno != ENOTDIR);
@@ -181,6 +184,7 @@ const char* read_load_file(const String& path, String& out) {
         why = load_errno(errno);
     else if (fd >= 0 && ::fstat(fd, &st) != 0) why = load_errno(errno);
     if (why) return why;
+    String stamp = Track::read_stamp(st);
     if (S_ISDIR(st.st_mode)) why = "it is a directory";
     else if (S_ISFIFO(st.st_mode)) why = "it is a FIFO (named pipe), not a regular file";
     else if (S_ISSOCK(st.st_mode)) why = "it is a socket, not a regular file";
@@ -207,6 +211,7 @@ const char* read_load_file(const String& path, String& out) {
     }
     if (fd >= 0) ::close(fd);
     out.resize(why ? 0 : n);
+    if (!why) Track::read(path, out, stamp);
     return why;
 }
 
@@ -254,6 +259,9 @@ void glob_files(const String& dir, const Vec<String>& comps, usize ci, Vec<Strin
         return;
     }
     String opened = dir.empty() ? String(".") : dir;
+#if FTLC_CUDA
+    Track::other_inputs = true;
+#endif
     Track::dir(opened);
     DIR* d = ::opendir(opened.c_str());
     if (!d) return;
@@ -1557,7 +1565,6 @@ Var* Parser::load_variable(u32 name, Type* ty, bool is_auto, bool is_const, SrcL
             lf->path = found;
             if (const char* why = read_load_file(found, lf->bytes))
                 fatal(lit, "cannot load '{}': {}", found, why);
-            Track::read(found, lf->bytes);
             load_deps.push_back(found);
         }
         return lf;

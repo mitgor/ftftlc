@@ -5,6 +5,11 @@
 #include <bit>
 
 #include "support/common.h"
+#if FTLC_CUDA
+#include "support/hash.h"
+#include "cuda/cuda.h"
+#include "ir/machine.h"
+#endif
 #include "arch/x64/isa_bits.h"
 
 namespace Ftl::IR {
@@ -27,12 +32,12 @@ constexpr Ty ptr_mem_ty = target_ptr_size == 4 ? Ty::I32 : Ty::I64;
     X(MulHS) X(MulHU) X(Rotl) X(Bswap) X(Clz) X(Ctz) X(Popcnt)                                     \
     X(Neg) X(Not)                                                                                 \
     X(Eq) X(Ne) X(Slt) X(Sle) X(Sgt) X(Sge) X(Ult) X(Ule) X(Ugt) X(Uge)                           \
-    X(FAdd) X(FSub) X(FMul) X(FDiv) X(FNeg) X(FSqrt) X(FFma) X(FMin) X(FMax) X(FRound) X(FAbs) X(FCopySign) \
+    X(FAdd) X(FSub) X(FMul) X(FDiv) X(FNeg) X(FSqrt) X(FFma) X(FMin) X(FMax) X(FRound) X(FAbs) X(FCopySign) X(FMinNum) X(FMaxNum) \
     X(FEq) X(FNe) X(FLt) X(FLe) X(FGt) X(FGe)                                                     \
     X(SExt) X(ZExt) X(Trunc) X(SExt8) X(ZExt8) X(SExt16) X(ZExt16) X(SIToF) X(UIToF) X(FToSI)     \
     X(FRound32) X(FExt) X(FTrunc) X(Bitcast)                                                      \
     X(Select) X(Call) X(Syscall) X(Phi) X(MemCopy) X(Splat) X(VSad) X(VPack) X(VLane) X(VOp) X(VToInt) X(VMem) \
-    X(VConst) X(GOp) X(Ovf) X(CallHi)                                                                  \
+    X(VConst) X(GOp) X(Ovf) X(CallHi) X(AddC) X(SubB) X(Carry)                                                                  \
     X(Br) X(CondBr) X(Switch) X(Ret) X(Unreachable)
 
 enum class Op : u8 {
@@ -43,10 +48,11 @@ enum class Op : u8 {
 
 const char* op_name(Op op);
 constexpr i64 ovf_add = 0, ovf_sub = 1, ovf_mul = 2, ovf_unsigned = 4;
+constexpr i64 carry_looped = 1, carry_seed = 2;
 constexpr Op ovf_arith(i64 imm) { return (imm & 3) == ovf_add ? Op::Add : (imm & 3) == ovf_sub ? Op::Sub : Op::Mul; }
 
 enum class VToIntKind : u8 {MoveMaskB, MoveMaskPs, MoveMaskPd, Low64, Low32, LowF32, LowF64, CvtSs32, CvtSs64,
-    CvtSd32, CvtSd64, Extract, PTestZ, PTestC, PTestNzc};
+    CvtSd32, CvtSd64, Extract, PTestZ, PTestC, PTestNzc, SumLanes32, SumLanes32To64};
 constexpr i64 vtest_ps = 32, vtest_pd = 64, vtest_lane_mask = vtest_ps | vtest_pd;
 enum class GOpKind : u8 { Crc32, Pdep, Pext, Bzhi, Bextr, Lzcnt, BitReverse, IeeeCrc, SelectTable };
 constexpr i64 splat_low_zero = 1, splat_low_any = 2;
@@ -196,10 +202,23 @@ struct alignas(64) Inst {
     bool crossing : 1 = false;
     bool int_addr : 1 = false;
     bool call_copy : 1 = false;
+#if FTLC_CUDA
+    bool whole : 1 = false;
+    bool step : 1 = false;
+    bool fresh : 1 = false;
+    bool streamed : 1 = false;
+    bool pointer : 1 = false;
+#endif
     bool musttail : 1 = false;
+#if FTLC_CUDA
+#else
     bool spare : 1 = false;
     bool fresh = false;
     bool lifetime = false;
+#endif
+#if FTLC_CUDA
+    bool lifetime = false;
+#endif
     u8 tbaa = 0;
     bool boolean = false;
     u8 align_log = 0;
@@ -218,14 +237,29 @@ struct alignas(64) Inst {
         op = o;
         nsw = nsw && keep_nsw;
         if (extent) imm = 0;
+#if FTLC_CUDA
+        inbounds = extent = whole = step = false;
+#else
         inbounds = extent = false;
+#endif
         touch(this);
     }
     void drop_ub_flags() {
         if (extent) imm = 0;
+#if FTLC_CUDA
+        nsw = inbounds = extent = whole = step = false;
+#else
         nsw = inbounds = extent = false;
+#endif
         touch(this);
     }
+#if FTLC_CUDA
+    void leave_branch(bool device) {
+        const bool exact = nsw && device, sum = whole && device;
+        drop_ub_flags();
+        nsw = exact, whole = sum;
+    }
+#endif
     [[nodiscard]] u32 align() const { return 1u << align_log; }
     void set_align(u64 a) {
         align_log = u8(a > 1 ? std::bit_width(a) - 1 : 0);
@@ -244,13 +278,14 @@ struct alignas(64) Block {
     Vec<Inst*> insts;
     [[no_unique_address]] EdgeListT<true> succs;
     i32 id = 0;
-    bool cold = false;
-    bool dispatch : 1 = false;
-    bool hint_cold : 1 = false;
+    bool cold : 1 = false;
     bool align_loop32 : 1 = false;
     bool stream_vectors : 1 = false;
+    bool dispatch : 1 = false;
+    bool hint_cold : 1 = false;
     bool vector_loop : 1 = false;
     bool in_handler : 1 = false;
+    bool short_tail : 1 = false;
     bool lane_rest : 1 = false;
     bool likely_case : 1 = false;
     i16 loop_depth = 0;
@@ -461,15 +496,34 @@ inline void missed_tail(ThinVec<MustTail>& list, const Inst* c, TailMiss why) {
         if (x.call == c && x.why == TailMiss::None) x.why = why;
 }
 
+#if FTLC_CUDA
+struct KernelInfo;
+#endif
 struct Function {
     String name;
+#if !FTLC_CUDA
     GlobalUses global_uses;
+#endif
+#if FTLC_CUDA
+    KernelInfo* kernel = nullptr;
+    const char* ptx = nullptr;
+    GlobalUses global_uses;
+#endif
     Vec<Function*> lowered_callees;
     ThinVec<Inst*> calls;
+    ThinVec<const Function*> codegen_after;
+#if FTLC_CUDA
+#endif
+#if FTLC_CUDA
     ThinVec<u8> no_capture;
+#else
+    ThinVec<u8> no_capture;
+#endif
     void* code = nullptr;
     void* memo = nullptr;
     i64 text_pos = -1, table_pos = -1;
+#if !FTLC_CUDA
+#endif
     u64 written_params = ~u64{0};
     u64 target_isa = 0;
     u64 low_isa = 0;
@@ -528,24 +582,47 @@ struct Function {
     bool always_inline = false;
     bool raises_isa = false;
     bool byte_loop = false;
+    bool may_hang = true;
+#if FTLC_CUDA
+#endif
     u32 inline_id = ~0u;
     bool o0_vector = false;
     bool calls_setjmp = false;
     bool never_entered = false;
     bool weak_inline : 1 = false;
     bool no_popcnt : 1 = false;
+#if FTLC_CUDA
+    bool of_program : 1 = false;
+#else
+#endif
     bool exc_entry_clear = false;
     bool keeps_exc_flag = false;
+#if FTLC_CUDA
+#endif
     bool exc_always = false;
     bool loops = false;
     i8 dispatch_arg = -1;
+#if FTLC_CUDA
+    bool constant_p : 1 = false;
+    bool naked_asm : 1 = false;
+#else
     bool constant_p = false;
     bool naked_asm = false;
+#endif
     u8 lowered_scan = 0;
     u8 wide_insts = 0;
+#if !FTLC_CUDA
+#endif
     bool cross_valid = false;
+#if FTLC_CUDA
+    bool float_selects : 1 = true;
+    bool reg_ret : 1 = false;
+    Cuda::FloatRules rules = Cuda::rules;
+    u8 rules_of_files = 255;
+#else
     bool float_selects = true;
     bool reg_ret = false;
+#endif
     ThinVec<Inst*> cross_users;
     struct RetPiece {
         u8 offset;
@@ -609,9 +686,11 @@ struct Function {
 };
 #ifndef FTL_CHECKED
 #ifdef FTL_IA32_EXPORT
-static_assert(sizeof(void*) != 8 || sizeof(Function) == 480 + sizeof(String) + sizeof(ThinVec<u8>));
+static_assert(sizeof(void*) != 8 || sizeof(Function) == 496 + sizeof(String) + sizeof(ThinVec<u8>));
+#elif FTLC_CUDA
+static_assert(sizeof(void*) != 8 || sizeof(Function) == 512 + sizeof(String), "Function: 536 bytes (ftlc)");
 #else
-static_assert(sizeof(void*) != 8 || sizeof(Function) == 480 + sizeof(String), "Function: 504 bytes (ftlc)");
+static_assert(sizeof(void*) != 8 || sizeof(Function) == 496 + sizeof(String), "Function: 520 bytes (ftlc)");
 #endif
 #endif
 [[nodiscard, gnu::always_inline]] inline usize id_count(const Function& f, const Inst*) { return usize(f.next_id); }
@@ -641,12 +720,32 @@ template <class T> using BlockMap = ById<Block, T>;
     for (const Inst* o : i->ops) h = (h ^ reinterpret_cast<uintptr_t>(o)) * 0x100000001b3ull + (h >> 29);
     return h | 1;
 }
+#if FTLC_CUDA
+inline Array<u64, 2> bits_of_sums() {
+    Inst a{}, b{};
+    b.whole = b.step = true;
+    u64 x[2] = {}, y[2] = {};
+    std::memcpy(x, &a, 12), std::memcpy(y, &b, 12);
+    return {x[0] ^ y[0], x[1] ^ y[1]};
+}
+#endif
 [[nodiscard]] inline u64 content_hash(const Inst* i) {
+#if FTLC_CUDA
+    static const Array<u64, 2> said = bits_of_sums();
+#endif
     u64 h = operands_hash(i), w;
     auto mix = [&h](u64 v) { h = (h ^ v) * 0x100000001b3ull + (h >> 29); };
+#if FTLC_CUDA
+    std::memcpy(&w, i, 8), mix(w & ~said[0]);
+#else
     std::memcpy(&w, i, 8), mix(w);
+#endif
     u32 w4;
+#if FTLC_CUDA
+    std::memcpy(&w4, reinterpret_cast<const u8*>(i) + 8, 4), mix(w4 & ~static_cast<u32>(said[1]));
+#else
     std::memcpy(&w4, reinterpret_cast<const u8*>(i) + 8, 4), mix(w4);
+#endif
     mix(u64(i->imm));
     return h | 1;
 }
@@ -844,11 +943,21 @@ template <class Pred>
 struct Global {
     String name;
     Vec<u8> data;
+#if FTLC_CUDA
+    StringView lent{};
+#endif
     u32 size = 0, align = 8;
     bool zero = true;
     bool tls = false;
     bool lazy_guard = false;
     bool readonly = false;
+#if FTLC_CUDA
+    bool external = false;
+    bool last = false;
+    Cuda::Space space = Cuda::Space::None;
+    String device_name;
+    Cuda::FileOf of{};
+#endif
     struct Reloc {
         u32 offset;
         i32 string_index;
@@ -872,7 +981,12 @@ struct AsmFix {
     char kind;
 };
 
+#if FTLC_CUDA
+#include "cuda/ir/kernel.h"
+struct Module : CudaModule {
+#else
 struct Module {
+#endif
 #ifdef FTL_IA32_EXPORT
     bool mcu_compact_calls = false;
     bool mcu_share_helpers = false, mcu_share_loops = false;

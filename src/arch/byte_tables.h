@@ -439,12 +439,22 @@ struct Expansion {
 // Replace (bits[x >> 5] & (1u << (x & 31))) != 0 with a pooled
 // byte predicate. Only the boolean result is interchangeable.
 inline Inst* bitmap(const Module& m, Function& f, Inst* test) {
-    if (!rhs(test, Op::Ne, 0) || test->ops[0]->op != Op::And) return nullptr;
-    Inst *load = test->ops[0]->ops[0], *mask = test->ops[0]->ops[1];
-    if (load->op != Op::Load || load->mem != Ty::I32 || load->ty != Ty::I32 || mask->op != Op::Shl ||
-        !mask->ops[0]->is_const(1) || !rhs(mask->ops[1], Op::And, 31))
+    Inst* bits = rhs(test, Op::Ne, 0) ? test->ops[0] : test;
+    if (bits->op != Op::And || bits->ty != Ty::I32) return nullptr;
+    Inst *load = bits->ops[0], *mask = bits->ops[1];
+    // FTLC also canonicalizes a one-bit membership test to (word >> key) & 1.
+    // The target masks variable i32 shift counts to five bits.
+    Inst* key = nullptr;
+    if (mask->is_const(1) && load->op == Op::Shr && load->ty == Ty::I32) {
+        key = load->ops[1];
+        if (rhs(key, Op::And, 31)) key = key->ops[0];
+        load = load->ops[0];
+    } else if (mask->op == Op::Shl && mask->ops[0]->is_const(1) && rhs(mask->ops[1], Op::And, 31)) {
+        key = mask->ops[1]->ops[0];
+    } else {
         return nullptr;
-    Inst* key = mask->ops[1]->ops[0];
+    }
+    if (load->op != Op::Load || load->mem != Ty::I32 || load->ty != Ty::I32) return nullptr;
     Inst* idx = WordLoops::index_of(load->ops[0]);
     if (!byte(key) || !idx || !rhs(idx, Op::Shr, 5) || idx->ops[0] != key) return nullptr;
     Inst* base = load->ops[0]->ops[0];

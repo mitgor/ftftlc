@@ -145,7 +145,11 @@ static bool literal_word(const Module& m, const Inst* base, i64 off, i64 w, u64&
 static bool lower_small_memcmp(const Module& m, Function& f, Vec<Inst*>& cand) {
     erase_if(cand, [&](const Inst* i) {
         i64 len = i->ty == Ty::I32 ? known_length(i) : -1;
+#if FTLC_CUDA
+        return len < 1 || len > (m.optimize_size || !machine.tuned_for_cpus ? 16 : 64);
+#else
         return len < 1 || len > (m.optimize_size ? 16 : 64);
+#endif
     });
     if (cand.empty()) return false;
     UnorderedSet<const Inst*> bad;
@@ -164,6 +168,15 @@ static bool lower_small_memcmp(const Module& m, Function& f, Vec<Inst*>& cand) {
         Block* b = c->block;
         usize at = b->index_of(c);
         i64 len = known_length(c), w = word_width(len);
+#if FTLC_CUDA
+        auto aligned = [&](const Inst* p) {
+            u64 word;
+            auto [base, off] = base_offset(p);
+            i64 align = base->op != Op::Alloca ? 1 : base->imm >= 8 ? 8 : base->imm >= 4 ? 4 : 1;
+            return literal_word(m, p, 0, w, word) || (w <= align && off % w == 0 && len % w == 0);
+        };
+        if (!machine.any_alignment && !(aligned(c->ops[0]) && aligned(c->ops[1]))) continue;
+#endif
         Ty ty = w == 8 ? Ty::I64 : Ty::I32;
         Vec<Inst*> seq;
         auto sb = IRBuilder(f).collect(b, seq);
@@ -441,6 +454,10 @@ static int lower_bit_builtin(const Module& m, Function& f, Block* b, usize& k, I
         call_becomes(i, n == "__builtin_ftl_mulhi_u64" ? Op::MulHU : Op::MulHS, {i->ops[0], i->ops[1]});
         return 1;
     }
+    if (i->ops.size() == 2 && (n == "__builtin_ftl_fminnum" || n == "__builtin_ftl_fmaxnum")) {
+        call_becomes(i, n == "__builtin_ftl_fminnum" ? Op::FMinNum : Op::FMaxNum, {i->ops[0], i->ops[1]});
+        return 1;
+    }
     if (i->ops.empty() && (n == "__builtin_ftl_avx2" || n == "__builtin_ftl_gfni")) {
         if (!(isa_of(m.isa, f) & (n[14] == 'a' ? Avx2 : Gfni))) return -1;
         become_const(i, 1);
@@ -479,7 +496,12 @@ static bool lower_mem_call(Function& f, Block* b, usize& k, Inst* i, Replacer& r
     if (i->ops.size() != 3 || i->callee->params.size() != 3 || !i->ops[2]->is_const() || i->callee->user_body)
         return false;
     i64 len = i->ops[2]->imm;
+#if FTLC_CUDA
+    if (n == "memcpy" && len >= 0
+        && (len <= mem_copy_inline_max || splits_on_device(i->ops[0], len) || splits_on_device(i->ops[1], len))) {
+#else
     if (n == "memcpy" && len >= 0 && len <= mem_copy_inline_max) {
+#endif
         Inst* d = i->ops[0];
         if (i->ty != Ty::None) rep.set(i, d);
         if (len == 0) {
@@ -500,6 +522,9 @@ static bool lower_mem_call(Function& f, Block* b, usize& k, Inst* i, Replacer& r
         auto sb = IRBuilder(f).collect(b, seq);
         for (i64 off = 0; off < len;) {
             i64 w = word_width(len - off);
+#if FTLC_CUDA
+            if (!machine.any_alignment) w = std::min(device_width(s, off, w), device_width(d, off, w));
+#endif
             loads.push_back({off, sb.load(w == 8 ? Ty::I64 : Ty::I32, int_ty_of_width(w), sb.offset(s, off))});
             off += w;
         }
@@ -508,7 +533,11 @@ static bool lower_mem_call(Function& f, Block* b, usize& k, Inst* i, Replacer& r
         return true;
     }
     if (n == "memset" && len >= 0
+#if FTLC_CUDA
+               && (len <= mem_set_inline_max || splits_on_device(i->ops[0], len)
+#else
                && (len <= mem_set_inline_max
+#endif
                    || (loops && len <= loop_memset_inline && i->ops[1]->is_const() && on_cycle(b)))) {
         Inst* d = i->ops[0];
         Inst* c = i->ops[1];
@@ -533,7 +562,11 @@ static bool lower_mem_call(Function& f, Block* b, usize& k, Inst* i, Replacer& r
             }
         }
         for (i64 off = 0; off < len;) {
+#if FTLC_CUDA
+            i64 w = device_width(d, off, word_width(len - off));
+#else
             i64 w = word_width(len - off);
+#endif
             Inst* a = sb.offset(d, off);
             Inst* v = w >= 4 ? word : byte;
             if (w == 2) v = sb.make(Op::Mul, Ty::I32, {byte, sb.constant(Ty::I32, 0x0101)});
@@ -620,6 +653,12 @@ bool lower_builtin_calls(const Module& m, Function& f) {
                 strcmps.push_back(i);
                 continue;
             }
+            if (arch_info.arch == Arch::A64 && i->ty == Ty::I64 && i->ops.size() == 1 && n == "strlen")
+                if (i64 len = literal_length_at(m, i->ops[0]); len >= 0) {
+                    become_const(i, len);
+                    any = true;
+                    continue;
+                }
             if (i->ty == Ty::I64
                 && ((i->ops.size() == 1 && n == "strlen")
                     || (i->ops.size() == 2 && n == "strchr" && literal_length_at(m, i->ops[0]) >= 0)
