@@ -7,13 +7,16 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-SPANS = "--spans" in sys.argv
+ADAPTIVE = "--adaptive" in sys.argv
+SPANS = "--spans" in sys.argv or ADAPTIVE
 RUNS = "--runs" in sys.argv or SPANS
 CURSOR = "--cursor" in sys.argv or RUNS
 WIDE = "--wide" in sys.argv or CURSOR
 GROUPS = "--groups" in sys.argv or WIDE
-BASE = 26 if SPANS else 24 if RUNS else 22 if CURSOR else 20 if WIDE else 18 if GROUPS else 16
-if SPANS:
+BASE = 28 if ADAPTIVE else 26 if SPANS else 24 if RUNS else 22 if CURSOR else 20 if WIDE else 18 if GROUPS else 16
+if ADAPTIVE:
+    HERE = ROOT / "study/apple_adaptive"
+elif SPANS:
     HERE = ROOT / "study/apple_spans"
 elif RUNS:
     HERE = ROOT / "study/apple_runs"
@@ -46,7 +49,17 @@ def verify(run):
             assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest, path
     assert run["cpu"] == "Apple M4 Max" and tuple(run["fields"]) == FIELDS
     # Pin each control to its own merge and all three worker binaries.
-    if SPANS:
+    if ADAPTIVE:
+        assert run["compilers"]["previous"]["sha256"] == (
+            "4a62d6a1f03c277035abd8849bc65f89a733484f2c0be63665a7815e625e71dd"
+        )
+        assert run["binaries"]["previous"] == {
+            "c": "952c8d8b39eb283b3603a1bc9cfd1053b899937b9ce9566497f3d02051c92672",
+            "cpp": "e2072930f4c2c0e470312677f2b05f879dcae3367df58abb2617e677055de876",
+            "native": "87d891ab0f7bf52bda989b2592cd7fa193604b7b1253a7c127af153d01817741",
+        }
+        assert run["binaries"]["ftftlc"]["native"] != run["binaries"]["previous"]["native"]
+    elif SPANS:
         assert run["compilers"]["previous"]["sha256"] == (
             "df9e820b95a05107fb726b91a86e470dc906f599cf3d8bf9f6dcfd6cc7e41967"
         )
@@ -145,7 +158,28 @@ def verify(run):
         assert blend.count("], #64") == 3 * streams
         if CURSOR:
             assert "zip1.16b" in blend and "zip1.8h" in blend
-        if SPANS:
+        if ADAPTIVE:
+            assert lookup.count("#0x3ef\n") == 256
+            assert lookup.count("ldp\tw") == 32
+            assert "ccmp\tx13, #0x1f, #0x0, hs" in lookup
+            assert "csel\tw11, w1, wzr, hs" in blend
+            assert "ccmp\tx11, #0xf, #0x0, hs" in blend
+            assert "cmp\tx11, #0x3f" in blend
+            # The first eight batches can use LDP's short offset.
+            # All query words must precede the first output of their batch.
+            loads = stores = 0
+            for line in lookup.splitlines():
+                if "[x13" in line:
+                    if "ldp\tw" in line:
+                        loads += 2
+                    elif "ldr\tw" in line:
+                        loads += 1
+                if "str\tw" in line and "[x10], #0x4" in line:
+                    assert loads == (8 if stores % 8 == 0 else 0)
+                    stores += 1
+                    loads = 0
+            assert stores == 256
+        elif SPANS:
             assert lookup.count("#0x3ef\n") == 128
             assert lookup.count("[x5, #0x80]") == 128
             assert lookup.count("lsr\tx8, x6, #32\n") == 128
@@ -159,8 +193,8 @@ def verify(run):
         elif CURSOR:
             assert lookup.count("#0x3f9\n") == 32
             assert lookup.count("[x6, #0x30]") == 32
-        assert lookup.count("uxtw #3]") == (256 if SPANS else 128 if RUNS else 64 if CURSOR else 48)
-        assert lookup.count(", #32\n") == (128 if SPANS else 64 if RUNS else 32 if CURSOR else 16)
+        assert lookup.count("uxtw #3]") == (512 if ADAPTIVE else 256 if SPANS else 128 if RUNS else 64 if CURSOR else 48)
+        assert lookup.count(", #32\n") == (256 if ADAPTIVE else 128 if SPANS else 64 if RUNS else 32 if CURSOR else 16)
     for label in LABELS:
         assert run["binaries"][label]["native"] in asm
     return {n: verify_task(HERE, run, n) for n in NAMES}
@@ -198,18 +232,56 @@ def verify_repeat(run):
     return lines
 
 
+def varint_report(run):
+    folder = HERE / "varints"
+    check = json.loads((folder / "run.json").read_text())
+    assert check["binaries"] == {k: v["native"] for k, v in run["binaries"].items()}
+    assert set(check["results"]) == set(check["batches"]) == {"varints"}
+    for ext in ("bin", "ref"):
+        path = "build/standard/fixtures/varints." + ext
+        assert check["sources"][path] == run["sources"][path]
+    verify_task(folder, check, "varints")
+    asm = (HERE / "varints.asm").read_text()
+    for label in ("previous", "ftftlc"):
+        assert check["binaries"][label] in asm
+    digests = [line.split()[-1] for line in asm.splitlines() if line.startswith("; Varints 316 bytes")]
+    assert len(digests) == 2 and digests[0] == digests[1]
+    lines = [
+        "## Varint timing repeat",
+        "",
+        "The [316-byte decoder](varints.asm) moved by 16 bytes. Its machine code was identical. "
+        "The [additional run](varints/run.json) uses the same five executables and fixtures. "
+        "The charts retain the first measurement. [Raw repeat batches](varints/varints.json.gz).",
+        "",
+        "| Run | FTFTLC µs | PR #28 µs | FTLC µs | Clang µs | GCC µs | Time change |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+    for title, record in (("Main", run), ("Repeat", check)):
+        times = {k: summarize(record, "varints", k)["cpu_us"] for k in LABELS}
+        delta = 100 * (times["ftftlc"] / times["previous"] - 1)
+        cells = " | ".join(f"{times[k]:.4f}" for k in LABELS)
+        lines.append(f"| {title} | {cells} | {delta:+.2f}% |")
+    return lines
+
+
 def alias_report(run, forward=False):
     mode = "forward" if forward else "alias"
     folder = HERE / mode
     data = json.loads((folder / "run.json").read_text())
     for ext in ("c", "py"):
         path = HERE / ("forward." + ext) if forward else ROOT / "study/apple_cursor" / ("inplace." + ext)
+        if forward and ADAPTIVE and ext == "c":
+            path = ROOT / "study/windows/forward.c"
         assert data["sources"][str(path.relative_to(ROOT))] == hashlib.sha256(path.read_bytes()).hexdigest()
     for ext in ("bin", "ref"):
         path = "build/standard/fixtures/composite." + ext
         if forward:
             digest = data["sources"]["build/standard/forward/composite." + ext]
-            assert digest == (run["sources"][path] if ext == "bin" else "b9f5729a3b221401ba76f3785178c77e5e5d4aac5f648ddf67cc6fcc81572e10")
+            if ADAPTIVE:
+                reference = json.loads((ROOT / "study/windows/results/forward.json").read_text())
+                assert digest == reference["sources"]["composite." + ext]
+            else:
+                assert digest == (run["sources"][path] if ext == "bin" else "b9f5729a3b221401ba76f3785178c77e5e5d4aac5f648ddf67cc6fcc81572e10")
         else:
             assert data["sources"][path] == run["sources"][path]
     labels = ("previous", "ftftlc")
@@ -224,10 +296,12 @@ def alias_report(run, forward=False):
         "|---|---:|---:|---:|---:|",
     ]
     if forward:
-        lines[0] = "## Output 16 pixels into the background"
+        gap = 8 if ADAPTIVE else 16
+        driver = "../windows/forward.c" if ADAPTIVE else "forward.c"
+        lines[0] = f"## Output {gap} pixels into the background"
         lines[2] = (
-            "The [extra check](forward.c) uses the unchanged kernel and standard 2,048 pixels. "
-            "Each output becomes the background input 16 pixels later. The [driver](forward.py) "
+            f"The [extra check]({driver}) uses the unchanged kernel and standard 2,048 pixels. "
+            f"Each output becomes the background input {gap} pixels later. The [driver](forward.py) "
             "reconstructs that dependency in scalar order and checks the output. Each batch includes "
             "one input restore. The [two-worker measurements](forward/run.json) and "
             "[raw batches](forward/composite.json.gz) are separate from the main charts."
@@ -321,6 +395,8 @@ def render():
         extra += ["", *alias_report(data)]
     if SPANS:
         extra += ["", *alias_report(data, forward=True)]
+    if ADAPTIVE:
+        extra += ["", *varint_report(data)]
     return report + "\n".join(extra) + "\n"
 
 

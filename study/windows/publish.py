@@ -779,10 +779,10 @@ def apple_release():
     subprocess.run([sys.executable, ROOT / "study/apple_release/verify.py"], check=True)
     subprocess.run([sys.executable, ROOT / "study/apple_compress/verify.py"], check=True)
     folder = ROOT / "study/apple_extended"
-    for options in ([], ["--groups"], ["--wide"], ["--cursor"], ["--runs"], ["--spans"]):
+    for options in ([], ["--groups"], ["--wide"], ["--cursor"], ["--runs"], ["--spans"], ["--adaptive"]):
         for script in ("chart.py", "verify.py"):
             subprocess.run([sys.executable, folder / script, *options], check=True)
-    run = json.loads((ROOT / "study/apple_spans/run.json").read_text())
+    run = json.loads((ROOT / "study/apple_adaptive/run.json").read_text())
     rows, comparisons = {}, []
     for name in [*ORDER, *COMPUTE]:
         rows[name] = {cc: native.summarize(run, name, cc) for cc in COMPILERS}
@@ -921,13 +921,13 @@ def main():
     lines = [
         "# Four compilers on two native hosts",
         "",
-        "[Windows study](../README.md) · [NGINX x64 on Windows and WSL](../nginx/x64/README.md) · [Stock x86 comparison](../nginx/README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_spans/run.json) · [Windows instruction traces](trace.json)",
+        "[Windows study](../README.md) · [NGINX x64 on Windows and WSL](../nginx/x64/README.md) · [Stock x86 comparison](../nginx/README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_adaptive/run.json) · [Windows instruction traces](trace.json)",
         "",
         "All four compilers ran the same 15 workloads at plain `-O3` on a Ryzen 9 9950X3D with [this Windows x64 build](https://github.com/mitgor/ftftlc/commit/5d6175a1bd8b169c248541b1e9dfe1da17ac9fc5). One executable covers the original ten tasks. Two more cover the five C and C++ kernels. The [assembly study](../blend.md) explains the [separate comparison with PR #27](#windows-compositing-and-lookup). FTFTLC and FTLC require AVX2 and BMI2. Clang and GCC use their default targets. See the earlier [Zen 5](#windows-zen-5-comparison) and [Q8](#windows-q8-instruction-sets) runs for other flags.",
         "",
-        "The Mac results use the [Apple ARM64 update](https://github.com/mitgor/ftftlc/commit/cc500a74627369d6eeb9b254764e4935256fbb61). All 15 Apple tasks ran alongside the PR #26 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_spans/README.md) includes the raw batches, timing including migrations, and the control build.",
+        "The Mac results use the [Apple ARM64 update](https://github.com/mitgor/ftftlc/commit/7c8d1788d37cc57a8aafce2132cd95cf3cd786bc). All 15 Apple tasks ran alongside the PR #28 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_adaptive/README.md) includes the raw batches, timing including migrations, and the control build.",
         "",
-        "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple comparisons and raw batches](../../apple_spans/results.md) · [Final Apple rebuild](../../apple_spans/rebuild.json)",
+        "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple comparisons and raw batches](../../apple_adaptive/results.md) · [Final Apple rebuild](../../apple_adaptive/rebuild.json)",
         "",
         "The [0.4.0 Windows smoke build](release.json) matches both current application workers. The [PR #27 smoke run](arm-sync.json) reproduced the [PR #26 workers](integrated.json), including the native control. The [macOS release build](release-macos.json) remains the control for the [earlier Apple run](../../apple_wide/results.md). Smoke timings are excluded.",
         "",
@@ -973,9 +973,9 @@ def main():
     lines += [
         "## Apple compiler change",
         "",
-        "The PR #26 and new FTFTLC workers ran on the same fixtures with FTLC, Clang and GCC. Negative changes indicate lower CPU time. The [Apple report](../../apple_spans/results.md) includes all batches, even those with core migrations. The five processes ran concurrently, so CPU frequency and shared resources can affect the measurements.",
+        "The PR #28 and new FTFTLC workers ran on the same fixtures with FTLC, Clang and GCC. Negative changes indicate lower CPU time. The [Apple report](../../apple_adaptive/results.md) includes all batches, even those with core migrations. The five processes ran concurrently, so CPU frequency and shared resources can affect the measurements.",
         "",
-        "| Workload | PR #26 µs | New µs | Change | PR #26 cycles | New cycles | PR #26 instructions | New instructions |",
+        "| Workload | PR #28 µs | New µs | Change | PR #28 cycles | New cycles | PR #28 instructions | New instructions |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
         *controls,
         "",
