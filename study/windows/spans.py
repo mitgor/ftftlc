@@ -33,7 +33,7 @@ if __name__ == "__main__":
     run.F.mkdir(exist_ok=True)
     data = dict(binaries=control["binaries"], results={}, sources={})
     with ThreadPoolExecutor(2) as pool:
-        for i, n in enumerate((48, 64, 112)):
+        for i, n in enumerate((4, 12, 28, 48, 60, 64, 68, 112)):
             name = f"composite-{n}"
             for suffix, buf in zip(("bin", "ref"), prefix(source, ref, n)):
                 path = run.F / f"{name}.{suffix}"

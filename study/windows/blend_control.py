@@ -1,4 +1,4 @@
-"""Compare the merged PR #27 worker with the timed worker on Windows."""
+"""Compare the merged PR #29 worker with the timed worker on Windows."""
 
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -26,7 +26,7 @@ binaries = {
 assert binaries["ftftlc"] == manifest["binaries"]["ftftlc"]
 assert (
     binaries["baseline"]
-    == "ecd517b24450c7a0f6dfcb99ab190e5e7ce286c88f7ec07777efc98484af65cf"
+    == "472776546097848fd610081bfe0b565f5eafeb9ad51534594c310c5d035504e0"
 )
 standard = run.F
 extra_names = list(probes.inputs())

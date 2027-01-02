@@ -178,9 +178,9 @@ inline bool group_queries(Function& f, Block* head, Block* match, Block* entry,
 constexpr int short_span = 10;
 inline Block* linear_probes(Function& f, Block* entry, Block* loop, Block* test, Block* end,
                             Inst* phi, Inst* next, Inst* pair, Inst* key, Inst* out) {
-    // Limit the replicated cold code to 14 retries per query. Keep
+    // Limit the replicated cold code to 12 retries per query. Keep
     // the wrap region smaller when there are fewer than 64 slots.
-    const int probe_span = next->ops[1]->imm >= 63 ? 14 : short_span;
+    const int probe_span = next->ops[1]->imm >= 63 ? 12 : short_span;
     Block *guard = f.new_block(), *step = f.new_block();
     guard->cold = true;
     entry->succs.set(0, guard);
@@ -235,7 +235,15 @@ inline void expand_queries(Function& f, Block* head, Block* match, Block* entry,
     Block* exit = end->succs[1];
     Vec<Block*> joins;
     Inst* next = offset->ops[1];
+    // The guard's index phi starts at the first hash slot. Only
+    // reschedule a direct 32-bit multiply by a constant and logical
+    // shift of the already guarded key. Keep all other hashes in place.
+    Inst* slot = guard ? guard->insts.front()->ops[0] : nullptr;
+    if (slot && (slot->op != Op::Shr || slot->ty != Ty::I32 || !slot->ops[1]->is_const() ||
+                 slot->ops[0]->op != Op::Mul || slot->ops[0]->ops[0] != key || !slot->ops[0]->ops[1]->is_const()))
+        slot = nullptr;
     Inst* keys[query_group] = {key};
+    Inst* indices[query_group] = {};
     for (int j = 1; j < query_group; ++j) {
         Vec<Block*> map(f.blocks.size(), nullptr);
         ValueMap vm(usize(f.next_id));
@@ -250,6 +258,7 @@ inline void expand_queries(Function& f, Block* head, Block* match, Block* entry,
         for (Inst* op : {vm.get(key), vm.get(write)})
             set_operand(op, 0, IRBuilder(f).before(op).offset(op->ops[0], 4 * j));
         keys[j] = vm.get(key);
+        if (slot) indices[j] = vm.get(slot);
         next = vm.get(offset->ops[1]);
     }
     // Only the query words are independent. Keep all record probes
@@ -261,6 +270,17 @@ inline void expand_queries(Function& f, Block* head, Block* match, Block* entry,
             word->set_align(1);
             keys[j]->mem = Ty::None;
             set_form(keys[j], Op::Copy, {word});
+        }
+        // Overlap three independent hash chains with the first table
+        // access. The values stay in registers across the collision tests.
+        if (slot) {
+            Inst* factor = ib.constant(Ty::I32, slot->ops[0]->ops[1]->imm);
+            Inst* shift = ib.constant(Ty::I32, slot->ops[1]->imm);
+            for (int j = i + 1; j < i + key_batch; ++j) {
+                Inst* product = ib.make(Op::Mul, Ty::I32, {keys[j]->ops[0], factor});
+                Inst* index = ib.make(Op::Shr, Ty::I32, {product, shift});
+                set_form(indices[j], Op::Copy, {index});
+            }
         }
     }
     for (Block* h : joins) {

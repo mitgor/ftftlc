@@ -100,7 +100,8 @@ with TemporaryDirectory() as work:
             sp.run([cc, "-O3", *opts, source, "-o", exe], check=True)
             asm = sp.check_output([objdump, "-d", "--no-show-raw-insn", exe], text=True)
             if source.endswith("/rgba.c"):
-                assert "vpmaddubsw %ymm" in " ".join(asm.split())
+                for width in ("ymm", "xmm"):
+                    assert f"vpmaddubsw %{width}" in " ".join(asm.split())
             assert (" ".join(token.split()) in " ".join(asm.split())) == (feature is None), (source, feature)
             actual = sp.check_output([exe], timeout=30)
             if feature is None:
