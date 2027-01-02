@@ -7412,6 +7412,48 @@ class FuncGen : public FuncAlloc<FuncGen> {
         at_addr(i->ops[0], GTmp, [&](const Mem& m) { a_.vmovdqu64_rm(Reg(ZMM16 + 15), m); });
     }
 
+    void emit_sad4(Inst* i) {
+        Reg base = get_gpr(i->ops[0], GTmp);
+        const int chunks = int((i->imm >> 32) & 15);
+        const i32 gap = i32(i->imm);
+        auto add = [&](int dst, int x, int y, int width = 2) {
+            a_.evex_rr(1, 1, 0xfe, dst, x, y, width); // vpaddd
+        };
+        // Each VPSADBW leaves eight sums of eight bytes in the low
+        // dwords of qwords. The matcher proves 1, 2 or 4 chunks per
+        // row, so even the final sum fits in 256 * 255 = 65280.
+        for (int j = 0; j < 4; ++j) {
+            const int r = ZMM16 + j * 4;
+            for (int k = 0; k < chunks; ++k) {
+                int offset = 64 * (j * chunks + k);
+                a_.vmovdqu64_rm(Reg(r + k), Mem{base, NoReg, 1, offset});
+                a_.evex_rm(1, 1, 0xf6, r + k, r + k, Mem{base, NoReg, 1, gap + offset}, 2, false, 64);
+            }
+            for (int step = 1; step < chunks; step *= 2)
+                for (int k = 0; k < chunks; k += 2 * step)
+                    add(r + k, r + k, r + k + step);
+        }
+        // Pack four rows in each 128-bit lane, then fold lanes.
+        auto shuffle = [&](int d, int x, int y, int mask) {
+            a_.evex_rr(1, 0, 0xc6, d, x, y, 2);
+            a_.byte(mask);
+        };
+        constexpr int z = ZMM16;
+        shuffle(z, z, z + 4, 0x88);
+        shuffle(z + 8, z + 8, z + 12, 0x88);
+        shuffle(z + 1, z, z + 8, 0xdd);
+        shuffle(z, z, z + 8, 0x88);
+        add(z, z, z + 1);
+        a_.evex_rr(3, 1, 0x3b, z, 0, z + 1, 2, true);
+        a_.byte(1);
+        add(z, z, z + 1, 1);
+        a_.evex_rr(3, 1, 0x39, z, 0, z + 1, 1);
+        a_.byte(1);
+        add(z, z, z + 1, 0);
+        Reg out = get_gpr(i->ops[1], GTmp);
+        a_.vmovdqu_mr(Mem{out, NoReg, 1, 0}, Reg(z), false);
+    }
+
     void emit_dot8(Inst* i) {
         constexpr Reg bias = ZMM16, minus = ZMM17;
         Reg base = get_gpr(i->ops[0], GTmp);
@@ -7956,6 +7998,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     emit_differences(i);
                     return;
                 }
+                if ((i->imm >> 36) == (x86_vmem_sad4 >> 36)) return emit_sad4(i);
                 if ((i->imm & ~i64(0xffffffffu)) == x86_vmem_dot8) {
                     emit_dot8(i);
                     return;
@@ -9275,7 +9318,7 @@ static void init_avx_vnni(Image& img, const Module& m) {
     a.alu_ri(Alu::And, RAX, 1 << 4, false);
     if (m.dispatch_zmm_dots) {
         // Bit 4 permits VEX dots. Bit 0 additionally permits paired ZMM
-        // dots, blends and widened gradients when the OS saves the full
+        // dots, blends, SAD and widened gradients when the OS saves the full
         // ZMM state. Bit 1 additionally permits byte permute/compress.
         a.mov_rr(R8, RAX, false);
         usize no_vex = a.jcc(CE);
