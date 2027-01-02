@@ -120,9 +120,9 @@ inline void group_queries(Function& f, Block* head, Block* entry, Block* retry, 
     }
 }
 
-// Use two post-indexed cursors when all biased subscripts fit in 32
-// bits. A wrap needs the original indexing, including when a result
-// overwrites a later query. Neither path moves a load across a store.
+// Use streaming cursors when all biased subscripts fit in 32 bits.
+// The compact path preserves original indexing on wrap. Only the
+// guarded query batches may read ahead of a result store.
 inline bool stream_queries(Function& f, Inst* origin, Block* retry, Block* end, Inst* base, u32 mask,
                            bool& grouped, bool& packed, Inst*& preload) {
     Inst* hash = origin->ops[0];
