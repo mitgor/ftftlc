@@ -15,6 +15,8 @@ namespace Ftl::IR {
 constexpr i64 x86_vmem_dot8 = 1LL << 60;
 // Four independent SAD reductions. Bits 32..35 count 64-byte chunks.
 constexpr i64 x86_vmem_sad4 = x86_vmem_dot8 | (1LL << 36);
+// Two vectors of unsigned 32-bit outputs. Low bytes encode taps and shift.
+constexpr i64 x86_vmem_fir = x86_vmem_dot8 | (2LL << 36);
 // A full ZMM memory operand can encode [-128, 127] cache lines in
 // one displacement byte. Shift the common cursor only if both planes
 // then fit, keeping the cursor at or before the second plane.

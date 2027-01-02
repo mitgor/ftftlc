@@ -7412,6 +7412,44 @@ class FuncGen : public FuncAlloc<FuncGen> {
         at_addr(i->ops[0], GTmp, [&](const Mem& m) { a_.vmovdqu64_rm(Reg(ZMM16 + 15), m); });
     }
 
+    // Two 16-output windows per broadcast, with four independent partial
+    // sums per window. Low dword products and sums wrap just like unsigned C.
+    // The dispatcher reserves zmm16..27. Finish all reads before either store.
+    void emit_fir(Inst* i) {
+        const int taps = i->imm & 255, shift = (i->imm >> 8) & 31;
+        constexpr int z = ZMM16, w = z + 10, bias = z + 11;
+        if (!i->ops[3]->is_const(0))
+            a_.evex_rr(2, 1, 0x7c, bias, 0, get_gpr(i->ops[3], GTmp), 2);
+        Reg base = get_gpr(i->ops[0], GTmp);
+        Reg weights = get_gpr(i->ops[2], is_scratch1(base) ? GTmp : STmp);
+        auto add = [&](int dst, int x, int y) { a_.evex_rr(1, 1, 0xfe, dst, x, y, 2); };
+        for (int k = 0; k < taps; ++k) {
+            a_.evex_rm(2, 1, 0x58, w, 0, Mem{weights, NoReg, 1, 4 * k}, 2, false, 4);
+            for (int j = 0; j < 2; ++j) {
+                int acc = z + 2 * (k % 4) + j;
+                int prod = k < 4 ? acc : z + 8 + j;
+                a_.evex_rm(2, 1, 0x40, prod, w, Mem{base, NoReg, 1, 64 * j + 4 * k}, 2, false, 64);
+                if (k >= 4) add(acc, acc, prod);
+            }
+        }
+        for (int step = 1; step < min(taps, 4); step *= 2)
+            for (int k = 0; k + step < min(taps, 4); k += 2 * step)
+                for (int j = 0; j < 2; ++j) {
+                    int dst = z + 2 * k + j;
+                    add(dst, dst, dst + 2 * step);
+                }
+        Reg out = get_gpr(i->ops[1], GTmp);
+        for (int j = 0; j < 2; ++j) {
+            int acc = z + j;
+            if (!i->ops[3]->is_const(0)) add(acc, acc, bias);
+            if (shift) {
+                a_.evex_rr(1, 1, 0x72, 2, acc, acc, 2);
+                a_.byte(shift);
+            }
+            a_.vmovdqu64_mr(Mem{out, NoReg, 1, 64 * j}, Reg(acc));
+        }
+    }
+
     void emit_sad4(Inst* i) {
         Reg base = get_gpr(i->ops[0], GTmp);
         const int chunks = int((i->imm >> 32) & 15);
@@ -7999,6 +8037,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
                     emit_differences(i);
                     return;
                 }
+                if ((i->imm >> 36) == (x86_vmem_fir >> 36)) return emit_fir(i);
                 if ((i->imm >> 36) == (x86_vmem_sad4 >> 36)) return emit_sad4(i);
                 if ((i->imm & ~i64(0xffffffffu)) == x86_vmem_dot8) {
                     emit_dot8(i);

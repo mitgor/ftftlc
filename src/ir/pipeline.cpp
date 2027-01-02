@@ -765,7 +765,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
                     fold_zero_accumulators(f);
                     Backend::ByteWindows::lower_avx2(m, f);
                 }
-                Backend::WordLoops::lower_windows(f);
+                Backend::WordLoops::lower_windows(m, f);
                 Backend::QuotedScan::lower(f);
                 Backend::ScatterSLP::lower(m, f);
             }
