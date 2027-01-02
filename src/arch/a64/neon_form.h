@@ -9,7 +9,8 @@ namespace Ftl::IR {
 struct NeonForm {
     enum Kind : u8 {
         None, Bin, Flip, Shr, Sar, Shl, ShiftVar, ShiftNeg, MulHigh, MulEven, Madd, Pack, Abs, Extend, Narrow, Bytes,
-        Align, Shuffle, ShuffleTwo, FromInt, ToInt, DupLane, Reverse, SwapBytes, CountBits, Unary, LeftBytes, RightBytes, PairSums, Insert, Blend, Accumulate
+        Align, Shuffle, ShuffleTwo, FromInt, ToInt, DupLane, Reverse, SwapBytes, ShiftNarrow, CountBits, Unary, Across,
+        LeftBytes, RightBytes, PairSums, Insert, Blend, Accumulate, NarrowFloats
     } kind = None;
     u8 lane = 0;
     u8 to = 0;
@@ -42,9 +43,10 @@ struct NeonForm {
             if (opc == 8) return {F::ShiftVar, u8(size), 0, u != 0};
             if (opc == 9) return {F::ShiftNeg, u8(size), 0, u != 0};
             if (opc == 13) return {F::MulHigh, u8(size), 0, u != 0};
+            if (!(enc & neon_ftftlc) && opc == 14) return {F::ShiftNarrow, u8(size), 0, u != 0};
             if (opc == 10) return {F::DupLane, u8(size)};
             if (opc == 11 || opc == 12) return {F::Reverse, u8(size), u8(opc == 11 ? 3 : 2)};
-            if (size == 2 && (opc == 14 || opc == 15)) {
+            if ((enc & neon_ftftlc) && size == 2 && (opc == 14 || opc == 15)) {
                 // MUL/MLA Vd.4S, Vn.4S, Vm.S[index]. Lane bits L:H are split.
                 u32 index = u32(enc >> vop_imm_shift) & 3;
                 u32 bits = (index & 1) << 21 | (index >> 1) << 11;
@@ -52,7 +54,18 @@ struct NeonForm {
                 return {F::Accumulate, 2, 0, false, 0x6f800000u | bits};
             }
             if (opc > 16 && opc < 24) return {F::Bin, u8(size), 0, false, neon_permute(size, opc - 16)};
+            if (opc == 24) return {F::Across, u8(size), 0, u != 0, 0x0E617800u | u << 30};
+            if (opc >= 26 && opc <= 28)
+                return {F::Bin, u8(size), 0, false, (opc == 26 ? 0x6EA0E400u : opc == 27 ? 0x6E20E400u : 0x4E20E400u) | (size & 1) << 22};
+            if (opc == 25) return {F::NarrowFloats, u8(size)};
+            if (opc == 29) return {F::Across, u8(size), 0, false, 0x4EA1B800u};
             if (opc == 6) return {F::PairSums, u8(size), 0, u != 0};
+            if (opc == 30) {
+                if (size == 1) return {F::Across, 0, 0, false, 0x4E286800u};
+                return {F::Accumulate, u8(size), 1, false, size ? 0x5E282800u : 0x4E284800u};
+            }
+            if (opc == 31) return {F::Bin, u8(size), 0, false, 0x0EE0E000u | u << 30};
+            if (opc == 15) return {F::Accumulate, u8(size), 0, false, 0x5E004000u | size << 12};
             if (opc == 3) return {F::CountBits, u8(size)};
             if (opc == 4 || opc == 5) return {F::Unary, u8(size), 0, u != 0, 0x4E30A800u | u << 29 | size << 22 | (opc - 4) << 16};
             return {F::Bin, u8(size), 0, false, neon_permute(size, 1)};
@@ -172,7 +185,7 @@ struct NeonForm {
     NeonForm f = neon_form(enc);
     u32 opc = f.word >> 11 & 31;
     return f.kind == NeonForm::Bin && (f.word & 0xDF200400u) == 0x4E200400u
-        && (opc == neon_gt || opc == neon_ge || (opc == neon_eq && f.word >> 29 & 1));
+        && (opc == neon_gt || opc == neon_ge || opc == 28 || (opc == neon_eq && f.word >> 29 & 1));
 }
 
 }

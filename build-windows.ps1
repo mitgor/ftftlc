@@ -17,12 +17,14 @@ try {
     $expected = (Get-Content checksums.txt | Where-Object { $_ -match '  ftlc-x64-windows$' }) -split ' +'
     if ($expected[0] -notmatch '^[a-f0-9]{64}$') { throw 'Missing Windows bootstrap checksum' }
     New-Item -ItemType Directory -Force build | Out-Null
-    if (!(Test-Path -LiteralPath $cc)) {
+    $old = '615cca9c5744792ecf2c5fa00f5432965ff235d240d0fbbf1d98393a693185d2'
+    if (!(Test-Path -LiteralPath $cc) -or
+        (!$PSBoundParameters.ContainsKey('Bootstrap') -and (Get-FileHash -LiteralPath $cc).Hash -eq $old)) {
         if (!$PSBoundParameters.ContainsKey('Bootstrap')) {
-            $uri = 'https://rysana.com/ftlc/releases/0.5.9/ftlc-x64-windows'
+            $uri = 'https://rysana.com/ftlc/releases/0.6.2/ftlc-x64-windows'
             Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile "$cc.part"
             if ((Get-FileHash -LiteralPath "$cc.part").Hash -ne $expected[0]) { throw 'Invalid download checksum' }
-            Move-Item -LiteralPath "$cc.part" -Destination $cc
+            Move-Item -Force -LiteralPath "$cc.part" -Destination $cc
         } else { throw "Missing bootstrap $cc" }
     }
     if ((Get-FileHash -LiteralPath $cc).Hash -ne $expected[0]) { throw 'Invalid bootstrap checksum' }

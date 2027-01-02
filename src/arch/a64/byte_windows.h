@@ -993,6 +993,8 @@ struct Dots {
         // halves of long SADs between two independent UDOT chains.
         const bool split = sad && stride >= 64 && !interleave_sad;
         const bool reverse_pairs = target_os_macos && sad && stride == 256;
+        // Preserve the two paired load streams and their original bases.
+        if (reverse_pairs) wide->stream_vectors = true;
         const int batch = reverse_pairs || (a64_cortex_a76 && split) ? 4 : min(stride / 16, 2);
         // Keep A76 results live for paired stores. The disjointness
         // guard makes it safe to defer writes until all loads complete.

@@ -11,19 +11,35 @@ case "$(uname -s)-$(uname -m)" in
 esac
 mkdir -p build
 cc=build/ftlc-$host
-if [ ! -f "$cc" ]; then
-    curl -fLsS --retry 3 "https://rysana.com/ftlc/releases/0.5.9/ftlc-$host" -o "$cc.part"
-    mv "$cc.part" "$cc"
-fi
-(
-    cd build
+# Only replace a cached bootstrap from the previous pinned release.
+case "$host" in
+  x64-linux) old=e80741b5bb7e77bcecc54f1d6fbe25e79a3f8346f81d8655707805db6c42d30d ;;
+  a64-linux) old=bac7dfcc8ebd01217f8e002634db1c745b67eeeadf9df2eaa3e2cf6b6e0f0eef ;;
+  a64-macos) old=71eab335ec5b3bbb4eaaf2a30d8b0dd761892a4c21e5e1df530fdffff7f7f52a ;;
+esac
+digest() {
     if command -v sha256sum >/dev/null; then
-        grep " ftlc-$host$" ../checksums.txt | sha256sum -c -
+        sha256sum < "$1"
     else
-        grep " ftlc-$host$" ../checksums.txt | shasum -a 256 -c -
-    fi
-)
+        shasum -a 256 < "$1"
+    fi | awk '{print $1}'
+}
+expected=$(awk -v file="ftlc-$host" '$2 == file {print $1}' checksums.txt)
+test "${#expected}" -eq 64
+actual=
+if [ -f "$cc" ]; then actual=$(digest "$cc"); fi
+if [ ! -f "$cc" ] || [ "$actual" = "$old" ]; then
+    part=$(mktemp "$cc.XXXXXX")
+    trap 'rm -f "$part"' EXIT
+    curl -fLsS --retry 3 "https://rysana.com/ftlc/releases/0.6.2/ftlc-$host" -o "$part"
+    if [ "$(digest "$part")" != "$expected" ]; then echo "Invalid bootstrap download" >&2; exit 1; fi
+    mv "$part" "$cc"
+elif [ "$actual" != "$expected" ]; then
+    echo "$cc does not match the pinned FTLC 0.6.2 checksum" >&2
+    exit 1
+fi
 chmod +x "$cc"
+if [ "${1:-}" = --bootstrap-only ]; then exit 0; fi
 export FTLC_NOCACHE=1
 bootstrap_compile() {
     if [ "$host" = a64-linux ]; then set -- -fsigned-char "$@"; fi

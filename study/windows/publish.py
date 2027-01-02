@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 from statistics import geometric_mean, median
+import struct
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -88,7 +89,7 @@ def chart(data, key, title, *, comparison=False):
         label(x, 122, host, 17, 650)
     for i, name in enumerate(tasks):
         y = 134 + 86 * i
-        if not i % 2:
+        if i % 2 == 0:
             svg.append(
                 f'<rect x="0" y="{y}" width="{width}" height="86" fill="#f1f5f9"/>'
             )
@@ -275,6 +276,79 @@ def repeat_report(rows):
     return lines + ["", detail, ""]
 
 
+def span_chart(rows):
+    """Show how the same four-pixel remainder behaves at different lengths."""
+    height = 152 + len(rows) * 55
+    out = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="900" height="{height}" viewBox="0 0 900 {height}" role="img">',
+        '<title>Short RGBA spans on Windows x64, PR #29 and FTFTLC</title>',
+        '<rect width="100%" height="100%" fill="white"/>',
+        '<g font-family="system-ui,sans-serif" fill="#192d43">',
+    ]
+
+    def label(x, y, text, size=15, weight=400, anchor="start"):
+        out.append(
+            f'<text x="{x}" y="{y}" text-anchor="{anchor}" font-size="{size}" font-weight="{weight}">{text}</text>'
+        )
+
+    label(22, 32, "Alpha compositing on short spans", 23, 700)
+    label(22, 58, "Ryzen 9 9950X3D · Median process CPU time per call at -O3 · Shorter is faster")
+    label(22, 95, "Pixels", 14, 700)
+    label(104, 95, "Tail", 14, 700)
+    colors = ("#60738a", COLORS[0])
+    for i, name in enumerate(("PR #29", "FTFTLC")):
+        x = 225 + 125 * i
+        out.append(f'<rect x="{x}" y="83" width="17" height="12" fill="{colors[i]}"/>')
+        label(x + 24, 95, name, 14, 700)
+    label(870, 95, "Time change", 14, 700, "end")
+    scale = 445 / max(max(a, b) for _, a, b in rows)
+    for i, (n, a, b) in enumerate(rows):
+        y = 110 + 55 * i
+        if i % 2 == 0:
+            out.append(f'<rect x="12" y="{y}" width="876" height="54" fill="#f3f6f9"/>')
+        label(22, y + 32, n, 17, 700)
+        label(104, y + 32, "4 pixels" if n % 8 else "None")
+        for j, value in enumerate((a, b)):
+            width = value * scale
+            top = y + 9 + j * 21
+            out.append(f'<rect x="225" y="{top}" width="{width:.2f}" height="15" fill="{colors[j]}"/>')
+            label(round(233 + width), top + 13, f"{value:.2f} ns", 14)
+        label(870, y + 32, f"{100 * (b / a - 1):+.2f}%", 16, 700, "end")
+    label(22, height - 14, "Tail counts pixels left after 16- and 8-pixel groups. These paired tests are separate from the 15 workloads.", 14)
+    result = "\n".join(out + ["</g>", "</svg>", ""])
+    ET.fromstring(result)
+    return result
+
+
+def lookup_copies(asm, fixture):
+    """Count register copies in the first and bounded probes on the standard input."""
+    lines = asm.splitlines()
+    copies = [
+        "movl %" in prev and ", %" in prev
+        for prev, line in zip(lines, lines[1:])
+        if "movq " in line and "(%rdi," in line
+    ]
+    # 32 first probes, then 12 bounded loads and a masked step per query.
+    loaded = [bool(i % 4) for i in range(32)]
+    assert copies == loaded + [flag and j < 12 for flag in loaded for j in range(13)]
+    data, n, ref = fixture
+    words = struct.unpack("<4096I", data)
+    assert n == 2048
+    total = 0
+    for i, key in enumerate(words[2048:]):
+        slot = (key * 2654435761 & 0xFFFFFFFF) >> 22
+        total += loaded[i % 32]
+        while words[2 * slot] not in (0, key):
+            bounded = slot <= 1023 - 12
+            for _ in range(12 if bounded else 1):
+                slot = (slot + 1) & 1023
+                total += bounded and loaded[i % 32]
+                if words[2 * slot] in (0, key):
+                    break
+        assert words[2 * slot + 1] == struct.unpack_from("<I", ref, 4 * i)[0]
+    return total
+
+
 def blend_control(windows):
     control = read("blend-control")
     labels = ("baseline", "ftftlc")
@@ -286,34 +360,46 @@ def blend_control(windows):
     }
     assert control["binaries"] == {
         "ftftlc": windows["binaries"]["ftftlc"],
-        "baseline": "ecd517b24450c7a0f6dfcb99ab190e5e7ce286c88f7ec07777efc98484af65cf",
+        "baseline": "472776546097848fd610081bfe0b565f5eafeb9ad51534594c310c5d035504e0",
     }
     asm = (D.parent / "blend.asm").read_text()
-    blend, lookup = asm.split("# FTFTLC PR #27", 1)[0].split("# lookup")
-    lookup, octet = lookup.split("# composite AVX2 loop")
-    assert octet.count("vpmaddubsw") == octet.count("vpmulhuw") == 2
-    assert octet.count("vpackuswb") == 1 and "addl $0x8," in octet
+    blend, lookup = asm.split("# FTFTLC PR #29", 1)[0].split("# lookup")
+    lookup, narrow = lookup.split("# composite AVX2 loop")
+    for reg, step in (("%ymm", 8), ("%xmm", 4)):
+        assert narrow.count("vpmaddubsw " + reg) == narrow.count("vpmulhuw " + reg) == 2
+        assert narrow.count("vpackuswb " + reg) == 1 and f"addl $0x{step}," in narrow
     assert blend.count("vpackuswb") == 9 and "vpord" not in blend
     assert blend.count("vpmaddubsw") == 18 and blend.count("vpmulhuw") == 18
     assert sum("vpxord " in line and "(" in line for line in blend.splitlines()) == 18
     assert lookup.count("movq (%rdi,") == 64 and lookup.count("shrq $0x20,") == 32
-    assert "cmpq $0x1f," in blend and "cmpq $0x3f," in blend and "cmovbq" in blend
-    assert lookup.count("cmpl $0x3f1,") == lookup.count("movq 0x70(%rdi,") == 32
+    assert "cmpq $0xf," in blend and "cmpq $0x1f," in narrow
+    assert "cmpq $0x3f," in blend and "cmovbq" in blend
+    assert lookup.count("cmpl $0x3f3,") == lookup.count("movq 0x60(%rdi,") == 32
     assert "cmpq $0xf," in lookup
-    # Four keys precede the first output store in each group of four.
-    hot = lookup
-    loads = 0
-    stores = 0
-    for line in hot.splitlines():
-        if "(%r9,%r10)" in line:
-            loads += 1
+    # Four hashes but only one record read before the first store of each batch.
+    loads = hashes = shifts = records = stores = 0
+    for line in lookup.splitlines():
+        loads += "(%r9,%r10)" in line
+        hashes += "imull $0x9e3779b1," in line
+        shifts += "shrl $0x16," in line
+        records += "movq (%rdi," in line
         if "(%rdx,%r10)" in line:
-            assert loads == (4 if stores % 4 == 0 else 0)
+            assert loads == hashes == shifts == (4 if stores % 4 == 0 else 0)
+            assert records == 1
             stores += 1
-            loads = 0
+            loads = hashes = shifts = records = 0
             if stores == 32:
                 break
     assert stores == 32
+    sys.path.insert(0, str(ROOT / "benchmarks/extended"))
+    from cases import fixtures
+
+    inputs = fixtures()
+    data, n, ref = inputs["lookup"]
+    fixture = struct.pack("<II", 9, n) + data + bytes(64)
+    assert hashlib.sha256(fixture).hexdigest() == windows["sources"]["lookup.bin"]
+    assert hashlib.sha256(ref).hexdigest() == windows["sources"]["lookup.ref"]
+    assert lookup_copies(lookup, inputs["lookup"]) == 5482
     for digest in (*windows["binaries"].values(), control["binaries"]["baseline"]):
         assert digest in asm
     assert set(control["results"]) == set(cases)
@@ -326,11 +412,11 @@ def blend_control(windows):
     lines = [
         "## Windows compositing and lookup",
         "",
-        "The [merged PR #27](https://github.com/mitgor/ftftlc/commit/23298a1) and current FTFTLC workers ran together in a [separate two-process comparison](blend-control.json). Each worker warmed up for three CPU seconds and ran ten intervals of at least two CPU seconds each. Changes use unrounded medians within this run. Negative values mean less work or time.",
+        "The [merged PR #29](https://github.com/mitgor/ftftlc/commit/484f168) and current FTFTLC workers ran together in a [separate two-process comparison](blend-control.json). Each worker warmed up for three CPU seconds and ran ten intervals of at least two CPU seconds each. Changes use unrounded medians within this run. Negative values mean less work or time.",
         "",
         "The standard lookup has 75% hits. Both [additional fixtures](../probes.py) have 50% hits. All three use 2,048 queries and 1,024 slots. Compare the two builds within a row. See the [x64 assembly and checks](../blend.md).",
         "",
-        "| Workload | PR #27 µs | Current µs | Time change | PR #27 instructions | Current instructions | Count change |",
+        "| Workload | PR #29 µs | Current µs | Time change | PR #29 instructions | Current instructions | Count change |",
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
     extra = read("probes")["inputs"]
@@ -374,7 +460,7 @@ def blend_control(windows):
         "| Build | CPU µs | Estimated instructions |",
         "|---|---:|---:|",
     ]
-    for label, title in zip(labels, ("PR #27", "FTFTLC")):
+    for label, title in zip(labels, ("PR #29", "FTFTLC")):
         row = native.summarize(alias, "composite", label, alias["trace"])
         lines.append(f"| {title} | {row['cpu_us']:.5f} | {row['instructions']:,.0f} |")
     forward = read("forward")
@@ -397,26 +483,36 @@ def blend_control(windows):
         "| Build | CPU µs | Estimated instructions |",
         "|---|---:|---:|",
     ]
-    for label, title in zip(labels, ("PR #27", "FTFTLC")):
+    for label, title in zip(labels, ("PR #29", "FTFTLC")):
         row = native.summarize(forward, "composite", label, forward["trace"])
         lines.append(f"| {title} | {row['cpu_us']:.5f} | {row['instructions']:,.0f} |")
     spans = read("spans")
     assert spans["binaries"] == control["binaries"]
-    assert set(spans["results"]) == {f"composite-{n}" for n in (48, 64, 112)}
+    assert set(spans["results"]) == {f"composite-{n}" for n in (4, 12, 28, 48, 60, 64, 68, 112)}
     lines += [
         "",
         "### Short spans",
         "",
-        "The [same native workers](spans.json) process [prefixes of both standard planes](../spans.py). The 64-pixel case checks the previous loop boundary. These two-worker runs are separate from the main charts.",
+        "The [same native workers](spans.json) process [prefixes of both standard planes](../spans.py). Lengths of 4, 12, 28, 60 and 68 pixels leave four pixels after the wider loops. The other lengths have no such tail. These two-worker runs are separate from the main charts.",
         "",
-        "| Pixels | PR #27 ns | FTFTLC ns | CPU time change |",
+        "| Pixels | PR #29 ns | FTFTLC ns | CPU time change |",
         "|---:|---:|---:|---:|",
     ]
+    # Rebuild both input planes and the output independently of the timed worker.
+    planes, count, ref = inputs["composite"]
+    assert count == 2048
+    span_rows = []
     for name, row in spans["results"].items():
         assert set(row) == set(labels)
-        assert all(len(spans["sources"][name + suffix]) == 64 for suffix in (".bin", ".ref"))
+        n = int(name.split("-")[1])
+        pixels = planes[:4 * n] + planes[4 * count:4 * (count + n)]
+        fixture = struct.pack("<II", 6, n) + pixels.ljust(len(planes) + 64, b"\0")
+        assert hashlib.sha256(fixture).hexdigest() == spans["sources"][name + ".bin"]
+        assert hashlib.sha256(ref[:4 * n]).hexdigest() == spans["sources"][name + ".ref"]
         a, b = (1000 * cpu_us(row[label]) for label in labels)
-        lines.append(f"| {name.split('-')[1]} | {a:.3f} | {b:.3f} | {100*(b/a-1):+.2f}% |")
+        span_rows.append((n, a, b))
+        lines.append(f"| {n} | {a:.3f} | {b:.3f} | {100*(b/a-1):+.2f}% |")
+    save(D / "spans.svg", span_chart(span_rows))
     return lines + [""]
 
 
@@ -862,11 +958,14 @@ def main():
         assert integrated[key] == check[key], key
     assert set(integrated["results"]) == set(check["results"])
     assert all(r["ftftlc"]["max_error"] <= 1e-6 for r in integrated["results"].values())
-    # PR #27 retained all three Windows workers from PR #26.
-    assert integrated["binaries"]["ftftlc"] == sync["binaries"]["ftftlc"]
+    # PR #28 changed only the native worker between PR #26 and PR #29.
+    assert integrated["binaries"]["ftftlc"] == dict(
+        sync["binaries"]["ftftlc"],
+        native="ecd517b24450c7a0f6dfcb99ab190e5e7ce286c88f7ec07777efc98484af65cf",
+    )
     old = read("blend-control")["binaries"]["baseline"]
     assert sync["compilers"]["ftftlc"]["sha256"] == (
-        "cb0f80db11cf19b0f677f408b94ae02d075b1f777e23cebf9a0cff133a8fafb6"
+        "4cfa1c9c9156394df4cf34c3e590f1661719e6952164119a3addfd52bccc6fa7"
     )
     assert sync["smoke"] and sync["flags"] == check["flags"]
     assert sync["sources"] == check["sources"] and sync["workers"] == check["workers"]
@@ -923,13 +1022,13 @@ def main():
         "",
         "[Windows study](../README.md) · [NGINX x64 on Windows and WSL](../nginx/x64/README.md) · [Stock x86 comparison](../nginx/README.md) · [Apple lookup and decimal](../../apple_probe/README.md) · [Apple heapsort, JSON and gzip](../../apple_scan/README.md) · [CSV with variability and wall time](native.csv) · [Windows samples](windows.json) · [Apple samples](../../apple_adaptive/run.json) · [Windows instruction traces](trace.json)",
         "",
-        "All four compilers ran the same 15 workloads at plain `-O3` on a Ryzen 9 9950X3D with [this Windows x64 build](https://github.com/mitgor/ftftlc/commit/5d6175a1bd8b169c248541b1e9dfe1da17ac9fc5). One executable covers the original ten tasks. Two more cover the five C and C++ kernels. The [assembly study](../blend.md) explains the [separate comparison with PR #27](#windows-compositing-and-lookup). FTFTLC and FTLC require AVX2 and BMI2. Clang and GCC use their default targets. See the earlier [Zen 5](#windows-zen-5-comparison) and [Q8](#windows-q8-instruction-sets) runs for other flags.",
+        "All four compilers ran the same 15 workloads at plain `-O3` on a Ryzen 9 9950X3D with [this Windows x64 build](https://github.com/mitgor/ftftlc/commit/9fbcaeea03b2f539461bd1cda109d82a68e36100). One executable covers the original ten tasks. Two more cover the five C and C++ kernels. The [assembly study](../blend.md) explains the [separate comparison with PR #29](#windows-compositing-and-lookup). FTFTLC and FTLC require AVX2 and BMI2. Clang and GCC use their default targets. See the earlier [Zen 5](#windows-zen-5-comparison) and [Q8](#windows-q8-instruction-sets) runs for other flags.",
         "",
         "The Mac results use the [Apple ARM64 update](https://github.com/mitgor/ftftlc/commit/7c8d1788d37cc57a8aafce2132cd95cf3cd786bc). All 15 Apple tasks ran alongside the PR #28 compiler. Each sample accumulated at least two CPU seconds from batches with at least 99% of instructions on performance cores. The [Apple study](../../apple_adaptive/README.md) includes the raw batches, timing including migrations, and the control build.",
         "",
         "[Windows compute samples](compute.json) · [Windows compute traces](compute-trace.json) · [Final Windows rebuild](rebuild.json) · [Apple comparisons and raw batches](../../apple_adaptive/results.md) · [Final Apple rebuild](../../apple_adaptive/rebuild.json)",
         "",
-        "The [0.4.0 Windows smoke build](release.json) matches both current application workers. The [PR #27 smoke run](arm-sync.json) reproduced the [PR #26 workers](integrated.json), including the native control. The [macOS release build](release-macos.json) remains the control for the [earlier Apple run](../../apple_wide/results.md). Smoke timings are excluded.",
+        "The [0.4.0 Windows smoke build](release.json) matches both current application workers. The [PR #29 smoke run](arm-sync.json) reproduced the PR #28 native control. Both application workers also match [PR #26](integrated.json). The [macOS release build](release-macos.json) remains the control for the [earlier Apple run](../../apple_wide/results.md). Smoke timings are excluded.",
         "",
         "Each result is a median per task at `-O3`. Bold marks the lowest unrounded median. Displayed values can tie after rounding. Small differences may reflect clock changes or scheduling. The charts use independent scales per workload and host.",
     ]

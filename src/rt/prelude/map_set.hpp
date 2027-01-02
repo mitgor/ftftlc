@@ -94,7 +94,7 @@ template <class K>
 inline constexpr bool __ftl_enum_key = is_enum_v<K> && !requires(K a) { operator<(a, a); } && !requires(K a) { operator>(a, a); };
 template <class K, class V, class C = less<K>,
           bool B = ((is_arithmetic_v<K> && sizeof(K) <= 8) || __ftl_enum_key<K> || is_pointer_v<K>) && __ftl_bsent<K, C> != 0 &&
-                   __builtin_ftl_optimizing() && __SIZEOF_POINTER__ == 8>
+                   __builtin_ftl_fast_maps() && __SIZEOF_POINTER__ == 8>
 struct __ftl_tree : __ftl_value_maker<__ftl_tree<K, V, C, B>, __ftl_tnode<K, V>, V> {
   using __ftl_relocatable = void;
   C cmp{};
@@ -1059,7 +1059,11 @@ struct __ftl_assoc {
     if (!p) return node_type();
     return extract(mk(p));
   }
+//@cuda
+  I erase(CI it) {
+//@else
   I erase(const CI& it) {
+//@end-cuda
     if constexpr (__ord) return mk(t.erase_and_next(it.p));
     else {
       Node* nx = it.p->next;
@@ -1067,7 +1071,11 @@ struct __ftl_assoc {
       return mk(nx);
     }
   }
+//@cuda
+  I erase(I it) requires(!is_same_v<I, CI>) { return erase(CI(it)); }
+//@else
   I erase(const I& it) requires(!is_same_v<I, CI>) { return erase(CI(it)); }
+//@end-cuda
   I erase(CI f, const CI& l) {
     while (f.p != l.p) f = erase(f);
     return mk(f.p);

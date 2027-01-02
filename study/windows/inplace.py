@@ -42,7 +42,7 @@ if forward:
         bg.append(value)
     (run.F / "composite.ref").write_bytes(struct.pack("<2048I", *bg[8:]))
 control = json.loads((run.D / "blend-control.json").read_text())
-compilers = {"baseline": "build/before27.exe", "ftftlc": "build/ftftlc.exe"}
+compilers = {"baseline": "build/before29.exe", "ftftlc": "build/ftftlc.exe"}
 data = dict(binaries={}, sources={}, results={}, trace={})
 for path in [src, run.F / "composite.bin", run.F / "composite.ref"]:
     data["sources"][path.name] = run.sha(path.read_bytes())

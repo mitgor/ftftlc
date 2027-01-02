@@ -658,29 +658,38 @@ struct ConstEval {
             if (!c->clist().empty()) end_scope(c, true);
         }
     }
-    static bool extended(const Expr* x, const Var* t) {
+    static void extended(const Expr* x, SmallVec<const Var*, 8>& temps) {
         while (x) switch (x->kind) {
-            case ExprKind::Var: return x->var == t;
+            case ExprKind::Var:
+                if (x->var && x->var->is_temp) temps.push_back(x->var);
+                return;
             case ExprKind::Cast: case ExprKind::AddrOf: case ExprKind::Deref: case ExprKind::Member: case ExprKind::Desig: x = x->a; break;
-            case ExprKind::Comma: case ExprKind::Assign:
-                if (extended(x->a, t)) return true;
+            case ExprKind::Comma: case ExprKind::Assign: case ExprKind::Cond:
+                extended(x->kind == ExprKind::Cond ? x->c : x->a, temps);
                 x = x->b;
                 break;
-            case ExprKind::Cond: return extended(x->b, t) || extended(x->c, t);
-            case ExprKind::InitList: return any_of(x->args(), [&](const Expr* a) { return extended(a, t); });
-            default: return false;
+            case ExprKind::InitList:
+                for (const Expr* a : x->args()) extended(a, temps);
+                return;
+            default: return;
         }
-        return false;
     }
     bool frame_temps(usize mark, const Stmt* s) const {
         return env.size() > mark + (env.size() > mark && env[mark].v == s->var && s->var);
     }
     [[gnu::noinline]] void end_temps(usize mark, const Stmt* s) {
+        SmallVec<const Var*, 8> kept;
+        bool walked = false;
         for (usize k = mark; k < env.size(); ++k) {
             Slot& sl = env[k];
             if (!sl.v || !sl.v->is_temp || sl.b == reg || sl.b >= mem.size() || sl.v == s->var) continue;
             Blk& B = mem[sl.b];
-            if (B.opaque || B.lasting || (s->expr && extended(s->expr, sl.v))) continue;
+            if (B.opaque || B.lasting) continue;
+            if (!walked) {
+                walked = true, extended(s->expr, kept);
+                std::sort(kept.begin(), kept.end());
+            }
+            if (std::binary_search(kept.begin(), kept.end(), sl.v)) continue;
             B.opaque = B.dead = true;
             B.ended = 3;
         }
@@ -829,7 +838,11 @@ struct ConstEval {
     }
     static bool scalar_width(usize n) { return n == 1 || n == 2 || n == 4 || n == 8; }
     static usize long_double_width(const Type* t) {
+#if FTLC_CUDA
+        return !x87_long_double && t->kind == TypeKind::Double ? 8 : 0;
+#else
         return target_long_double == LongDouble::Double && t->kind == TypeKind::Double ? 8 : 0;
+#endif
     }
     i64 load(i64 ptr, Type* t) {
         usize n = width(t);
@@ -1152,8 +1165,25 @@ struct ConstEval {
         if (!ok) return;
         if ((e->kind == ExprKind::Var || e->kind == ExprKind::Comma || e->kind == ExprKind::Deref) && discarded_lvalue(e))
             return;
+#if FTLC_CUDA
+        if (cxx && e->ty->is_aggregate() && names_object(e)) return;
+#endif
         eval(e);
     }
+#if FTLC_CUDA
+    static bool names_object(const Expr* e) {
+        auto pointer_name = [](const Expr* x) {
+            return x->kind == ExprKind::Deref && x->a->kind == ExprKind::Var ? x->a->var->name : 0;
+        };
+        auto closure = [](u32 name) { return name && interner().name(name) == "__closure"; };
+        for (;; e = e->a) {
+            if (e->kind == ExprKind::Var || pointer_name(e) == S_this || closure(pointer_name(e))) return true;
+            const bool deref = e->kind == ExprKind::Deref;
+            if (deref && e->a->kind == ExprKind::Member && closure(pointer_name(e->a->a))) return true;
+            if (e->kind != ExprKind::Member && !(deref && e->a->ty->kind == TypeKind::Ref)) return false;
+        }
+    }
+#endif
     [[gnu::noinline]] bool discarded_lvalue(Expr* e) {
         if (!cxx || e->ty->is_aggregate() || (e->ty->cv & Type::cv_volatile) || e->ty->vol) return false;
         if (e->kind == ExprKind::Var) return true;
@@ -1854,11 +1884,48 @@ struct ConstEval {
     enum Nat : u8 {
         NatUnknown, NatPlain, NatOther, NatTrap, NatMalloc, NatNew, NatCalloc, NatFree, NatFenv, NatDivlu, NatUsable, NatRealloc,
         NatCopy, NatMemset, NatStrlen, NatMemchr, NatMemcmp, NatMismatch, NatMemeq, NatFindAny, NatRfindAny, NatFindSwar,
+#if FTLC_CUDA
+        NatIsConst, NatFnptr, NatMath, NatU128,
+#else
         NatIsConst, NatFnptr, NatU128,
+#endif
         NatMk = NatU128, NatFrom, NatAdd, NatSub, NatMul, NatAnd, NatOr, NatXor, NatNot, NatNeg, NatShl, NatLshr, NatAshr,
         NatUdiv, NatUrem, NatSdiv, NatSrem, NatUcmp, NatScmp, NatToF64, NatToF32, NatFromF64,
     };
+#if FTLC_CUDA
+    struct MathFunction {
+        StringView name;
+        f64 (*of_one)(f64);
+        f64 (*of_two)(f64, f64) = nullptr;
+    };
+    static const MathFunction* math_function(StringView n) {
+        static constexpr MathFunction functions[] = {
+            {"sin", ::sin}, {"cos", ::cos}, {"tan", ::tan}, {"asin", ::asin}, {"acos", ::acos}, {"atan", ::atan},
+            {"sinh", ::sinh}, {"cosh", ::cosh}, {"tanh", ::tanh}, {"exp", ::exp}, {"exp2", ::exp2},
+            {"expm1", ::expm1}, {"log", ::log}, {"log2", ::log2}, {"log10", ::log10}, {"log1p", ::log1p},
+            {"cbrt", ::cbrt}, {"pow", nullptr, ::pow}, {"atan2", nullptr, ::atan2}, {"hypot", nullptr, ::hypot},
+            {"fmod", nullptr, ::fmod}};
+        if (n.size() < 3 || n.size() > 6) return nullptr;
+        for (const MathFunction& f : functions)
+            if (n.starts_with(f.name))
+                if (const StringView rest = n.substr(f.name.size()); rest.empty() || rest == "f") return &f;
+        return nullptr;
+    }
+    bool native_math(Func* f, Args v, i64* out) {
+        const MathFunction* math = math_function(interner().name(f->name));
+        Type* t = f->ty->base;
+        if (v.size() != (math->of_two ? 2 : 1) || (t->kind != TypeKind::Double && t->kind != TypeKind::Float))
+            return false;
+        const f64 y = math->of_two ? math->of_two(dbl(v[0]), dbl(v[1])) : math->of_one(dbl(v[0]));
+        if (!std::isfinite(y)) return fail();
+        *out = fval(y, t);
+        return true;
+    }
+#endif
     [[gnu::noinline]] static Nat native_kind(StringView n) {
+#if FTLC_CUDA
+        if (math_function(n)) return NatMath;
+#endif
         if (n.empty() || StringView("_mcfrsio").find(n[0]) == StringView::npos) return NatPlain;
         if (n.starts_with("__ftl_fnptr_call<")) return NatFnptr;
         if (n.starts_with("__ftl_u128_")) {
@@ -1876,7 +1943,8 @@ struct ConstEval {
             {"__ftl_alloc_exc", NatMalloc}, {"__ftl_alloc_raw", NatMalloc}, {"__ftl_malloc_slow", NatMalloc},
             {"operator new", NatNew}, {"operator new[]", NatNew}, {"calloc", NatCalloc}, {"free", NatFree},
             {"__ftl_free_later", NatFree}, {"operator delete", NatFree}, {"operator delete[]", NatFree}, {"fegetround", NatFenv},
-            {"fegetexcept", NatFenv}, {"feraiseexcept", NatFenv}, {"__ftl_divlu", NatDivlu}, {"__ftl_str_usable", NatUsable},
+            {"fegetexcept", NatFenv}, {"feraiseexcept", NatFenv}, {"__ftl_sf_directed", NatFenv}, {"__ftl_divlu", NatDivlu},
+            {"__ftl_str_usable", NatUsable},
             {"malloc_usable_size", NatUsable}, {"realloc", NatRealloc}, {"memcpy", NatCopy}, {"memmove", NatCopy},
             {"memset", NatMemset}, {"strlen", NatStrlen}, {"memchr", NatMemchr}, {"__ftl_memchr_long", NatMemchr},
             {"memcmp", NatMemcmp}, {"__ftl_mismatch32", NatMismatch}, {"__ftl_mismatch16", NatMismatch}, {"__ftl_memeq32", NatMemeq},
@@ -1967,6 +2035,9 @@ struct ConstEval {
         Nat k = native_id(f);
         if (k == NatPlain) return f->ce_plain = !f->ty->variadic, false;
         if (k >= NatU128) return native_u128(k, v, out);
+#if FTLC_CUDA
+        if (k == NatMath) return native_math(f, v, out);
+#endif
         if (k == NatTrap) {
             if (trace) stop(here(), "'" + String(interner().name(f->name)) + "()' is not a constant expression");
             return hard_fail();
@@ -2528,6 +2599,9 @@ struct ConstEval {
         if (!f->body && f->dispatch_of() && !(f = devirtualize(f->dispatch_of(), vals()))) return fail(), 0;
         if (!f->body && f->constexpr_kind == 1 && !p->defining_.empty()) return fail(), 0;
         if (!f->body) parse_body(f);
+#if FTLC_CUDA
+        if (f->link) f = f->link;
+#endif
         usize nargs = argstack.size() - base;
         if (!f->body && !f->runtime && f->constexpr_kind >= 2) [[unlikely]] {
             if (trace) stop(here(), "'" + Types::signature(f) + "' used before its definition");
@@ -2988,7 +3062,12 @@ bool Parser::image_relocs(ConstEval& ev, u32 b, Type* t, Var* self, const Vec<u3
             for (auto& [si, sb] : ev.strs)
                 if (auto [it, fresh] = str_of.try_emplace(sb, si); !fresh) it->second = min(it->second, si);
             for (auto& [gv, gb] : ev.globals)
+#if FTLC_CUDA
+                if ((gv != self || to_self) && !ev.mem[gb].dead && !gv->tls && !Cuda::placed_later(gv))
+                    global_of[gb] = gv;
+#else
                 if ((gv != self || to_self) && !ev.mem[gb].dead && !gv->tls) global_of[gb] = gv;
+#endif
         }
         auto s = str_of.find(blk);
         i64 idx = s == str_of.end() ? -1 : s->second;
@@ -3149,6 +3228,9 @@ bool Parser::never_constant(const Expr* e, const Var* self) {
 
 void Parser::parse_lazy_for_eval(Func* f) {
     if (f->body || in_lazy_.contains(f)) return;
+#if FTLC_CUDA
+    if (sfinae_fail_ && soft_depth > 0) bail();
+#endif
     in_lazy_.insert(f);
     lazy_busy_.push_back({f, f->ty->base, nullptr});
     parse_lazy(f);

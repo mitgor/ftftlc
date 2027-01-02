@@ -98,6 +98,10 @@ AliasInfo::AliasInfo(const Module& m, Function& f, bool lazy_args) : lazy_args_(
                             own_class(i, result_class);
                         } else if (usize(i->imm) < f.restrict_params.size() && f.restrict_params[i->imm]) {
                             own_class(i, new_class(1));
+#if FTLC_CUDA
+                        } else if (f.kernel && f.kernel->params[static_cast<usize>(i->imm)].by_ref) [[unlikely]] {
+                            own_class(i, new_class(1));
+#endif
                         }
                         break;
                     case Op::GlobalAddr:
@@ -122,7 +126,13 @@ AliasInfo::AliasInfo(const Module& m, Function& f, bool lazy_args) : lazy_args_(
                     case Op::Sub:
                         if (!pdiff.empty() && pdiff[i->id]) break;
                         if (cls[i->ops[1]->id] == unknown_class) {
+#if FTLC_CUDA
+                            const bool count = i->ops[1]->is_const()
+                                || (!i->int_addr && (!machine.never_traps || is_count(i->ops[1])));
+                            if (count) c = join_class(i, cls[i->ops[0]->id]);
+#else
                             if (!i->int_addr || i->ops[1]->is_const()) c = join_class(i, cls[i->ops[0]->id]);
+#endif
                         } else {
                             if (pdiff.empty()) pdiff.assign(n, 0);
                             pdiff[i->id] = 1;
@@ -244,6 +254,9 @@ AliasInfo::AliasInfo(const Module& m, Function& f, bool lazy_args) : lazy_args_(
     for (Inst* i : phis)
         for (Inst* o : i->ops)
             if (i32 oc = cls[o->id]; oc != unknown_class && oc != cls[i->id]) escapes_[oc] = 1;
+#if FTLC_CUDA
+    if (Cuda::device()) [[unlikely]] find_unchanged(m);
+#endif
 }
 
 [[gnu::noinline]] static bool rebases(const Inst* i) {
@@ -417,6 +430,24 @@ struct WriteSummaries {
     void scan(usize begin, usize end);
     void solve();
 };
+bool has_endless_loop(const Function& f) {
+    i32 n = 0;
+    for (const Block* b : f.blocks) n = max(n, b->id + 1);
+    Vec<u8> leaves(usize(n), 0);
+    Vec<const Block*> work;
+    auto reach = [&](const Block* b) {
+        if (!leaves[b->id]) leaves[b->id] = 1, work.push_back(b);
+    };
+    for (const Block* b : f.blocks)
+        if (b->succs.empty()) reach(b);
+    while (!work.empty()) {
+        const Block* b = work.back();
+        work.pop_back();
+        for (const Block* p : b->preds) reach(p);
+    }
+    return any_of(f.blocks, [&](const Block* b) { return !leaves[b->id]; });
+}
+
 void WriteSummaries::scan(usize begin, usize end) {
     Vec<Site>& sites = sites_of[begin / chunk];
     Vec<Arg>& args = args_of[begin / chunk];
@@ -478,6 +509,7 @@ void WriteSummaries::scan(usize begin, usize end) {
             if (other && !hoist_candidates) break;
         }
         f->writes_other = other;
+        f->may_hang = f->loops && has_endless_loop(*f);
         if (!other) f->written_params = w;
         own[fi].sites = u32(sites.size()) - own[fi].first_site;
         if (hoist_candidates) {
@@ -499,6 +531,7 @@ void WriteSummaries::solve() {
             Function* f = m.funcs[fi];
             u64 w = f->written_params;
             bool other = false;
+            bool hangs = f->may_hang;
             const Vec<Arg>& args = args_of[fi / chunk];
             for (u32 si = own[fi].first_site, se = si + own[fi].sites; si < se && !other; ++si) {
                 const Site& st = sites_of[fi / chunk][si];
@@ -506,6 +539,7 @@ void WriteSummaries::solve() {
                     other = true;
                     break;
                 }
+                hangs |= st.g->may_hang;
                 if (!st.g->written_params) continue;
                 for (u32 a = st.first; a < st.first + st.count; ++a) {
                     if (!(st.g->written_params >> args[a].k & 1)) continue;
@@ -516,6 +550,7 @@ void WriteSummaries::solve() {
                     w |= u64{1} << args[a].p;
                 }
             }
+            if (hangs != f->may_hang) f->may_hang = hangs, changed = true;
             if (other) {
                 f->writes_other = true, changed = true;
             } else if (w != f->written_params) {
@@ -760,6 +795,9 @@ void MemoryWrites::add_one(const AliasInfo& ai, const Inst* i) {
 }
 
 bool MemoryWrites::clobbers_load(const AliasInfo& ai, const Inst* load) const {
+#if FTLC_CUDA
+    if (ai.frozen(ai.class_of(load->ops[0]))) [[unlikely]] return false;
+#endif
     if (rest && !many_owners) {
         const Inst* b = load->ops[0];
         while (b->op == Op::Add && b->ty == Ty::I64 && b->ops[1]->is_const()) b = b->ops[0];

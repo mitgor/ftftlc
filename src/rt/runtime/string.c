@@ -3,7 +3,11 @@
 
 long __ftl_str_usable(char* p) {
   long hc = __ftl_hl_class(p);
+//@cuda
+  return hc ? hc << 4 : *(long*)(p - 16) & 0xfffffffffff0L;
+//@else
   return hc ? hc << 4 : *(long*)(p - 16) & 0xffffffffffffL;
+//@end-cuda
 }
 int __builtin_is_constant_evaluated(void);
 static inline long __ftl_str_usable_for(char* p, long c) {
@@ -270,12 +274,18 @@ void __ftl_str_shrink(struct __ftl_string* s) {
 const char* __ftl_str_cstr(struct __ftl_string* s) { return __ftl_sdata(s); }
 long __ftl_mismatch_words(const char* x, const char* y, long n);
 long __ftl_mismatch(const char* x, const char* y, long n) {
-  if ((__builtin_ftl_isa() & 256) && n >= 32) return __ftl_mismatch32(x, y, n);
+  if (__FTL_WIDE_MEM && n >= 32) return __ftl_mismatch32(x, y, n);
   return __ftl_mismatch_words(x, y, n);
 }
 long __ftl_mismatch_words(const char* x, const char* y, long n) {
   long i = 0;
   unsigned long d;
+//@cuda
+  if (__builtin_ftl_device() && (((unsigned long)x | (unsigned long)y | (unsigned long)n) & 7)) {
+    while (i < n && x[i] == y[i]) i++;
+    return i;
+  }
+//@end-cuda
   for (; i + 8 <= n; i += 8) {
     d = *(const unsigned long*)(x + i) ^ *(const unsigned long*)(y + i);
     if (d) return i + (__builtin_ctzll(d) >> 3);
@@ -300,12 +310,12 @@ int __ftl_len_diff(long d) { return d > 2147483647L ? 2147483647 : d < -21474836
 __attribute__((noinline)) int __ftl_cmp_bytes_long(const char* ap, long an, const char* p, long n) {
   long m = an < n ? an : n;
   long k = __ftl_mismatch(ap, p, m);
-  if (k < m) return (int)(unsigned char)ap[k] - (int)(unsigned char)p[k];
+  if (k < m) return __FTL_CMP_RESULT((unsigned char)ap[k], (unsigned char)p[k], k, m);
   return __ftl_len_diff(an - n);
 }
 inline int __ftl_cmp_bytes(const char* ap, long an, const char* p, long n) {
   long m = an < n ? an : n;
-  if ((__builtin_ftl_isa() & 256) && m >= 32) return __ftl_cmp_bytes_long(ap, an, p, n);
+  if (__FTL_WIDE_MEM && m >= 32) return __ftl_cmp_bytes_long(ap, an, p, n);
   long k = __ftl_mismatch_words(ap, p, m);
   if (k < m) return __FTL_CMP_RESULT((unsigned char)ap[k], (unsigned char)p[k], k, m);
   return __ftl_len_diff(an - n);
@@ -336,7 +346,7 @@ int __ftl_str_cmp(struct __ftl_string* a, struct __ftl_string* b) {
   if (d) {
     k = __builtin_ctzll(d) >> 3;
     if (k < m) return __FTL_CMP_RESULT(x[k], y[k], k, m);
-  } else if ((__builtin_ftl_isa() & 256) && m >= 40) {
+  } else if (__FTL_WIDE_MEM && m >= 40) {
     return __ftl_cmp_bytes_long((const char*)x + 8, an - 8, (const char*)y + 8, bn - 8);
   } else if (m > 8) {
     long i = 8;
@@ -371,12 +381,21 @@ int __ftl_str_lt(struct __ftl_string* a, struct __ftl_string* b) {
 }
 int __ftl_str_cmp_cstr(struct __ftl_string* a, const char* p) { return __ftl_str_cmp_raw(a, p, strlen(p)); }
 __attribute__((noinline)) int __ftl_memeq_long(const char* x, const char* y, long n) {
+//@cuda
+  if (__builtin_ftl_device()) return !memcmp(x, y, (unsigned long)n);
+//@end-cuda
+#if defined(__aarch64__)
+  if (n >= 48) return __ftl_mismatch32(x, y, n) == n;
+#endif
   long i = 0;
   for (; i + 8 <= n; i += 8)
     if (*(const long*)(x + i) != *(const long*)(y + i)) return 0;
   return i == n || *(const long*)(x + n - 8) == *(const long*)(y + n - 8);
 }
 int __ftl_memeq(const char* x, const char* y, long n) {
+//@cuda
+  if (__builtin_ftl_device()) return !memcmp(x, y, (unsigned long)n);
+//@end-cuda
   if (n >= 8) return __ftl_memeq_long(x, y, n);
   if (n >= 4) return ((*(const unsigned*)x ^ *(const unsigned*)y) | (*(const unsigned*)(x + n - 4) ^ *(const unsigned*)(y + n - 4))) == 0;
   for (long i = 0; i < n; i++)
@@ -389,7 +408,7 @@ __attribute__((noinline)) int __ftl_str_eq_heap(struct __ftl_string* a, struct _
   const char* x = __ftl_sdata(a);
   const char* y = __ftl_sdata(b);
   if (n <= 16) return __ftl_mismatch16(x, y, n) == n;
-  if ((__builtin_ftl_isa() & 256) && n >= 32) return __ftl_memeq32(x, y, n);
+  if (__FTL_WIDE_MEM && n >= 32) return __ftl_memeq32(x, y, n);
   return __ftl_memeq(x, y, n);
 }
 int __ftl_str_eq(struct __ftl_string* a, struct __ftl_string* b) {
@@ -537,6 +556,9 @@ long __ftl_index_of(const char* h, long from, long n, int ch) {
   return r ? r - h : -1;
 }
 int __ftl_memeq_mid(const char* x, const char* y, long k) {
+//@cuda
+  if (__builtin_ftl_device()) return !memcmp(x, y, (unsigned long)k);
+//@end-cuda
   if (k > 8) return __ftl_memeq_long(x, y, k);
   if (k >= 4) return *(const unsigned*)x == *(const unsigned*)y && *(const unsigned*)(x + k - 4) == *(const unsigned*)(y + k - 4);
   if (k >= 2) return *(const unsigned short*)x == *(const unsigned short*)y && *(const unsigned short*)(x + k - 2) == *(const unsigned short*)(y + k - 2);

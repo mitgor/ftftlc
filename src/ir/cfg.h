@@ -78,6 +78,9 @@ struct UseLists {
         return {list.data() + start[id], list.data() + start[id + 1]};
     }
 };
+#if FTLC_CUDA
+bool needs_address(const Function& f, const UseLists& uses, const Inst* object);
+#endif
 [[nodiscard]] bool has_cycle(const Function& f, bool unreached_too = false);
 void compute_rpo(Function& f);
 void compute_dominators(Function& f);
@@ -155,7 +158,7 @@ inline void number_blocks(Function& f) {
 [[nodiscard]] bool is_back_edge(const Block* h, const Block* p);
 void loop_entries(const Block* h, Vec<Block*>& latches, Vec<Block*>& outside);
 [[nodiscard]] inline bool may_not_return(const Inst* i) {
-    return i->op == Op::Call && (!i->callee || i->callee->writes_other || i->callee->written_params != 0);
+    return i->op == Op::Call && (!i->callee || i->callee->may_hang || i->callee->writes_other || i->callee->written_params != 0);
 }
 [[nodiscard]] inline bool writes_unknown_memory(const Inst* i) {
     switch (i->op) {
@@ -225,6 +228,9 @@ inline void split_loop_count(const Function& f, Block* guard, Block* wide, Block
     if (f.profiled) profile_split_loop_count(f, guard, wide, after, rest, factor);
 }
 Block* split_edge(Function& f, Block* b, usize k);
+#if FTLC_CUDA
+Block* split_edge(Function& f, Block* from, Block* to);
+#endif
 void split_critical_edges(Function& f);
 void repair_counts(Function& f);
 void compact_ids(Function& f);

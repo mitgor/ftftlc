@@ -46,6 +46,11 @@ class AliasInfo {
     }
     [[nodiscard]] bool is_local_class(i32 c) const { return c != unknown_class && local_[c] == 1; }
     [[nodiscard]] bool is_result_class(i32 c) const { return c != unknown_class && local_[c] == 2; }
+#if FTLC_CUDA
+    [[nodiscard]] bool frozen(i32 c) const {
+        return static_cast<usize>(c) < frozen_.size() && frozen_[static_cast<usize>(c)];
+    }
+#endif
     [[nodiscard]] static u64 class_bit(i32 c) { return u64{1} << (1 + (c - 1) % 62); }
     static constexpr u64 vec_buffer_bit = u64{1} << 63;
     [[nodiscard]] u64 roots_of(const Inst* addr) const {
@@ -59,7 +64,10 @@ class AliasInfo {
     }
     [[nodiscard]] bool disjoint(const Inst* a, const Inst* b) const {
         i32 ca = class_of(a), cb = class_of(b);
-        return ca != unknown_class && cb != unknown_class ? ca != cb : disjoint_roots(a, b);
+        if (ca != unknown_class && cb != unknown_class) return ca != cb;
+        auto passed = [&](const Inst* x) { return base_offset(x).base->op == Op::Arg || arg_based(x); };
+        if (target_has_neon && ((is_local_class(ca) && passed(b)) || (is_local_class(cb) && passed(a)))) return true;
+        return disjoint_roots(a, b);
     }
     [[nodiscard]] const Inst* buffer_owner(const Inst* a) const {
         for (int k = 0; k < 8; ++k) {
@@ -110,6 +118,12 @@ class AliasInfo {
     Vec<i64> class_stride_;
     mutable Vec<u8> arg_based_;
     Vec<u8> local_;
+#if FTLC_CUDA
+    Vec<u8> frozen_;
+    void find_unchanged(const Module& m);
+    void find_frozen();
+    void hide_shared(const Module& m);
+#endif
     void compute_roots() const;
     void compute_arg_based() const;
     mutable Vec<Inst*> combos_;

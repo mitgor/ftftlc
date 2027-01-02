@@ -438,7 +438,11 @@ bool fold_dominated_branches(Function& f, bool null_facts, bool* signs) {
                 return c->op == Op::Ne;
         }
         if ((c->op == Op::Eq || c->op == Op::Ne) && c->ops.size() == 2 && c->ops[1]->is_const(0)
+#if FTLC_CUDA
+            && c->ops[0]->op == Op::Add && c->ops[0]->ty == Ty::I64 && c->ops[0]->inbounds)
+#else
             && c->ops[0]->op == Op::Add && c->ops[0]->inbounds)
+#endif
             for (const Inst* x : c->ops[0]->ops)
                 if (!x->is_const() && x->op != Op::Add && x->op != Op::Sub && known_nonzero(x)) return c->op == Op::Ne;
         if (facts.empty() || !int_compare(c)) return -1;
@@ -451,6 +455,10 @@ bool fold_dominated_branches(Function& f, bool null_facts, bool* signs) {
     auto non_negative = [&](const Inst* x) {
         if (facts.empty()) return false;
         if (range_value(x, Op::Sge, 0) == 1) return true;
+        if (x->op == Op::Add && x->ops[1]->is_const() && !x->ops[0]->is_const() && (x->nsw || x->ops[1]->imm < 0)) {
+            i64 c = x->ops[1]->imm;
+            return c != (x->ty == Ty::I64 ? INT64_MIN : INT32_MIN) && range_value(x->ops[0], Op::Sge, -c) == 1;
+        }
         return x->op == Op::Sub && x->nsw && pair_value(Op::Sle, x->ops[1], x->ops[0]) == 1;
     };
     auto value_of = [&](const Inst* c) -> int {
@@ -990,9 +998,20 @@ bool sink_into_arms(Function& f) {
     bool any = false;
     for (Block* b : f.blocks)
         if (b->succs.size() >= 2)
-            for (Inst* i : b->insts)
-                if (movable(i)) slot[i->id] = ++m, any |= costly(i->op);
-    if (!any) return false;
+            for (usize k = b->insts.size(); k-- > 0;) {
+                const Inst* i = b->insts[k];
+                bool moves = movable(i);
+                any |= moves && costly(i->op);
+                if (moves && !slot[i->id]) {
+                    slot[i->id] = ++m;
+                } else {
+                    slot[i->id] = 0;
+                    if (i->op != Op::Phi)
+                        for (const Inst* o : i->ops)
+                            if (o->block == b) slot[o->id] = 1;
+                }
+            }
+    if (!any || !m) return false;
     compute_rpo(f);
     compute_dominators(f);
     Vec<u32> at(m + 2, 0);
@@ -1099,7 +1118,8 @@ void sink_increments(Function& f) {
             }
             usize last = k, folded = k, j = k + 1;
             const Inst* addr = nullptr;
-            for (; j + 1 < v.size(); ++j) {
+            usize until = x->op == Op::Phi ? v.size() : min(v.size(), k + 2048);
+            for (; j + 1 < until; ++j) {
                 Inst* u = v[j];
                 if (contains(u->ops, a)) break;
                 if (contains(u->ops, x)) {
@@ -1111,6 +1131,7 @@ void sink_increments(Function& f) {
                     last = j;
                 }
             }
+            if (j + 1 >= until && until < v.size()) continue;
             if (folded < j && folded + 1 < v.size()) last = max(last, folded);
             if (last == k && x->op == Op::Phi && x->block == b && v.size() >= 3 && k + 2 < v.size()
                 && is_compare(v[v.size() - 2]->op) && v.back()->op == Op::CondBr && v.back()->ops[0] == v[v.size() - 2]
@@ -1420,9 +1441,38 @@ struct ThreeWay {
         g = s->ops[0], l = s->ops[1];
         return true;
     }
+    static bool of_float(const Inst* s, Inst*& a, Inst*& b) {
+        if (s->op != Op::Sub || s->ty != Ty::I32) return false;
+        const Inst *d = s->ops[0], *m = s->ops[1];
+        if (d->op != Op::Sub || m->op != Op::Mul || !m->ops[1]->is_const(3) || d->ops[0]->op != Op::Shl
+            || !d->ops[0]->ops[1]->is_const(1) || d->ops[0]->ops[0]->op != Op::FNe)
+            return false;
+        const Inst* ne = d->ops[0]->ops[0];
+        auto is = [](const Inst* c, Op o, Op swapped, const Inst* x, const Inst* y) {
+            return (c->op == o && c->ops[0] == x && c->ops[1] == y) || (c->op == swapped && c->ops[0] == y && c->ops[1] == x);
+        };
+        for (int k = 0; k < 2; ++k) {
+            a = ne->ops[k], b = ne->ops[1 - k];
+            if (is(d->ops[1], Op::FGt, Op::FLt, a, b) && is(m->ops[0], Op::FLt, Op::FGt, a, b)) return true;
+        }
+        return false;
+    }
+    static Inst* fold_float(Function& f, Inst* s, Inst* a, Inst* b, Op op, i64 k) {
+        int mask = 0;
+        for (int v = -1; v <= 2; ++v) mask |= int(eval_compare(op, v, k, false)) << (v + 1);
+        if (mask == 0 || mask == 15) return IRBuilder(f).entry_const(Ty::I32, mask == 15);
+        static constexpr Pair<int, Op> sets[] = {{1, Op::FLt}, {2, Op::FEq}, {4, Op::FGt}, {3, Op::FLe}, {6, Op::FGe}, {13, Op::FNe}};
+        IRBuilder ib = IRBuilder(f).at_index(s->block, s->block->index_of(s) + 1);
+        for (auto [set, cmp] : sets) {
+            if (mask == set) return ib.make(cmp, Ty::I32, {a, b});
+            if (mask == (15 ^ set)) return ib.make(Op::Eq, Ty::I32, {ib.make(cmp, Ty::I32, {a, b}), ib.constant(Ty::I32, 0)});
+        }
+        return nullptr;
+    }
     static Inst* fold(Function& f, Inst* s, Op op, i64 k) {
         Inst *g, *l;
         if (s->is_const()) return IRBuilder(f).entry_const(Ty::I32, eval_compare(op, s->imm, k, false));
+        if (of_float(s, g, l)) return fold_float(f, s, g, l, op, k);
         if (!of(s, g, l)) return nullptr;
         int mask = 0;
         for (int v = -1; v <= 1; ++v) mask |= int(eval_compare(op, v, k, false)) << (v + 1);
@@ -1439,15 +1489,17 @@ struct ThreeWay {
 }
 
 bool fold_three_way_compares(Function& f) {
-    Vec<u32> uses, tests;
+    Vec<u32> uses, tests, joins;
     Replacer rep(f);
     bool changed = false;
     auto count = [&] {
         count_operand_uses(f, uses);
         tests.assign(usize(f.next_id), 0);
+        joins.assign(usize(f.next_id), 0);
         for (Inst* i : insts_of(f))
-            if ((is_int_compare(i->op) && i->ops[1]->is_const()) || (i->op == Op::Phi && uses[i->id] == 1))
-                for (Inst* o : i->ops) ++tests[o->id];
+            if (is_int_compare(i->op) && i->ops[1]->is_const()) ++tests[i->ops[0]->id];
+            else if (i->op == Op::Phi && uses[i->id] == 1)
+                for (Inst* o : i->ops) ++joins[o->id];
     };
     for (usize bi = 0; bi < f.blocks.size(); ++bi)
         for (usize k = 0; k < f.blocks[bi]->insts.size(); ++k) {
@@ -1456,9 +1508,9 @@ bool fold_three_way_compares(Function& f) {
             Inst* x = c->ops[0];
             Inst *g, *l;
             Inst* r = nullptr;
-            if (ThreeWay::of(x, g, l)) {
+            if (bool ints = ThreeWay::of(x, g, l); ints || ThreeWay::of_float(x, g, l)) {
                 if (uses.empty()) count();
-                if (usize(x->id) >= uses.size() || tests[x->id] != uses[x->id]) continue;
+                if (usize(x->id) >= uses.size() || tests[x->id] + (ints ? joins[x->id] : 0) != uses[x->id]) continue;
                 r = ThreeWay::fold(f, x, c->op, c->ops[1]->imm);
             } else if (x->op == Op::Phi) {
                 bool all = true, some = false;
