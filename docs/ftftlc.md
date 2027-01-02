@@ -2,7 +2,7 @@
 
 ## Release downloads
 
-[FTFTLC 0.4.0](https://github.com/mitgor/ftftlc/releases/tag/v0.4.0) includes four host archives. Match the archive to the computer that runs the compiler. Compare its SHA-256 with the published `SHA256SUMS` before extracting it. Each package includes a native driver and a separate exporter. The drivers retain the upstream-based build identifier `0.5.9-ftftlc.4`.
+[FTFTLC 0.5.0](https://github.com/mitgor/ftftlc/releases/tag/v0.5.0) includes four host archives. Match the archive to the computer that runs the compiler. Compare its SHA-256 with the published `SHA256SUMS` before extracting it. Each package includes a native driver and a separate exporter. The drivers retain the upstream-based build identifier `0.6.2-ftftlc.1`.
 
 ## Upstream integration
 
@@ -21,7 +21,7 @@ The ARM64 backend uses a separate encoding bit for FTFTLC operations. This keeps
 
 After building on macOS or Linux, run `sh study/upstream/check.sh` for the [language and library tests](../study/upstream/release.cpp) and [vector checks](../study/upstream/lanes.c). On Windows compile and run those same files with `build/ftftlc.exe -O3`. On macOS the script also checks for dot products and floating-point conversions in the same executable and reruns the test with dot products disabled.
 
-The [published benchmarks](../study/windows/results/summary.md) record earlier compilers. Use the linked commits to reproduce those measurements, including the historical 0.5.9 Windows benchmark bootstrap. For new source builds use the commands below.
+The [0.5.0 benchmarks](../study/release05/results.md) compare the release with FTLC 0.6.2, Clang and GCC on three hosts. The [previous benchmarks](../study/windows/results/summary.md) record earlier compilers. Use the linked commits to reproduce those measurements, including the historical 0.5.9 Windows benchmark bootstrap. For new source builds use the commands below.
 
 ## Building on each host
 
@@ -56,6 +56,8 @@ Build the [Pi 5 driver](../study/rpi5/README.md) with `sh build.sh --rpi5` on an
 The [original Windows byte-loop optimizations](https://github.com/mitgor/ftftlc/blob/v0.3.0/study/windows/packed.md) ship in 0.3.0. At `-O3`, eligible loops use AVX2 for paired derivatives, signed byte dot products and absolute differences. The compiler can also group translated polynomial updates in fours and expand constant bitmap tests to byte lookups. A guarded path packs one- or three-byte output sequences into a table when the source and destination ranges are disjoint. For 32-byte signed dot products the Windows executable checks for AVX-VNNI at startup and selects a `VPDPBUSD` loop when available. On CPUs with both AVX-VNNI and AVX-512 VNNI, the compiler can process eight blocks per trip when the OS saves the full vector state. Use `-mno-avx512f` to omit this wider path or `-mno-avxvnni` to keep only the AVX2 path. All three handle signed inputs down to −128. The [Q8 comparison](../study/windows/results/summary.md#windows-q8-instruction-sets) measures all three paths on the same CPU.
 
 Release 0.4.0 includes the [newer Windows x64 byte loops](../study/windows/packed.md). On CPUs with the wider dot product path, the compiler loads the signed-dot correction and lane order once per guarded loop. It can widen 32 adjacent pixel differences together and load the interleave indices directly with RIP-relative addressing. A 64-byte expansion loop also requires AVX-512 VBMI, VBMI2 and POPCNT. Its 448-byte table supplies the classification, digits, prefix and packing controls. Masked stores write exactly the selected output bytes. A full final vector can bypass scalar cleanup when only the final output cursor is live. Use `-mno-avx512f` to skip all three wide paths or `-mno-avx512vbmi2` to disable byte compression alone. The [Zen 5 comparison](../study/windows/results/summary.md#windows-zen-5-comparison) shows the default and forced AVX2 paths side by side.
+
+The [0.5.0 x64 descent fix](../study/release05/README.md#windows-heapsort) keeps upstream prefetch hints on large trees and restores the branch path at 2,304 nodes or fewer.
 
 The [Windows x64 blend](../study/windows/blend.md#alpha-compositing) processes 128 pixels per trip on the guarded AVX-512BW path, then 16 pixels at a time. The compiler centers the channels at load time and obtains the two sets of alpha weights directly from the foreground. AVX2 handles groups of eight and four, leaving at most three pixels for scalar cleanup. All three vector widths use saturating packing to set alpha to 255. In-place and backward writes are safe. The smallest positive distance from either input to the output limits the vector width. A gap of 16–31 bytes permits four pixels at a time, 32–63 bytes permits eight, and 64 bytes or more permits sixteen on a supported CPU. Closer forward overlaps retain scalar order.
 
@@ -99,7 +101,7 @@ For eligible linear probes, [grouped lookup](../study/apple_adaptive/README.md#k
 
 The [standard native suite](../benchmarks/README.md#standard-native-suite) includes 15 workloads. On macOS, run `sh benchmarks/run.sh --native --smoke` to validate the build or omit `--smoke` to measure it. The [P-core study](../benchmarks/apple/q8-full-stream/merged/results.md) reports core placement, time, cycles and instructions for every workload.
 
-The 0.4.0 packages passed native smoke tests on macOS ARM64, Windows x64, Linux x64 and Linux ARM64. The exporter emitted LLVM IR for each listed target on each host. The current [native measurements](../study/windows/results/summary.md) cover Windows x64 and Apple Silicon. The [inherited build notes](build.md) describe their target conventions. Inherited examples use the original compiler name and original release assets.
+The 0.5.0 packages passed native smoke tests on macOS ARM64, Windows x64, Linux x64 and Linux ARM64. The exporter emitted LLVM IR for each listed target on each host. The [release measurements](../study/release05/README.md) cover Windows x64, Apple Silicon and Raspberry Pi 5. The [inherited build notes](build.md) describe their target conventions. Inherited examples use the original compiler name and original release assets.
 
 ## Experimental ILP32 exporter
 

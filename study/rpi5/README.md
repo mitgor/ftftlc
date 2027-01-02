@@ -1,8 +1,10 @@
 # Raspberry Pi 5 on 64-bit Linux
 
+See the [0.5.0 results](../release05/results.md) for all 15 workloads against upstream FTLC 0.6.2, Clang and GCC. The studies below preserve their original versions and inputs.
+
 The [BCM2712](https://www.raspberrypi.com/products/raspberry-pi-5/) has four Cortex-A76 cores, 512 KiB of L2 per core and a shared 2 MiB L3. This port builds Linux user programs. It uses the existing little-endian AArch64 Linux ABI and runtime, including unsigned plain `char`, static ELF or `-pie`, and the page size supplied by the kernel. The [ARM64 Linux limitations](../../docs/targets/a64-linux.md) still apply, including limited inline assembly and no `<arm_neon.h>`.
 
-The [0.3.0 release](https://github.com/mitgor/ftftlc/releases/tag/v0.3.0) includes `ftftlc-rpi5` for macOS ARM64, Linux ARM64 and Linux x64. Pick the archive for the computer running the compiler. On the board, unpack the Linux ARM64 archive and run `./ftftlc-rpi5 -O3 hello.c -o hello` followed by `./hello`. The [latest board measurements](results/latest/summary.md) cover the updated compiler after 0.3.0. The [pre-release measurements](results/blocks/summary.md) remain available.
+The [0.3.0 release](https://github.com/mitgor/ftftlc/releases/tag/v0.3.0) includes `ftftlc-rpi5` for macOS ARM64, Linux ARM64 and Linux x64. Pick the archive for the computer running the compiler. On the board, unpack the Linux ARM64 archive and run `./ftftlc-rpi5 -O3 hello.c -o hello` followed by `./hello`. The [earlier board measurements](results/latest/summary.md) cover the updated compiler after 0.3.0. The [pre-release measurements](results/blocks/summary.md) remain available.
 
 ## Offline ADS-B studies
 
