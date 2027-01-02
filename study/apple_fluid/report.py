@@ -11,6 +11,9 @@ import xml.etree.ElementTree as ET
 
 HERE = Path(__file__).resolve().parent
 STUDY = HERE.parent
+cell_study = "--cells" in sys.argv
+if cell_study:
+    HERE = STUDY / "apple_cells"
 sys.path.insert(0, str(STUDY))
 from cpu.metrics import collect, labels, summarize
 from native_chart import chart
@@ -49,7 +52,7 @@ def delta(x, base):
 def extra(record, task):
     r = summarize(task, record)
     samples = record["samples"]
-    if task == "fluid":
+    if task == "fluid" or "accepted" in samples[0]:
         assert all(
             x["attempted"] >= x["accepted"] > 0 and x["p_instructions"] >= 0.99 * x["instructions"]
             for x in samples
@@ -129,7 +132,7 @@ def lzma_chart(results):
 
 
 apple = read("apple.json")
-previous = read("../apple_fir/apple.json")
+previous = read("../apple_fluid/apple.json" if cell_study else "../apple_fir/apple.json")
 aux = read("control.json")
 for key in ("profile", "cpu", "sources", "workers"):
     assert apple[key] == previous[key], key
@@ -137,7 +140,7 @@ for cc in labels[2:]:
     assert apple["compilers"][cc] == previous["compilers"][cc]
 data = collect("apple", apple)
 names = {
-    "previous": "Previous locked",
+    "previous": "PR #41 locked" if cell_study else "Previous locked",
     "default": "FTFTLC default",
     "ftftlc": "FTFTLC locked",
     "ftlc": "FTLC 0.6.2",
@@ -157,7 +160,10 @@ assert aux["inputs"] == dict(
     ),
 )
 for p in ("worker.c", "generate.cpp"):
-    assert aux["sources"]["study/apple_fluid/" + p] == sha256((HERE / p).read_bytes()).hexdigest()
+    assert (
+        aux["sources"]["study/apple_fluid/" + p]
+        == sha256((STUDY / "apple_fluid" / p).read_bytes()).hexdigest()
+    )
 assert aux["workers"].keys() == names.keys() == aux["compilers"].keys()
 for cc in labels:
     assert aux["compilers"][cc] == apple["compilers"][cc]
@@ -170,6 +176,10 @@ for h in (
     aux["workers"]["ftftlc"],
 ):
     assert "# Worker SHA-256 " + h in asm
+if cell_study:
+    assert apple["compilers"]["ftftlc"]["version"].startswith("ftftlc 0.6.2-ftftlc.2 ")
+    assert aux["sources"] == read("../apple_fluid/control.json")["sources"]
+    assert "fdiv.4s" in asm and "adc " in asm and "subs " in asm
 controls = {}
 for task in ("fluid", "encode", "decode"):
     row = aux["results"][task]
@@ -203,10 +213,23 @@ writer.writerow(
         "performance_pct",
     ]
 )
-for suite, records in [("standard", data), ("controls", controls)]:
+suites = [("standard", data, apple), ("controls", controls, aux)]
+if cell_study:
+    pair = read("paired.json")
+    assert pair["inputs"] == aux["inputs"]
+    locked = ("previous", "ftftlc")
+    assert pair["workers"] == {c: aux["workers"][c] for c in locked}
+    assert set(pair["results"]) == {"encode", "decode"}
+    filtered = {}
+    for task, row in pair["results"].items():
+        assert set(row) == set(locked)
+        assert all("accepted" in x for r in row.values() for x in r["samples"])
+        filtered[task] = {c: extra(r, task) for c, r in row.items()}
+    suites.append(("paired", filtered, pair))
+for suite, records, source in suites:
     for task, row in records.items():
         for cc, r in row.items():
-            raw = (apple if suite == "standard" else aux)["results"][task][cc]
+            raw = source["results"][task][cc]
             perf = extra(raw, task)["performance_pct"]
             writer.writerow(
                 [
@@ -328,6 +351,24 @@ lines += [
     "",
     "Throughput uses uncompressed bytes for both operations. The SDK runs retain all core placements. Neither operation enters the suite averages.",
 ]
+if cell_study:
+    lines += table(
+        "Paired 7-Zip check on performance cores",
+        ["Operation", "Build", "CPU ms", "MAD", "Cycles", "Instructions", "Accepted batches"],
+    )
+    for task, row in filtered.items():
+        for c in locked:
+            r = row[c]
+            samples = pair["results"][task][c]["samples"]
+            accepted = sum(x["accepted"] for x in samples)
+            attempted = sum(x["attempted"] for x in samples)
+            lines.append(
+                f'| {task} | {names[c]} | {r["cpu_us"]/1000:.3f} | {r["cpu_mad_pct"]:.2f}% | {r["cycle_units"]:,.0f} | {r["instructions"]:,.0f} | {accepted}/{attempted} |'
+            )
+    lines += [
+        "",
+        "This [additional run](paired.json) uses the same SDK binaries and inputs. Only the two locked workers ran together. Each accepted batch retired at least 99% of instructions on performance cores.",
+    ]
 save("results.md", "\n".join(lines) + "\n")
 print(
     "\n".join(

@@ -296,10 +296,166 @@ struct Builder {
     }
 };
 
+#ifdef FTL_ARCH_A64
+// Group independent cells across columns. Keep one cell per lane and
+// replay the scalar scatter addresses in their original program order.
+struct Cells {
+    Region& r;
+    IRBuilder ib;
+    ValueMap values{};
+    int fuel = 320;
+
+    Inst* zip(Inst* x, Inst* y, bool high, int size) {
+        Inst* v = ib.make(Op::VOp, Ty::V128, {x, y});
+        v->imm = neon_vop_misc(false, size, high ? 23 : 19);
+        return v;
+    }
+
+    Inst* splat(Inst* x) {
+        Inst* v = ib.make(Op::Splat, Ty::V128, {x});
+        v->mem = Ty::F32;
+        return v;
+    }
+
+    // Transpose four adjacent fields at a time with 32-bit and 64-bit
+    // ZIPs. A partial tile reads only the original scalar addresses.
+    void gather(Inst* base, i64 stride) {
+        usize k = 0;
+        for (; k + 4 <= r.loads.size(); k += 4) {
+            Inst* a[4];
+            for (int j = 0; j < 4; ++j) {
+                a[j] = ib.load(Ty::V128, Ty::V128, ib.offset(base, 4 * i64(k) + stride * j));
+                a[j]->set_align(1);
+            }
+            for (int j = 0; j < 2; ++j) {
+                Inst *x = zip(a[0], a[1], j, 2), *y = zip(a[2], a[3], j, 2);
+                for (int n = 0; n < 2; ++n)
+                    values.set(r.loads[k + 2 * j + n], zip(x, y, n, 3));
+            }
+        }
+        for (; k < r.loads.size(); ++k) {
+            Inst* a[4];
+            for (int j = 0; j < 4; ++j) {
+                Inst* x = ib.load(Ty::F32, Ty::F32, ib.offset(base, 4 * i64(k) + stride * j));
+                x->set_align(1);
+                a[j] = splat(x);
+                a[j]->imm = splat_low_any;
+            }
+            values.set(r.loads[k], zip(zip(a[0], a[1], false, 2), zip(a[2], a[3], false, 2), false, 3));
+        }
+    }
+
+    Inst* vector(Inst* x) {
+        if (--fuel < 0 || x->ty != Ty::F32) return nullptr;
+        for (auto [old, load] : r.reloads)
+            if (x == old) x = load;
+        if (Inst* v = values.find(x)) return v;
+        Inst* v;
+        if (x->op == Op::FConst) {
+            v = splat(x);
+        } else if (x->op == Op::FNeg) {
+            Inst* a = vector(x->ops[0]);
+            if (!a) return nullptr;
+            Inst* sign = ib.make(Op::FConst, Ty::F32);
+            sign->fimm = -0.0;
+            v = ib.make(Op::Xor, Ty::V128, {a, splat(sign)});
+            v->mem = Ty::I8;
+        } else {
+            if (x->op != Op::FAdd && x->op != Op::FSub && x->op != Op::FMul && x->op != Op::FDiv)
+                return nullptr;
+            Inst *a = vector(x->ops[0]), *b = vector(x->ops[1]);
+            if (!a || !b) return nullptr;
+            v = ib.make(x->op, Ty::V128, {a, b});
+            v->mem = Ty::F32;
+        }
+        values.set(x, v);
+        return v;
+    }
+};
+
+inline bool group_cells(Function& f, Region& r) {
+    Block* h = r.head;
+    if (h->in_handler || h->preds.size() != 2 || h->preds[1] != h ||
+        h->succs.size() != 2 || h->succs[0] != h || h->count_leading(Op::Phi) != 1 ||
+        h->insts.front() != r.iv || h->terminator()->op != Op::CondBr) return false;
+    Inst* cmp = h->terminator()->ops[0];
+    if (!rhs(cmp, Op::Slt, r.width) || cmp->ops[0] != r.iv->ops[1]) return false;
+    for (Block* b : f.blocks)
+        if (b != h)
+            for (Inst* v : b->insts)
+                for (Inst* op : v->ops)
+                    if (op->block == h) return false;
+    for (Inst* v : r.stores)
+        if (!contains(h->insts, v)) return false;
+    for (Inst* v : r.loads)
+        if (!contains(h->insts, v)) return false;
+    // The address of lane j must be the first address plus j strides.
+    // Region::planes excludes overlap with every destination in the row.
+    Inst* base = r.loads.front()->ops[0];
+    if (base->op != Op::Add || !rhs(base->ops[1], Op::Shl, 2)) return false;
+    Inst* scale = base->ops[1]->ops[0];
+    if (scale->op != Op::Mul || !scale->ops[1]->is_const() || scale->ops[1]->imm < 1 ||
+        scale->ops[1]->imm > 65536 || scale->ops[0]->op != Op::Add ||
+        scale->ops[0]->ops[1] != r.iv || scale->ops[0]->ops[0]->block == h || base->ops[0]->block == h)
+        return false;
+    Vec<Inst*> seq;
+    Cells c{r, IRBuilder(f).collect(h, seq)};
+    c.gather(base, scale->ops[1]->imm * 4);
+    Vec<Inst*> out;
+    for (Inst* st : r.stores) {
+        Inst* vec = c.vector(st->ops[1]);
+        if (!vec) return false;
+        out.push_back(vec);
+    }
+    // Duplicate only pure integer address expressions. Scatter one
+    // complete cell before the next, even when destinations coincide.
+    auto& ib = c.ib;
+    for (int j = 0; j < 4; ++j) {
+        ValueMap map;
+        map.set(r.iv, ib.offset(r.iv, j));
+        int budget = 512;
+        auto address = [&](auto& self, Inst* x) -> Inst* {
+            if (--budget < 0) return nullptr;
+            if (x->block != h || x->is_const()) return x;
+            if (Inst* found = map.find(x)) return found;
+            if (!is_pure(x->op) || x->op == Op::Phi || !is_int_ty(x->ty)) return nullptr;
+            Inst* y = clone_inst(f, x);
+            for (Inst* v : x->ops) {
+                Inst* z = self(self, v);
+                if (!z) return nullptr;
+                y->ops.push_back(z);
+            }
+            map.set(x, y);
+            return ib.put(y);
+        };
+        for (usize k = 0; k < out.size(); ++k) {
+            Inst* dest = address(address, r.stores[k]->ops[0]);
+            if (!dest) return false;
+            Inst* v = out[k];
+            if (j) {
+                v = ib.make(Op::VOp, Ty::V128, {v});
+                v->imm = neon_vop_dup_lane(2, j);
+            }
+            Inst* lane = ib.make(Op::VToInt, Ty::F32, {v});
+            lane->imm = i64(VToIntKind::LowF32);
+            ib.store(Ty::F32, dest, lane)->set_align(1);
+        }
+    }
+
+    Inst* next = ib.offset(r.iv, 4);
+    set_operand(r.iv, 1, next);
+    set_operand(h->terminator(), 0, ib.make(Op::Slt, Ty::I32, {next, cmp->ops[1]}));
+    for (Inst* st : r.stores) h->erase_inst(st);
+    h->insert_range(h->insts.size() - 1, seq.begin(), seq.end());
+    eliminate_dead_code(f);
+    return true;
+}
+#endif
+
 // A row's boundary tests are invariant across its cells. When all are
 // false, a second copy of the loop can skip the per-store selections.
 // Keep the original loop for the rows that need boundary handling.
-inline void interior_rows(const Module& m, Function& f, Block* h) {
+inline void interior_rows(const Module& m, Function& f, Block* h, bool grouped = false) {
     Block *pre = h->preds[0], *exit = h->succs[1];
     if (h->in_handler || exit->count_leading(Op::Phi)) return;
     for (Block* b : f.blocks)
@@ -348,6 +504,38 @@ inline void interior_rows(const Module& m, Function& f, Block* h) {
     f.cfg_changed();
     compute_rpo(f);
     compute_dominators(f);
+    eliminate_dead_code(f);
+    local_value_numbering(m, f);
+    hoist_loop_invariants(m, f);
+    eliminate_dead_code(f);
+
+    // For short, fixed rows, expose the column offsets as constants.
+    // Bound replication and leave the larger boundary path rolled.
+    if (!grouped || hot->count_leading(Op::Phi) != 1 || hot->preds.size() != 2 || hot->preds[1] != hot ||
+        hot->succs.size() != 2 || hot->succs[0] != hot || hot->succs[1] != exit ||
+        hot->terminator()->op != Op::CondBr) return;
+    Inst* iv = hot->insts.front();
+    Inst* test = hot->terminator()->ops[0];
+    if (iv->ty != Ty::I64 || !iv->ops[0]->is_const(0) || !rhs(iv->ops[1], Op::Add, 4) ||
+        iv->ops[1]->ops[0] != iv || test->op != Op::Slt || test->ops[0] != iv->ops[1] ||
+        !test->ops[1]->is_const()) return;
+    i64 width = test->ops[1]->imm;
+    if (width < 8 || width > 16 || width % 4 || hot->insts.size() * (width / 4) > 3500) return;
+    hot->take_last();
+    usize end = hot->insts.size();
+    ValueMap values;
+    for (i64 col = 4; col < width; col += 4) {
+        values.set(iv, IRBuilder(f, hot).constant(Ty::I64, col));
+        for (usize k = 1; k < end; ++k)
+            clone_mapped(f, hot->insts[k], hot, values);
+    }
+    remove_pred(hot, hot);
+    hot->succs = {exit};
+    IRBuilder(f, hot).make(Op::Br, Ty::None);
+    f.cfg_changed();
+    compute_rpo(f);
+    compute_dominators(f);
+    simplify(f);
     eliminate_dead_code(f);
     local_value_numbering(m, f);
     hoist_loop_invariants(m, f);
@@ -446,34 +634,39 @@ inline void lower(const Module& m, Function& f) {
             vectors[j] = gen.vector(p);
         }
         if (!vectors[0] || !vectors[1] || gen.packed < 10) continue;
-        // Keep both four-lane results independent. Joining just the shared
-        // subtraction on x64 costs a duplicate load, insert and extract.
-        // Materializing a nonuniform vector literal can take several MOVK
-        // instructions. Keep it outside the inner loop.
-        usize used = 0;
-        for (Inst* i : seq) {
-            if (i->op == Op::VConst)
-                h->preds[0]->insert_before_terminator(i);
-            else
-                seq[used++] = i;
-        }
-        h->insert_range(h->index_of(r.stores[0]), seq.begin(), seq.begin() + used);
-        for (int j = 0; j < 8; ++j) {
-            Inst* store = r.stores[first + j];
-            auto ib = IRBuilder(f).before(store);
-            Inst* v = vectors[j % 2];
-            if (j >= 2) {
-                v = ib.make(Op::VOp, Ty::V128, {v});
-                if constexpr (target_is_x64)
-                    v->imm = 0x70 | vop_unary | vop_has_imm | (i64(0x55 * (j / 2)) << vop_imm_shift);
+        // Try the cell-wise layout only after the pair matcher has
+        // established that there is enough packed work to amortize it.
+        bool across = target_os_macos && !rounding_math && r.width % 4 == 0 && r.loads.size() <= 12;
+        if (!across) {
+            // Keep both four-lane results independent. Joining just the shared
+            // subtraction on x64 costs a duplicate load, insert and extract.
+            // Materializing a nonuniform vector literal can take several MOVK
+            // instructions. Keep it outside the inner loop.
+            usize used = 0;
+            for (Inst* i : seq) {
+                if (i->op == Op::VConst)
+                    h->preds[0]->insert_before_terminator(i);
                 else
-                    v->imm = neon_vop_dup_lane(2, j / 2);
+                    seq[used++] = i;
             }
-            Inst* lane = ib.make(Op::VToInt, Ty::F32, {v});
-            lane->imm = i64(VToIntKind::LowF32);
-            set_operand(store, 1, lane);
+            h->insert_range(h->index_of(r.stores[0]), seq.begin(), seq.begin() + used);
+            for (int j = 0; j < 8; ++j) {
+                Inst* store = r.stores[first + j];
+                auto ib = IRBuilder(f).before(store);
+                Inst* v = vectors[j % 2];
+                if (j >= 2) {
+                    v = ib.make(Op::VOp, Ty::V128, {v});
+                    if constexpr (target_is_x64)
+                        v->imm = 0x70 | vop_unary | vop_has_imm | (i64(0x55 * (j / 2)) << vop_imm_shift);
+                    else
+                        v->imm = neon_vop_dup_lane(2, j / 2);
+                }
+                Inst* lane = ib.make(Op::VToInt, Ty::F32, {v});
+                lane->imm = i64(VToIntKind::LowF32);
+                set_operand(store, 1, lane);
+            }
+            eliminate_dead_code(f);
         }
-        eliminate_dead_code(f);
         if (a64_cortex_a76 || target_os_macos || target_is_x64) {
             // The address diamonds contain only pure operations. Give
             // if-conversion room to share the wrapped index arithmetic.
@@ -481,6 +674,11 @@ inline void lower(const Module& m, Function& f) {
                 b->terminator()->unpredictable = true;
             if_convert(f, true);
             simplify_cfg(f);
+            bool grouped = false;
+#ifdef FTL_ARCH_A64
+            // A failed grouping keeps the if-converted scalar loop intact.
+            if (across && contains(f.blocks, h)) grouped = group_cells(f, r);
+#endif
             simplify(f);
             local_value_numbering(m, f);
             hoist_loop_invariants(m, f);
@@ -491,7 +689,7 @@ inline void lower(const Module& m, Function& f) {
                     // the next cell's reduction in phis increases register pressure.
                     if (h->preds.size() == 2 && h->preds[1] == h && h->preds[0]->succs.size() == 1 &&
                         h->succs.size() == 2 && h->succs[0] == h && h->succs[1] != h)
-                        interior_rows(m, f, h);
+                        interior_rows(m, f, h, grouped);
                 }
 #ifdef FTL_ARCH_A64
                 else pipeline_cells(m, f, r);

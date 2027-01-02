@@ -29,6 +29,7 @@ inline u32 sub_reg(u32 sf, u32 rd, u32 rn, u32 rm, u32 shift = 0, u32 amt = 0) {
 inline u32 add_ext(bool sub, u32 rd, u32 rn, u32 rm, u32 option, u32 imm3, u32 sf = 1) {
     return (sub ? 0x4B200000u : 0x0B200000u) | sf << 31 | rm << 16 | option << 13 | imm3 << 10 | rn << 5 | rd;
 }
+inline u32 adc_reg(u32 sf, u32 rd, u32 rn, u32 rm) { return 0x1A000000u | sf << 31 | rm << 16 | rn << 5 | rd; }
 inline u32 subs_reg(u32 sf, u32 rd, u32 rn, u32 rm) { return 0x6B000000u | sf << 31 | rm << 16 | rn << 5 | rd; }
 inline u32 cmp_reg(u32 sf, u32 rn, u32 rm) { return subs_reg(sf, ZR, rn, rm); }
 inline u32 mov_sp(u32 rd, u32 rn) { return add_imm(1, rd, rn, 0); }

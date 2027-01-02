@@ -2,11 +2,11 @@
 
 ## Release downloads
 
-[FTFTLC 0.5.0](https://github.com/mitgor/ftftlc/releases/tag/v0.5.0) includes four host archives. Match the archive to the computer that runs the compiler. Compare its SHA-256 with the published `SHA256SUMS` before extracting it. Each package includes a native driver and a separate exporter. The drivers retain the upstream-based build identifier `0.6.2-ftftlc.1`.
+[FTFTLC 0.6.0](https://github.com/mitgor/ftftlc/releases/tag/v0.6.0) includes four host archives. Match the archive to the computer that runs the compiler. Compare its SHA-256 with the published `SHA256SUMS` before extracting it. Each package includes a native driver and a separate exporter. The drivers retain the upstream-based build identifier `0.6.2-ftftlc.2`.
 
 ## Upstream integration
 
-The source build identifies itself as `0.6.2-ftftlc.1`. Its upstream base is [FTLC 0.6.2](https://github.com/rysana-os/ftlc/releases/tag/0.6.2) at [af021ce](https://github.com/rysana-os/ftlc/commit/af021ce8d042e0b0b31d5b407c3276de04aacd6b). The merge includes the intervening releases since 0.5.9.
+The source build identifies itself as `0.6.2-ftftlc.2`. Its upstream base is [FTLC 0.6.2](https://github.com/rysana-os/ftlc/releases/tag/0.6.2) at [af021ce](https://github.com/rysana-os/ftlc/commit/af021ce8d042e0b0b31d5b407c3276de04aacd6b). The merge includes the intervening releases since 0.5.9.
 
 | Area | What changed |
 |---|---|
@@ -49,7 +49,7 @@ To test a build without a sample program, compile [the edge cases](../study/wind
 
 ## CPU tuning in source builds
 
-Use `-mtune=native` for local cache tuning or `-lockcputype` when every deployment machine supports the target instructions. A locked build can require CPU and OS features absent on another machine. The flag leaves thread scheduling to the OS. This option is newer than release 0.5.0.
+Use `-mtune=native` for local cache tuning or `-lockcputype` when every deployment machine supports the target instructions. A locked build can require CPU and OS features absent on another machine. The flag leaves thread scheduling to the OS. Both options are included in 0.6.0.
 
 ```sh
 build/ftftlc --detect-cpu --export-profile=local.json
@@ -60,7 +60,7 @@ The [CPU profile guide](../study/cpu/README.md) covers Windows and Linux x64, Ap
 
 On Apple Silicon, `-O3` checks for mirrored eight- and sixteen-tap unsigned FIR coefficients before selecting a NEON loop with paired loads. For eligible base-128 decoders it uses ARM64 bitfield inserts and a separate exit for each encoded length. The [Apple native study](../study/apple_fir/README.md) compares both FTFTLC modes with FTLC 0.6.2, Apple Clang and GCC at `-O3 -mcpu=native`.
 
-On Apple Silicon, the compiler can specialize interior rows of a floating-point scatter loop and form vectors of scaled quotients with NEON lane multiplies. It can also select tree links and conditional probability updates in compression code. The [Apple fluid and 7-Zip study](../study/apple_fluid/README.md) includes the 15 standard workloads and separate LZMA SDK tests.
+On Apple Silicon, `-O3` can group four adjacent cells into NEON lanes when a floating-point loop reads and writes separate planes. The compiler preserves scalar store order and specializes short interior rows. It can also reuse unsigned subtraction flags in conditional updates. The [Apple Silicon study](../study/apple_cells/README.md) covers all 15 standard workloads and separate 7-Zip LZMA tests. The [previous study](../study/apple_fluid/README.md) explains tree traversal and probability updates.
 
 On Windows and Linux x64, source builds at `-O3` can process 32 unsigned FIR outputs at a time with two AVX-512 vectors. A runtime check for mirrored coefficients halves the multiplies in eligible 8- and 16-tap loops. Use `-mno-avx512f` to retain the AVX2 filter path. The default varint decoder uses separate exits for one through five bytes. With `-lockcputype` and an AVX-VNNI + BMI2 profile, the compiler can pack payload bits with `PEXT`. Use `-mno-bmi2` to disable that path. The [x64 study](../study/x64_pair/README.md) includes assembly, reordered inputs and comparisons with native Clang, GCC and FTLC 0.6.2 on Windows and Ubuntu under WSL 2.
 
@@ -124,7 +124,7 @@ For eligible linear probes, [grouped lookup](../study/apple_adaptive/README.md#k
 
 The [standard native suite](../benchmarks/README.md#standard-native-suite) includes 15 workloads. On macOS, run `sh benchmarks/run.sh --native --smoke` to validate the build or omit `--smoke` to measure it. The [P-core study](../benchmarks/apple/q8-full-stream/merged/results.md) reports core placement, time, cycles and instructions for every workload.
 
-The 0.5.0 packages passed native smoke tests on macOS ARM64, Windows x64, Linux x64 and Linux ARM64. The exporter emitted LLVM IR for each listed target on each host. The [release measurements](../study/release05/README.md) cover Windows x64, Apple Silicon and Raspberry Pi 5. The [inherited build notes](build.md) describe their target conventions. Inherited examples use the original compiler name and original release assets.
+The 0.6.0 packages passed native smoke tests on macOS ARM64, Windows x64, Linux x64 and Linux ARM64. The exporter emitted LLVM IR for each listed target on each host. The [0.6.0 measurements](../study/apple_cells/README.md) cover Apple Silicon. The [0.5.0 measurements](../study/release05/README.md) cover Windows x64, Apple Silicon and Raspberry Pi 5. The [inherited build notes](build.md) describe their target conventions. Inherited examples use the original compiler name and original release assets.
 
 ## Experimental ILP32 exporter
 
