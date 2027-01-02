@@ -116,13 +116,13 @@ int main(void) {
     if (long_probe(src, 256, out, NULL) != 256 || emit(256)) return 10;
 
     src[2 * 17] = 1;
-    // Exercise both sides of the 34-retry guard and the back edge,
+    // Exercise both sides of the 40-retry guard and the back edge,
     // with an exact hit or an empty slot ending the chain.
-    for (U start = 988; start <= 990; ++start) {
+    for (U start = 982; start <= 984; ++start) {
         U key = 2;
         while ((key * 2654435761u >> 22) != start) ++key;
         for (U i = 0; i < 65; ++i) src[2048 + i] = key;
-        for (U steps = 33; steps <= 69; ++steps) {
+        for (U steps = 39; steps <= 81; ++steps) {
             U last = 2 * ((start + steps) & 1023);
             for (U hit = 0; hit < 2; ++hit) {
                 src[last] = hit ? key : 0;
@@ -219,6 +219,23 @@ int main(void) {
         }
     }
 
+    // After the first complete batch, include one to seven extra
+    // vectors and each possible scalar suffix. Put a bad byte at the
+    // last vector boundary or just past it, with both arrays shifted.
+    for (U width = 4; width <= 16; width *= 2) {
+        for (U n = 36; n < 64; ++n) {
+            U end = n & ~3u;
+            for (U bad = end - 1; bad <= end; ++bad) {
+                for (U i = 0; i < n; ++i)
+                    src[1 + i] = 0x01010101u * (240 + (i == 2 ? width - 1 : i % width));
+                if (bad < n) src[1 + bad] ^= width;
+                out[0] = out[257] = 0xdecafbad;
+                for (U i = 1; i <= 256; ++i) out[i] = 0xfffffff0u;
+                if (add_bytes(src + 1, n, out + 1, NULL) != 256 || out[0] != 0xdecafbad || emit(257)) return 19;
+            }
+        }
+    }
+
     // A repeated byte coalesces eight updates. Include wraparound
     // and a different last scalar word after the complete batches.
     for (U byte = 0; byte < 256; ++byte) {
@@ -244,6 +261,25 @@ int main(void) {
             if (add_bytes(src, 96, out, NULL) != 256 || emit(256)) return 18;
             src[k / 4] ^= flip;
         }
+
+    // Unequal populations in every aligned four-bin range. Change
+    // one byte outside the sample, including the last complete vector
+    // and each possible scalar tail. A failed check must restart once.
+    for (U base = 0; base < 256; base += 4) {
+        for (U n = 512; n < 516; ++n) {
+            for (U i = 0; i < n; ++i)
+                src[i] = 0x01010101u * base + (random_word() & 0x03030303u);
+            src[0] = 0x01010101u * base + 0x03020100u;
+            U positions[] = {0, 257, (n & ~3u) - 1, n - 1};
+            for (U k = 0; k < 4; ++k) {
+                U flip = k ? 4u << (8 * (base / 4 % 4)) : 0;
+                src[positions[k]] ^= flip;
+                out[256] = 0xdecafbad;
+                if (count_bytes(src, n, out, NULL) != 256 || emit(256)) return 20;
+                src[positions[k]] ^= flip;
+            }
+        }
+    }
 
     // Shift both arrays one word and guard both ends of the output.
     for (U width = 4; width <= 16; width *= 2) {

@@ -152,6 +152,8 @@ RUNS = {
     RESULTS / "early": ["varints", "lookup", "histogram", "sad", "q8"],
     RESULTS / "batched": ["varints", "lookup", "histogram", "sad", "q8"],
     RESULTS / "hashes": ["varints", "lookup", "histogram", "sad", "q8"],
+    RESULTS / "overlap": ["varints", "lookup", "histogram", "sad", "q8"],
+    RESULTS / "exits": ["varints", "lookup", "histogram", "sad", "q8"],
     RESULTS / "latest": ["varints", "lookup", "histogram", "sad", "q8"],
 }
 
@@ -162,7 +164,7 @@ def runs_since(first):
     return runs[runs.index(RESULTS / first):]
 
 
-def tuned_comparison(paired, names, directory):
+def changes_table(paired, names):
     changes = []
     separated = 0
     for name in names:
@@ -178,12 +180,26 @@ def tuned_comparison(paired, names, directory):
             delta = round(100 * (new / old - 1), 1)
             values.append(f"{delta:+.1f}%" if delta else "0.0%")
         changes.append("| " + " | ".join(values) + " |")
+    return f"""On {separated} of {len(names)} workloads, every optimized sample took less CPU time per call than every baseline sample.
+
+| Workload | CPU µs | Change | User cycles | Change | Instructions | Change |
+|---|---:|---:|---:|---:|---:|---:|
+{chr(10).join(changes)}"""
+
+
+def tuned_comparison(paired, names, directory):
     if "composite" in names:
         section = "heapsort-composite-varints-and-fluid"
         previous = (
             "[Earlier lookup, histogram and SAD experiment](../lookup/summary.md)"
         )
     elif directory == RESULTS / "latest":
+        section = "four-bin-counts-and-short-reductions"
+        previous = "[Previous longer probes and short vector tails](../exits/summary.md)"
+    elif directory == RESULTS / "exits":
+        section = "longer-probes-and-short-vector-tails"
+        previous = "[Previous overlapping probes, two-bin counts and block remainders](../overlap/summary.md)"
+    elif directory == RESULTS / "overlap":
         section = "overlapping-probes-two-bin-counts-and-block-remainders"
         previous = "[Previous lookup hashes, short histograms and vector tails](../hashes/summary.md)"
     elif directory == RESULTS / "hashes":
@@ -236,11 +252,7 @@ def tuned_comparison(paired, names, directory):
     return f"""## Effect of the Cortex-A76 optimizations
 
 The [two-worker comparison](control.json) ran the starting checkout and optimized build together on the same board. Each entry is a median per call over ten samples. The four-way table above comes from a separate run. Both runs used identical optimized workers, inputs and reference outputs.
-On {separated} of {len(names)} workloads, every optimized sample took less CPU time per call than every baseline sample.
-
-| Workload | CPU µs | Change | User cycles | Change | Instructions | Change |
-|---|---:|---:|---:|---:|---:|---:|
-{chr(10).join(changes)}
+{changes_table(paired, names)}
 
 [Code generation and safeguards](../../README.md#{section}) · {previous}"""
 
@@ -323,13 +335,17 @@ def regression_checks(path):
             earlier, pushed, end, folder = "513a923", "c484305", "227fc00", "early"
         elif path.parent == RESULTS / "hashes":
             earlier, pushed, end, folder = "c484305", "4f48d06", "37459f6", "batched"
-        else:
+        elif path.parent == RESULTS / "overlap":
             earlier, pushed, end, folder = "4f48d06", "98a1deb", "ed7110a", "hashes"
+        elif path.parent == RESULTS / "exits":
+            earlier, pushed, end, folder = "8437574", "be1de4a", "172bb33", "overlap"
+        else:
+            earlier, pushed, end, folder = "be1de4a", "b7dc178", "8898153", "exits"
         if path.parent == RESULTS / "batched":
             sad_lengths = (1, 2, 3, 4, 6, 7, 8, 13, 16, 17, 18, 24, 29, 32)
         elif path.parent == RESULTS / "hashes":
             sad_lengths = (1, 2, 3, 4, 6, 7, 8, 13, 16, 17, 18, 24, 26, 27, 28, 29, 32)
-        elif path.parent != RESULTS / "latest":
+        elif path.parent not in runs_since("overlap"):
             sad_lengths = (2, 3, 4, 6, 7, 13, 17, 18, 24, 29, 32)
         else:
             sad_lengths = SAD_CHECKS
@@ -368,17 +384,31 @@ def regression_checks(path):
         if show_instructions:
             table[-1] += f" {instructions[1]:,.0f} → {instructions[2]:,.0f} |"
     extra = " Instructions, push → tuned |" if show_instructions else ""
+    control = control_sources(path, folder)
+    first = "Main" if path.parent == RESULTS / "exits" else "Earlier"
     return f"""## {title}
 
-The [three-way trials](regressions.csv) rotated the starting position over 15 rounds of about 180 ms per worker. The table gives median user cycles per call. The two control workers match the [earlier measurements](../{folder}/control.json) by SHA-256.
+The [three-way trials](regressions.csv) rotated the starting position over 15 rounds of about 180 ms per worker. The table gives median user cycles per call. The two control workers match the {control} by SHA-256.
 
-| Input | Earlier `{earlier}` | Push `{pushed}` | Tuned `{end}` | vs earlier | vs push |{extra}
+| Input | {first} `{earlier}` | Push `{pushed}` | Tuned `{end}` | vs {first.lower()} | vs push |{extra}
 |---|---:|---:|---:|---:|---:|{"---:|" if show_instructions else ""}
 {chr(10).join(table)}"""
 
 
+def control_sources(path, folder, previous="earlier measurements"):
+    if path.parent == RESULTS / "exits":
+        return "[main comparison](main.json) and [previous run](../overlap/control.json)"
+    return f"[{previous}](../{folder}/control.json)"
+
+
 def lookup_recovery(path):
     if path.parent == RESULTS / "latest":
+        earlier, start, end, folder = "be1de4a", "b7dc178", "8898153", "exits"
+        title = "Lookup across three builds"
+    elif path.parent == RESULTS / "exits":
+        earlier, start, end, folder = "8437574", "be1de4a", "172bb33", "overlap"
+        title = "Lookup across three builds"
+    elif path.parent == RESULTS / "overlap":
         earlier, start, end, folder = "4f48d06", "98a1deb", "ed7110a", "hashes"
         title = "Lookup across three builds"
     elif path.parent == RESULTS / "hashes":
@@ -399,9 +429,10 @@ def lookup_recovery(path):
     else:
         earlier, start, end, folder = "d2f060d", "088fad4", "2370c13", "pairs"
         title = "Lookup against the pre-regression worker"
+    first = "main" if path.parent == RESULTS / "exits" else "earlier"
     return f"""## {title}
 
-The [three-way check](lookup-verify.csv) compares the earlier worker (`{earlier}`), the push (`{start}`) and the grouped loop (`{end}`), in that order. The first two binary hashes match the [previous comparison](../{folder}/control.json). Each cell gives median user events per call. Each of the six possible orders ran three times per core, about 320 ms per worker per round.
+The [three-way check](lookup-verify.csv) compares the {first} worker (`{earlier}`), the push (`{start}`) and the grouped loop (`{end}`), in that order. The first two binary hashes match the {control_sources(path, folder, "previous comparison")}. Each cell gives median user events per call. Each of the six possible orders ran three times per core, about 320 ms per worker per round.
 
 | Core | Cycles | Branch misses | Cache misses |
 |---:|---:|---:|---:|
@@ -662,12 +693,15 @@ def boundary_trials(path):
             "early": ("19a13c8", "513a923", "linear"),
             "batched": ("513a923", "c484305", "early"),
             "hashes": ("c484305", "4f48d06", "batched"),
-            "latest": ("4f48d06", "98a1deb", "hashes"),
+            "overlap": ("4f48d06", "98a1deb", "hashes"),
+            "latest": ("be1de4a", "b7dc178", "exits"),
+            "exits": ("8437574", "be1de4a", "overlap"),
         }[path.parent.name]
         trials = (("q8", Q8_BOUNDARIES, earlier),)
+        first = "main" if path.parent == RESULTS / "exits" else "earlier"
         note = (
-            f"The earlier worker came from `{earlier}` and the starting worker from `{start}`. "
-            f"Their SHA-256 hashes match the [previous comparison](../{folder}/control.json)."
+            f"The {first} worker came from `{earlier}` and the starting worker from `{start}`. "
+            f"Their SHA-256 hashes match the {control_sources(path, folder, 'previous comparison')}."
         )
     elif path.parent == RESULTS / "quartets":
         Q8_BOUNDARIES = (*range(1, 9), 14, 16, 17, *range(20, 34), 256)
@@ -731,11 +765,12 @@ def boundary_trials(path):
                 f"| {NAMES[name]} | {n} | {old:.2f} | {start:.2f} | {new:.2f} "
                 f"| {100 * (new / old - 1):+.2f}% | {100 * (new / start - 1):+.2f}% |"
             )
+    first = "Main" if path.parent == RESULTS / "exits" else "Earlier"
     return f"""## {heading}
 
-The [follow-up](boundaries.csv) ran the earlier, starting and optimized workers together in rotating order for 15 rounds of about {duration} ms per worker. {note} These are median user cycles per call. Both changes use the optimized worker as the numerator.
+The [follow-up](boundaries.csv) ran the {first.lower()}, starting and optimized workers together in rotating order for 15 rounds of about {duration} ms per worker. {note} These are median user cycles per call. Both changes use the optimized worker as the numerator.
 
-| Workload | Blocks | Earlier | Starting | Optimized | vs earlier | vs starting |
+| Workload | Blocks | {first} | Starting | Optimized | vs {first.lower()} | vs starting |
 |---|---:|---:|---:|---:|---:|---:|
 {chr(10).join(table)}"""
 
@@ -745,11 +780,14 @@ def core_trials(path, name="q8"):
         rows = list(csv.DictReader(stream))
     if path.parent in runs_since("batched"):
         if __package__:
-            from .probe import PINNED, Q8_REPEAT, SAD_PINNED
+            from .probe import HISTOGRAM_REPEAT, PINNED, Q8_REPEAT, SAD_PINNED
         else:
-            from probe import PINNED, Q8_REPEAT, SAD_PINNED
-        revision = "4f48d06"
-        if path.parent != RESULTS / "latest":
+            from probe import HISTOGRAM_REPEAT, PINNED, Q8_REPEAT, SAD_PINNED
+        revision = "8437574" if path.parent == RESULTS / "exits" else "be1de4a"
+        if path.parent == RESULTS / "overlap":
+            revision = "4f48d06"
+            Q8_REPEAT = (21, 22, 25, 26, 28, 255)
+        if path.parent not in runs_since("overlap"):
             PINNED = (2, 3, 4, 6, 7, 10, *range(16, 32))
         if path.parent == RESULTS / "hashes":
             revision = "c484305"
@@ -760,6 +798,8 @@ def core_trials(path, name="q8"):
             SAD_PINNED = (1, 2, 3, 4, 17, 24, 32)
             Q8_REPEAT = (19, 20, 23, 24)
         lengths = SAD_PINNED if name == "sad" else PINNED
+        if name == "histogram":
+            lengths = [f"{words or 'full'}/{bins}" for words, bins in HISTOGRAM_REPEAT]
         if path.name == "repeat.csv":
             lengths = Q8_REPEAT
     elif path.parent == RESULTS / "early":
@@ -782,6 +822,7 @@ def core_trials(path, name="q8"):
         lengths, revision = (20, 23, 26, 29, 30), "cab48ef"
     else:
         lengths, revision = (16, 17, 33), "40f2eb8"
+    size = "words_bins" if name == "histogram" else "blocks"
     assert len(rows) == 4 * len(lengths) * 3 * 9
     table = []
     for n in lengths:
@@ -790,7 +831,7 @@ def core_trials(path, name="q8"):
             for label in (revision, "previous", "ftftlc"):
                 samples = [
                     r for r in rows
-                    if r["workload"] == name and int(r["blocks"]) == n
+                    if r["workload"] == name and r[size] == str(n)
                     and int(r["core"]) == core and r["compiler"] == label
                 ]
                 assert sorted(int(r["sample"]) for r in samples) == list(range(1, 10))
@@ -803,7 +844,9 @@ def core_trials(path, name="q8"):
                 f"| {changes[0] or 0:+.2f}% | {changes[1] or 0:+.2f}% |"
             )
     heading = "Q8 repeat at 21 and 27 blocks" if path.name == "repeat.csv" else f"{name.upper()} on individual cores"
-    if path.name == "repeat.csv" and path.parent == RESULTS / "latest":
+    if path.name == "repeat.csv" and path.parent in runs_since("exits"):
+        heading = "Q8 repeat at selected lengths"
+    elif path.name == "repeat.csv" and path.parent == RESULTS / "overlap":
         heading = "Q8 repeat at 21, 22, 25, 26, 28 and 255 blocks"
     elif path.name == "repeat.csv" and path.parent == RESULTS / "hashes":
         heading = "Q8 repeat at 22, 25 and 26 blocks"
@@ -811,11 +854,16 @@ def core_trials(path, name="q8"):
         heading = "Q8 repeat at 19, 20, 23 and 24 blocks"
     elif path.name == "repeat.csv" and path.parent == RESULTS / "early":
         heading = "Q8 repeat at 4, 7 and 20 blocks"
+    first = "Main" if path.parent == RESULTS / "exits" else "Earlier"
+    column = "Blocks"
+    if name == "histogram":
+        column = "Words / bins"
+        heading = "Histogram on individual cores"
     return f"""## {heading}
 
 In this [additional check]({path.name}), all three workers ran on the same core, one at a time. Each took the first position three times in nine rounds of about 100 ms per worker. The table shows median user cycles per call with the same baselines as above. These samples are separate from the unpinned runs.
 
-| Blocks | Core | Earlier | Starting | Optimized | vs earlier | vs starting |
+| {column} | Core | {first} | Starting | Optimized | vs {first.lower()} | vs starting |
 |---:|---:|---:|---:|---:|---:|---:|
 {chr(10).join(table)}"""
 
@@ -846,11 +894,30 @@ def render(directory):
             "early": ("513a923", "d815bc9"),
             "batched": ("c484305", "227fc00"),
             "hashes": ("4f48d06", "37459f6"),
-            "latest": ("98a1deb", "ed7110a"),
+            "overlap": ("98a1deb", "ed7110a"),
+            "latest": ("b7dc178", "8898153"),
+            "exits": ("be1de4a", "172bb33"),
         }[directory.name]
         comparison += f"""
 
 The starting compiler was built from `{start}` on main. The optimized compiler was built from `{end}`. The native Pi build and the cross-build produced identical benchmark executables for all three workers. The timing comparisons use the same benchmark sources, fixtures and compiler options."""
+        if directory == RESULTS / "latest":
+            initial = load(directory / "initial.json", NAMES, COMPILERS)
+            before = load(directory / "initial-control.json", names, ["ftftlc", "previous"])
+            check_control(initial, before, names)
+            assert before["binaries"]["previous"] == paired["binaries"]["previous"]
+            for key in ("cpu", "os", "flags", "sources", "workers"):
+                assert initial[key] == suite[key], key
+            for label in ("gcc", "clang", "ftlc"):
+                assert initial["binaries"][label] == suite["binaries"][label]
+            for lang in ("native", "c", "cpp"):
+                same = initial["binaries"]["ftftlc"][lang] == suite["binaries"]["ftftlc"][lang]
+                assert same == (lang != "cpp")
+            boundary_trials(directory / "initial-q8.csv")
+            regression_checks(directory / "initial-regressions.csv")
+            comparison += f"""
+
+The [first run](initial.json) at `c237f01` included [board readings](initial-thermal.csv), a [control](initial-control.json) and [three-way checks](initial-regressions.csv). Its [Q8 results](initial-q8.csv) showed extra cycles at one through seven blocks. After revising the Q8 exit, the Pi reran all 15 workloads and the counter trials at `{end}`. The native and C workers were byte-identical across the two runs. The tables use the final run."""
         if directory.name in ("linear", "early", "batched"):
             initial = load(directory / "initial.json", NAMES, COMPILERS)
             boundary_trials(directory / "initial-q8.csv")
@@ -898,6 +965,8 @@ The last change affected only the C worker. The Pi reran the full 15-workload su
         comparison += "\n\n" + histogram_trials(directory / "histogram.csv", latest=True)
         if directory in runs_since("pairs"):
             comparison += "\n\n" + short_histograms(directory / "histogram-lengths.csv")
+        if directory in runs_since("exits"):
+            comparison += "\n\n" + core_trials(directory / "histogram-repeat.csv", "histogram")
         comparison += "\n\n" + length_trials(directory / "lengths.csv")
     if directory in runs_since("tails"):
         runs = tuple(RUNS)
@@ -905,9 +974,45 @@ The last change affected only the C worker. The Pi reran the full 15-workload su
         earlier = load(RESULTS / archive / "final.json", NAMES, COMPILERS)
         assert earlier["binaries"]["ftftlc"] == paired["binaries"]["previous"]
         assert earlier["sources"] == suite["sources"]
-        for label in ("gcc", "clang", "ftlc"):
-            assert earlier["binaries"][label] == suite["binaries"][label]
-        comparison += f"""
+        if directory == RESULTS / "exits":
+            main = load(directory / "main.json", names, ["ftftlc", "previous"])
+            check_control(suite, main, names)
+            initial = load(directory / "initial.json", NAMES, COMPILERS)
+            original = load(directory / "initial-control.json", names, ["ftftlc", "previous"])
+            check_control(initial, original, names)
+            assert original["binaries"]["previous"] == paired["binaries"]["previous"]
+            assert initial["sources"] == suite["sources"]
+            for label in ("gcc", "clang"):
+                assert earlier["binaries"][label] == initial["binaries"][label] == suite["binaries"][label]
+            assert earlier["binaries"]["ftlc"] == initial["binaries"]["ftlc"]
+            assert initial["binaries"]["ftlc"] != suite["binaries"]["ftlc"]
+            merged = load(directory / "merged-first.json", NAMES, COMPILERS)
+            for key in ("cpu", "os", "flags", "sources", "workers"):
+                assert merged[key] == suite[key], key
+            for label in ("gcc", "clang", "ftlc"):
+                assert merged["binaries"][label] == suite["binaries"][label]
+            for label, control in (("control", paired), ("main", main)):
+                before = load(directory / f"merged-first-{label}.json", names, ["ftftlc", "previous"])
+                check_control(merged, before, names)
+                assert before["binaries"]["previous"] == control["binaries"]["previous"]
+            boundary_trials(directory / "merged-first-q8.csv")
+            regression_checks(directory / "merged-first-regressions.csv")
+            comparison += f"""
+
+## Isolating the Pi changes on FTLC 0.6.2
+
+The Pi first ran [all 15 workloads](initial.json) with [board monitoring](initial-thermal.csv) and a [paired control](initial-control.json) at `f986393` on FTLC 0.5.9. Main then integrated FTLC 0.6.2. The merge at `871a70b` changed all three FTFTLC executables. Its [four-compiler run](merged-first.json), [board readings](merged-first-thermal.csv), [comparison with the push](merged-first-control.json) and [comparison with main](merged-first-main.json) are separate from the final measurements.
+
+The first [Q8](merged-first-q8.csv) and [SAD](merged-first-regressions.csv) checks after the merge exposed extra instructions on each trip through the caller. The Pi reran the suite after the loop changes at `172bb33`, which also includes main through `b568102`. The table at the top uses this last run.
+
+The [comparison below](main.json) uses FTLC 0.6.2 on both sides. It compares main at `8437574` with `172bb33`. The previous push at `be1de4a` used FTLC 0.5.9. All three native builds matched their cross-built executables byte for byte.
+{changes_table(main, names)}
+
+The 71 lengths above compare against the push. The three-way checks give cycles for main without the Pi changes, the previous push and the tuned build, in that order."""
+        else:
+            for label in ("gcc", "clang", "ftlc"):
+                assert earlier["binaries"][label] == suite["binaries"][label]
+            comparison += f"""
 
 The 71 lengths above compare against the pushed build. The [previous four-way run](../{archive}/final.json) used the same benchmark sources, fixtures and rival binaries. The separate historical checks below use the original executables for the specific lengths that regressed."""
         comparison += "\n\n" + boundary_trials(directory / "boundaries.csv")
@@ -919,7 +1024,7 @@ The 71 lengths above compare against the pushed build. The [previous four-way ru
         comparison += "\n\n" + length_trials(directory / "recovery.csv", both=True)
         comparison += "\n\n" + varint_recovery(directory, suite, paired)
     if directory in (RESULTS / "short", RESULTS / "alignment", RESULTS / "halves", RESULTS / "groups",
-                     RESULTS / "batched", RESULTS / "hashes", RESULTS / "latest"):
+                     RESULTS / "batched", RESULTS / "hashes", RESULTS / "overlap"):
         merged = json.loads((directory / "merged.json").read_text())
         assert merged["smoke"]
         for key in ("cpu", "os", "flags", "sources", "workers", "binaries"):
@@ -928,7 +1033,7 @@ The 71 lengths above compare against the pushed build. The [previous four-way ru
             for label in COMPILERS:
                 result = merged["results"][name][label]
                 assert 0 <= result["max_error"] <= (1e-6 if name == "fluid" else 0)
-    if directory == RESULTS / "latest":
+    if directory == RESULTS / "overlap":
         comparison += """
 
 After the sustained measurements, a [native smoke test](merged.json) checked all 15 workloads at `dfedf27` with the Apple lookup and overlap changes through `484f168`. The native compiler and macOS cross-build reproduced every timed worker byte for byte. The comparisons exclude smoke timings."""

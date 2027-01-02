@@ -77,11 +77,11 @@ Each worker warmed up for three CPU seconds and ran ten samples of at least two 
 
 On the Pi running 64-bit Linux, on Apple Silicon macOS or on Linux x86-64, run `sh build.sh --rpi5` and then `build/ftftlc-rpi5 -O3 hello.c -o hello`. Run the resulting ARM64 Linux executable on the Pi. The [Cortex-A76 guide](study/rpi5/README.md) covers the native driver, NEON scheduling, feature overrides and all 15 correctness checks.
 
-In earlier [hardware counter trials](study/rpi5/results/latest/summary.md#dense-lookup-histogram-and-sad) against `98a1deb`, lookup used 0.36–3.39% fewer cycles across eight table occupancies. The 96-word single-bin histogram saved 18.71% and the 32-word two-bin histogram saved 4.99%. SAD saved 1.31% at four blocks and 1.74% at 26, with a 0.91% cost at 24. [Q8 dot](study/rpi5/results/latest/summary.md#q8-short-inputs-and-wide-loop-remainders) saved 0.53% at 21 blocks and 0.82% at 26. The [Cortex-A76 guide](study/rpi5/README.md#overlapping-probes-two-bin-counts-and-block-remainders) covers the other input sizes.
+In the [Pi 5 tuning run](study/rpi5/results/latest/summary.md), FTFTLC led all 15 workloads at `-O3 -mcpu=cortex-a76`. Its geometric mean speedup over the fastest of GCC, Clang and FTLC 0.6.2 on each workload was **1.89×**. The [counter trials](study/rpi5/README.md#four-bin-counts-and-short-reductions) cover lookup density, histogram ranges, SAD and Q8 dot.
 
 ## Earlier architecture studies
 
-The [Apple and Windows comparison](study/windows/results/summary.md) and [Pi 5 study](study/rpi5/results/latest/summary.md) used FTLC 0.5.9. Their charts and raw data remain available for those builds.
+The [Apple and Windows comparison](study/windows/results/summary.md) and [Pi 5 study](study/rpi5/results/overlap/summary.md) used FTLC 0.5.9. Their charts and raw data remain available for those builds.
 
 ### Apple M4 Max Q8 scheduling
 
