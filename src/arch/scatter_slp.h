@@ -219,6 +219,41 @@ struct Builder {
         }
     }
 
+    // A mix of x, -x and constant multiples of x is one vector multiply
+    // by a scalar lane. Keep zero coefficients as real multiplications.
+    Inst* scale(Inst* x, Pack& p) {
+        if (x->op != Op::FDiv) return nullptr;
+        u32 bits[4], signs[4] = {};
+        bool negate = false, any_mul = false;
+        for (int k = 0; k < 4; ++k) {
+            Inst* v = p.v[k];
+            if (v == x) bits[k] = 0x3f800000;
+            else if (v->op == Op::FNeg && v->ops[0] == x) {
+                bits[k] = 0x3f800000;
+                signs[k] = 0x80000000;
+                negate = true;
+            }
+            else if (v->op == Op::FMul && v->ops[0] == x && v->ops[1]->op == Op::FConst) {
+                bits[k] = std::bit_cast<u32>(f32_value(v->ops[1]->fimm));
+                any_mul = true;
+            } else return nullptr;
+        }
+        if (!any_mul) return nullptr;
+        Inst* lane = scalar(x);
+        if (!lane) return nullptr;
+        Inst* factors = ib.make(Op::VConst, Ty::V128);
+        factors->imm = pool_constant(module, ib.f, reinterpret_cast<const u8*>(bits), sizeof(bits));
+        Inst* product = ib.make(Op::FMul, Ty::V128, {broadcast(lane), factors});
+        product->mem = Ty::F32;
+        if (!negate) return product;
+        // FNEG flips even the sign of a NaN. Multiplying by -1 need not.
+        Inst* sign = ib.make(Op::VConst, Ty::V128);
+        sign->imm = pool_constant(module, ib.f, reinterpret_cast<const u8*>(signs), sizeof(signs));
+        Inst* result = ib.make(Op::Xor, Ty::V128, {product, sign});
+        result->mem = Ty::I8;
+        return result;
+    }
+
     Inst* vector(Pack p) {
         if (--budget < 0) return nullptr;
         for (Inst*& i : p.v) {
@@ -263,6 +298,13 @@ struct Builder {
                 // Broadcast the most common lane, then insert only exceptions.
                 for (Inst* i : p.v)
                     if (std::count(p.v, p.v + 4, i) > std::count(p.v, p.v + 4, x)) x = i;
+                if constexpr (target_os_macos) {
+                    if (Inst* product = scale(x, p)) {
+                        p.result = product;
+                        cache.push_back(p);
+                        return product;
+                    }
+                }
                 Inst* common = scalar(x);
                 if (!common) return nullptr;
                 p.result = broadcast(common);
@@ -462,7 +504,7 @@ inline void lower(const Module& m, Function& f) {
         }
         eliminate_dead_code(f);
 #ifdef FTL_ARCH_A64
-        if (a64_cortex_a76) {
+        if (a64_cortex_a76 || target_os_macos) {
             // The address diamonds contain only pure operations. Give
             // if-conversion room to share the wrapped index arithmetic.
             for (Block* b = h; b != r.latch; b = b->succs[0]->succs[0])
@@ -473,7 +515,15 @@ inline void lower(const Module& m, Function& f) {
             local_value_numbering(m, f);
             hoist_loop_invariants(m, f);
             eliminate_dead_code(f);
-            if (contains(f.blocks, h)) pipeline_cells(m, f, r);
+            if (contains(f.blocks, h)) {
+                if constexpr (target_os_macos) {
+                    // Let the hardware overlap successive iterations. Carrying
+                    // the next cell's reduction in phis costs more on Apple.
+                    if (h->preds.size() == 2 && h->preds[1] == h && h->preds[0]->succs.size() == 1 &&
+                        h->succs.size() == 2 && h->succs[0] == h && h->succs[1] != h)
+                        interior_rows(m, f, h);
+                } else pipeline_cells(m, f, r);
+            }
         }
 #endif
         if (verify_enabled()) verify_dominance(f, "scatter SLP");

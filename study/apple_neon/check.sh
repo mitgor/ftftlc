@@ -4,7 +4,7 @@ set -eu
 export FTLC_NOCACHE=1 FTLC_VERIFY_IR=1
 d=build/apple-neon-check
 mkdir -p "$d"
-for src in study/apple_neon/windows.c study/windows/byte_variants.c benchmarks/compute/edges.c benchmarks/compute/edges.cpp; do
+for src in study/apple_neon/weight_update.c study/apple_neon/windows.c study/windows/byte_variants.c benchmarks/compute/edges.c benchmarks/compute/edges.cpp; do
     clang -O0 "$src" -o "$d/ref"
     "$d/ref" > "$d/expected"
     for opt in -O2 -O3 -Os; do
@@ -14,6 +14,62 @@ for src in study/apple_neon/windows.c study/windows/byte_variants.c benchmarks/c
         echo "PASS $src $opt"
     done
 done
+check_descent() {
+    hints=$1
+    selects=$2
+    shift 2
+    src=study/apple_neon/descent.c
+    case "${1-}" in
+        -D*) clang -O0 "$@" "$src" -o "$d/ref" ;;
+        *) clang -O0 "$src" -o "$d/ref" ;;
+    esac
+    "$d/ref" > "$d/expected"
+    build/ftftlc -g -O3 "$@" "$src" -o "$d/descent"
+    "$d/descent" > "$d/actual"
+    cmp "$d/expected" "$d/actual"
+    otool -tv "$d/descent" | awk -v hints="$hints" -v selects="$selects" '
+        /:$/ { active = $1 == "_walk:"; seen += active; next }
+        active && /prfm.*pldl1keep/ { n++; hint = NR }
+        active && $2 == "ldrb" && !key { key = NR }
+        active && $2 == "csel" { choices++ }
+        active && $2 == "str" && $3 ~ /^w/ { store = NR }
+        active && $2 == "ldr" && $3 ~ /^w/ { load = NR }
+        END {
+            if (!seen || n+0 != hints || (hints && hint >= key)) exit 1
+            if (selects && (choices < 2 || !store || load <= store)) exit 1
+        }
+    '
+    echo "PASS paired descent (prefetch count $hints) $*"
+}
+check_descent 1 1
+check_descent 1 1 -DREVERSE
+check_descent 1 1 -DPROTECTED
+check_descent 1 1 -DMANUAL
+check_descent 0 0 -DVOLATILE_LINK
+check_descent 0 0 -DREAD_FIRST
+check_descent 0 0 -DEXTRA
+check_descent 0 0 -Os
+build/ftftlc -O3 -g study/apple_neon/weight_update.c -o "$d/weight"
+otool -tv "$d/weight" > "$d/weight.s"
+awk '
+    /^_step:$/ { active = 1; next }
+    active && /:$/ { active = 0 }
+    active && $2 == "strh" { stores++ }
+    active && $2 == "csel" { selects++ }
+    active && $2 ~ /^(b\.|cb|tb|uxth)/ { bad = 1 }
+    END { if (bad || stores != 1 || !selects) exit 1 }
+' "$d/weight.s"
+# The branch lets a predicted next index start a dependent lookup.
+# The same decision on a sequential scan should still use selects.
+awk '
+    /:$/ { fn = $1; next }
+    fn == "_walk:" && $2 ~ /^b\./ { branches++ }
+    fn == "_walk:" && $2 == "strh" { writes++ }
+    fn == "_scan:" && $2 == "csel" { selects++ }
+    fn == "_scan:" && $2 == "strh" { stores++ }
+    END { if (branches != 2 || writes != 2 || !selects || stores != 1) exit 1 }
+' "$d/weight.s"
+echo "PASS conditional weight update assembly and dependent lookups"
 for lang in c cpp; do
     build/ftftlc -O3 "benchmarks/compute/kernels.$lang" -o "$d/$lang"
     otool -tvV "$d/$lang" > "$d/$lang.s"

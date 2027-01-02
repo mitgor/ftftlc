@@ -30,6 +30,7 @@
 #include "arch/a64/byte_windows.h"
 #include "arch/a64/crc32.h"
 #include "arch/a64/record.h"
+#include "arch/a64/descent.h"
 #include "arch/a64/lane_mask.h"
 #include "arch/a64/pair_sums.h"
 #endif
@@ -740,6 +741,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
         if (loops && level >= 3 && !small) {
 #ifdef FTL_ARCH_A64
 #ifdef FTL_A64_UNROLL
+            if constexpr (target_os_macos) Backend::Descent::lower(f);
             if (a64_crc) Backend::IeeeCrc::prepare(m, f);
             if (lane_masks) Backend::LaneMask::lower(m, f);
             if (a64_cortex_a76) Backend::PairSums::lower(m, f);
