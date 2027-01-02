@@ -557,6 +557,7 @@ static void optimize_function(const Module& m, Function& f, int level, Function*
 #ifdef FTL_A64_UNROLL
         if (a64_tuned() && loops && !small && level >= 3) Backend::WordLoops::lower(f, Backend::WordLoops::Kind::Histogram);
         if (lane_masks && loops) Backend::SplitBytes::lower(f);
+        if (a64_crc && loops && !small && level >= 3) Backend::IeeeCrc::recognize(f);
 #endif
         u64 isa = isa_of(m.isa, f);
         if (target_vector_bits

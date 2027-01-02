@@ -68,7 +68,10 @@ inline Inst* table(Block* b, Inst*& store) {
     if (!store) return nullptr;
     Inst* base = table_base(store->ops[0], i);
     if (!base || base->block == b) return nullptr;
-    Inst* half = group(store->ops[1]);
+    Inst* value = store->ops[1];
+    if (value->op == Op::GOp && value->imm == i64(GOpKind::IeeeCrc) &&
+        value->ops[0]->is_const(0) && value->ops[1] == i) return base;
+    Inst* half = group(value);
     return half && group(half) == i ? base : nullptr;
 }
 
@@ -95,6 +98,29 @@ inline void crc(Inst* v, Inst* state, Inst* data) {
     set_form(v, Op::GOp, {state, data});
     v->drop_ub_flags();
     v->imm = i64(GOpKind::IeeeCrc);
+}
+
+inline void materialize(Function& f, Block* b, Inst* st) {
+    if (st->ops[1]->op == Op::GOp) return;
+    IRBuilder ib = IRBuilder(f).before(st);
+    Inst* index = b->terminator()->ops[0]->ops[0]->ops[0];
+    Inst* value = ib.make(Op::GOp, Ty::I32, {ib.constant(Ty::I32, 0), index});
+    value->imm = i64(GOpKind::IeeeCrc);
+    set_operand(st, 1, value);
+}
+
+// Recognize the initializer before generic counter widening and XOR
+// reassociation obscure its eight steps. A zero-seeded CRC32B computes
+// exactly the stored word. Recheck the loop and all uses after unrolling.
+inline void recognize(Function& f) {
+    bool changed = false;
+    for (Block* b : f.blocks) {
+        Inst* store;
+        if (!table(b, store) || store->ops[1]->op == Op::GOp) continue;
+        materialize(f, b, store);
+        changed = true;
+    }
+    if (changed) eliminate_dead_code(f);
 }
 
 // Walk a single-entry, store-free corridor from the initializer to a
@@ -212,7 +238,7 @@ inline void prepare(const Module& m, Function& f) {
             for (int bit = 0; bit < 8; ++bit) v = (v >> 1) ^ ((0u - (v & 1)) & 0xedb88320u);
             words[j] = v;
         }
-        bulk(f, b, base, 1, false, 4);
+        bulk(f, b, base, 1, true, 4);
         auto init = IRBuilder(f).before_terminator(b->preds[0]);
         Inst* data = init.make(Op::GlobalAddr, Ty::I64);
         set_imm(data, pool_constant(m, f, reinterpret_cast<const u8*>(words), sizeof(words)));
@@ -250,13 +276,9 @@ inline void lower(Function& f) {
         Inst* st;
         Inst* base = table(b, st);
         if (!base) continue;
-        IRBuilder ib = IRBuilder(f).before(st);
-        Inst* index = b->terminator()->ops[0]->ops[0]->ops[0];
-        Inst* value = ib.make(Op::GOp, Ty::I32, {ib.constant(Ty::I32, 0), index});
-        value->imm = i64(GOpKind::IeeeCrc);
-        set_operand(st, 1, value);
+        materialize(f, b, st);
 #ifdef FTL_A64_UNROLL
-        bulk(f, b, base, 1, false, 4);
+        bulk(f, b, base, 1, true, 4);
 #else
         bulk(f, b, base);
 #endif

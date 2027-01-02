@@ -64,6 +64,10 @@ namespace {
 
 constexpr int base_unroll_factor = 4;
 static bool unrollable(const Inst* i) {
+#ifdef FTL_A64_UNROLL
+    // Keep the CRC initializer intact until the bulk pass checks its consumers.
+    if (i->op == Op::GOp && i->imm == i64(GOpKind::IeeeCrc)) return false;
+#endif
     if (i->op == Op::Call || is_vec_ty(i->ty) || is_vec_ty(i->mem)) return false;
     return i->op != Op::Syscall || asm_kind(i) == AsmOp::AtomicLoad || asm_kind(i) == AsmOp::AtomicStore;
 }

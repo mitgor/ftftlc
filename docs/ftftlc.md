@@ -17,7 +17,7 @@ The source build identifies itself as `0.6.2-ftftlc.1`. Its upstream base is [FT
 
 FTFTLC keeps its own drivers, ARM64 and x64 passes, Raspberry Pi 5 defaults, ILP32 exporter and release workflow. The upstream CUDA and TypeScript sources remain in the tree. The standard scripts do not build those tools. FTFTLC disables the upstream install and upgrade commands to prevent replacement of the fork.
 
-The ARM64 backend uses a separate encoding bit for FTFTLC operations. This keeps dot products distinct from floating-point widening and keeps table lookups distinct from upstream intrinsics. The byte reducer handles counts, sums and products separately. The escape pass recognizes either a shifted mask or a shifted word, while retaining the table and overlap checks.
+The ARM64 backend uses a separate encoding bit for FTFTLC operations. This keeps dot products distinct from floating-point widening and keeps table lookups distinct from upstream intrinsics. The byte reducer handles counts, sums and products separately. The escape pass recognizes either a shifted mask or a shifted word, while retaining the table and overlap checks. On ARM64 with CRC support, the compiler recognizes the IEEE CRC table before loop vectorization and checks the consumer again after unrolling. This preserves hardware CRC instructions in gzip.
 
 After building on macOS or Linux, run `sh study/upstream/check.sh` for the [language and library tests](../study/upstream/release.cpp) and [vector checks](../study/upstream/lanes.c). On Windows compile and run those same files with `build/ftftlc.exe -O3`. On macOS the script also checks for dot products and floating-point conversions in the same executable and reruns the test with dot products disabled.
 
