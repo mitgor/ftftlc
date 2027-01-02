@@ -25,10 +25,12 @@ inspect(
     "benchmarks/native10/worker.c",
     [
         ("decimal", "Load.i8", 11),  # ten guarded lanes and scalar tail
-        ("lookup", "Load.i64", 512),  # 32 first records, 32 masked steps and 448 bounded retries
+        ("lookup", "Load.i64", 448),  # 32 first records, 32 masked steps and 384 bounded retries
         ("lookup", ", 1023\n", 33),  # one wrap step per query plus the compact tail
         ("composite", "Load.v256", 2),
         ("composite", "Store.v256", 1),
+        ("composite", "Load.v128", 2),
+        ("composite", "Store.v128", 1),
     ],
 )
 inspect(
@@ -49,7 +51,7 @@ for name, expected in (("full", 384), ("narrow", 0), ("sparse", 0)):
 
 with TemporaryDirectory() as tmp:
     edges = Path(tmp) / "edges.exe"
-    for source in ("study/apple_groups/check.c", "study/windows/query_edges.c"):
+    for source in ("study/apple_groups/check.c", "study/windows/query_edges.c", "study/apple_adaptive/edges.c"):
         for level in ("-O2", "-O3", "-Os"):
             sp.run([cc, level, source, "-o", edges], check=True)
             sp.run([edges], check=True, timeout=30)

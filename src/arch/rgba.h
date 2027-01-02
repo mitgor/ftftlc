@@ -115,25 +115,29 @@ constexpr u64 blend_masks[] = {
 };
 
 inline void blend_avx2(const Module& m, IRBuilder& init, IRBuilder& loop, Inst* src, Inst* plane, Inst* dst,
-                       Inst* delta) {
-    Inst* shuffle = init.make(Op::VConst, Ty::V256);
+                       Inst* delta, Ty width) {
+    const bool ymm = width == Ty::V256;
+    Inst* shuffle = init.make(Op::VConst, width);
     // AVX2 shuffles the interleaved pairs, with alpha at bytes 6 and 14.
     u8 indices[32];
     for (int k = 0; k < 32; ++k) indices[k] = (k & 6) == 6 ? 0x80 : 6 + (k & 8);
-    shuffle->imm = pool_constant(m, init.f, indices, sizeof indices);
+    shuffle->imm = pool_constant(m, init.f, indices, ymm ? 32 : 16);
     shuffle->mem = Ty::I8;
+    // Load the full mask in one instruction, including the XMM tail.
     auto mask = [&](int n) {
-        Inst* v = init.make(Op::Splat, Ty::V256, {init.constant(Ty::I64, i64(blend_masks[n]))});
+        u64 lanes[4] = {blend_masks[n], blend_masks[n], blend_masks[n], blend_masks[n]};
+        Inst* v = init.make(Op::VConst, width);
+        v->imm = pool_constant(m, init.f, reinterpret_cast<const u8*>(lanes), ymm ? 32 : 16);
         v->mem = Ty::I64;
         return v;
     };
     auto bin = [&](i64 enc, Inst* a, Inst* b) {
-        Inst* v = loop.make(Op::VOp, Ty::V256, {a, b});
-        v->imm = enc | vop_l256 | vop_d256 | vop_x256 | vop_y256;
+        Inst* v = loop.make(Op::VOp, width, {a, b});
+        v->imm = enc | (ymm ? vop_l256 | vop_d256 | vop_x256 | vop_y256 : 0);
         return v;
     };
     auto load = [&](Inst* ptr) {
-        Inst* v = loop.load(Ty::V256, Ty::V256, plus(loop, ptr, delta));
+        Inst* v = loop.load(width, width, plus(loop, ptr, delta));
         v->set_align(1);
         return v;
     };
@@ -156,7 +160,7 @@ inline void blend_avx2(const Module& m, IRBuilder& init, IRBuilder& loop, Inst* 
     Inst* lo = half(0x60); // VPUNPCKLBW
     Inst* hi = half(0x68); // VPUNPCKHBW
     Inst* result = bin(0x67, lo, hi); // VPACKUSWB also sets alpha.
-    loop.store(Ty::V256, plus(loop, dst, delta), result)->set_align(1);
+    loop.store(width, plus(loop, dst, delta), result)->set_align(1);
 }
 
 // Four RGBA pixels per vector. RB occupy the low byte of each halfword,
@@ -173,7 +177,7 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     const bool neon = a64_cortex_a76 || apple;
     const int groups = a64_cortex_a76 ? 4 : 1;
     constexpr bool avx2 = target_is_x64 && target_os_windows;
-    const int step = avx2 ? 8 : 4 * groups;
+    const int step = 4 * groups;
     Inst* limit = ib.make(Op::And, Ty::I32, {c.bound, ib.constant(Ty::I32, -step)});
     Inst* enough = ib.cmp(Op::Uge, c.bound, ib.constant(Ty::I32, step));
     Inst* valid = ib.cmp(Op::Ule, c.bound, ib.constant(Ty::I32, 0x80000000LL));
@@ -214,7 +218,7 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
         Inst* zero = test.constant(Ty::I32, 0);
         wide_end = test.make(Op::And, Ty::I32, {c.bound, test.constant(Ty::I32, -16)});
         Inst* use = test.make(Op::And, Ty::I32, {enabled, test.cmp(Op::Ne, wide_end, zero)});
-        // For a 32..63 byte forward gap, process the whole span in octets.
+        // Shorter forward gaps need a narrower vector path.
         Inst* clear = test.cmp(Op::Uge, distance, test.constant(Ty::I64, 63));
         use = test.make(Op::And, Ty::I32, {use, clear});
         test.branch(test.cmp(Op::Ne, use, zero), constants, setup);
@@ -251,9 +255,12 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
         ib.end(vectorize, setup, c.body);
         setup->preds = {c.pre};
     }
-    Inst* mask = splat(init, init.constant(Ty::I32, 0x00ff00ff));
-    Inst* bias = splat(init, init.constant(Ty::I32, 0x00800080));
-    Inst* opaque = splat(init, init.constant(Ty::I32, 0xff000000));
+    Inst *mask = nullptr, *bias = nullptr, *opaque = nullptr;
+    if constexpr (!avx2) {
+        mask = splat(init, init.constant(Ty::I32, 0x00ff00ff));
+        bias = splat(init, init.constant(Ty::I32, 0x00800080));
+        opaque = splat(init, init.constant(Ty::I32, 0xff000000));
+    }
     Inst* plane = plus(init, p.src, size);
     Inst *shuffle = nullptr, *ones = nullptr;
     if (neon) {
@@ -299,12 +306,35 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
             start = stop;
         }
     }
+    Block* narrow_setup = nullptr;
+    if constexpr (avx2) {
+        // A 16..31 byte forward gap cannot run the eight-pixel loop.
+        // Leave the entire span for XMM, which also handles four-pixel tails.
+        Block *octets = f.new_block(), *check = f.new_block();
+        narrow_setup = f.new_block();
+        Block* prepare = f.new_block();
+        IRBuilder batch(f, octets), cleanup(f, check), masks(f, prepare);
+        Inst* clear = init.cmp(Op::Uge, distance, init.constant(Ty::I64, 31));
+        Inst* stop = init.make(Op::And, Ty::I32, {c.bound, init.constant(Ty::I32, -8)});
+        stop = init.make(Op::Select, Ty::I32, {clear, stop, start});
+        Inst* pos = batch.make(Op::Phi, Ty::I32, {start});
+        blend_avx2(m, masks, batch, p.src, plane, p.dst, bytes(batch, pos), Ty::V256);
+        Inst* advance = batch.make(Op::Add, Ty::I32, {pos, batch.constant(Ty::I32, 8)});
+        add_operand(pos, advance);
+        init.branch(init.cmp(Op::Ne, stop, start), prepare, narrow_setup);
+        masks.branch(nullptr, octets);
+        batch.branch(batch.cmp(Op::Ne, advance, stop), octets, check);
+        cleanup.branch(cleanup.cmp(Op::Ult, stop, limit), narrow_setup, tail);
+        start = stop;
+    }
     Inst* i = loop.make(Op::Phi, Ty::I32, {start});
     if constexpr (apple) add_operand(i, start); // Both edges start at the 16-pixel boundary.
     Inst* delta = bytes(loop, i);
-    if constexpr (avx2)
-        blend_avx2(m, init, loop, p.src, plane, p.dst, delta);
-    else if (neon)
+    if constexpr (avx2) {
+        IRBuilder prepare(f, narrow_setup);
+        blend_avx2(m, prepare, loop, p.src, plane, p.dst, delta, Ty::V128);
+        prepare.branch(nullptr, wide);
+    } else if (neon)
         blend_neon(loop, p.src, plane, p.dst, delta, opaque, shuffle, ones, groups);
     else {
         auto load = [&](Inst* ptr) {
@@ -344,12 +374,11 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
         Inst* result = op(Op::Or, op(Op::Or, rb, g), opaque);
         loop.store(Ty::V128, plus(loop, p.dst, delta), result)->set_align(1);
     }
-    if constexpr (!apple) init.branch(nullptr, wide);
+    if constexpr (!apple && !avx2) init.branch(nullptr, wide);
     Inst* next = loop.make(Op::Add, Ty::I32, {i, loop.constant(Ty::I32, step)});
     add_operand(i, next);
     loop.branch(loop.cmp(Op::Ult, next, limit), wide, tail);
-    if constexpr (apple) next = limit; // Every vector exit has processed exactly this many pixels.
-    if (wide_end) next = rest.make(Op::Phi, Ty::I32, {wide_end, next});
+    if constexpr (apple || avx2) next = limit; // Every vector exit has processed exactly this many pixels.
     rest.branch(rest.cmp(Op::Ult, next, c.bound), c.body, c.exit);
     add_operand(c.iv, next);
     compute_rpo(f);
