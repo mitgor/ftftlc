@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess as sp
 import sys
 import tempfile
@@ -87,6 +88,40 @@ with tempfile.TemporaryDirectory() as work:
             )
     else:
         build("-lockcputype", "-mno-avx512f", src=bounds)
+
+        build("-lockcputype", "-mno-bmi2", src=bounds)
+        if not win:
+            build("-pie", src=bounds)
+
+        def inspect_bounds(*flags):
+            # Cross-compile for a known profile. CI need not support AVX-512.
+            image = build("-lockcputype=znver5", *flags, src=bounds, run=False)
+            if win:
+                cmd = ["llvm-mingw-20261215-ucrt-x86_64/bin/llvm-objdump.exe", "-d"]
+            else:
+                # The Linux executable has program headers but no section table.
+                entry, phoff = struct.unpack_from("<QQ", image, 24)
+                offset, vaddr = struct.unpack_from("<QQ", image, phoff + 8)
+                cmd = [
+                    "objdump",
+                    "-D",
+                    "-b",
+                    "binary",
+                    "-m",
+                    "i386:x86-64",
+                    f"--start-address={entry-vaddr+offset}",
+                ]
+            return sp.check_output([*cmd, binary], text=True)
+
+        def preadds(asm):
+            return sum(
+                "vpaddd" in line and "(" in line and "%zmm" in line for line in asm.splitlines()
+            )
+
+        wide = inspect_bounds()
+        assert preadds(wide) >= 24 and "pext" in wide
+        assert preadds(inspect_bounds("-mno-avx512f")) == 0
+        assert "pext" not in inspect_bounds("-mno-bmi2")
 
     if win:
         dump = "llvm-mingw-20261215-ucrt-x86_64/bin/llvm-objdump.exe"

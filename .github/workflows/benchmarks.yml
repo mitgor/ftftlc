@@ -40,6 +40,7 @@ jobs:
       - run: python3 study/cpu/report.py
       - run: python3 study/windows/fir/report.py
       - run: python3 study/windows/fir/report.py --apple
+      - run: python3 study/x64_pair/report.py
       - run: python3 study/rpi5/report.py
       - run: python3 study/apple_scan/compare.py
       - run: python3 study/apple_probe/compare.py
@@ -59,6 +60,7 @@ jobs:
       - run: ./build/verify
       - run: sh study/upstream/check-tree.sh
       - run: python3 study/cpu/check.py
+      - run: sh study/x64_pair/check-linux.sh
       - name: Check guarded heaps and SAD displacement limits
         run: |
           FTLC_VERIFY_IR=1 build/ftftlc -O3 study/windows/heap_bounds.c -o build/heap-bounds

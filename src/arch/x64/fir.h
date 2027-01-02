@@ -55,9 +55,11 @@ inline void widen_window(const Module& m, Function& f, const Plan& p) {
     Inst* next = loop.make(Op::Add, Ty::I32, {index, loop.constant(Ty::I32, step)});
     add_operand(index, next);
     Block* paired = nullptr;
+    Inst* last = nullptr;
     if (private_zmm_bank(m, f)) {
         // Both loops consume 32 outputs and share range, wrap and alias guards.
         paired = f.new_block();
+        last = init.make(Op::Add, Ty::I32, {c.bound, init.constant(Ty::I32, -step)});
         Inst* addr = init.make(Op::GlobalAddr, Ty::I64);
         set_imm(addr, m.avx_vnni_flag);
         Inst* flag = init.load(Ty::I32, Ty::I32, addr);
@@ -66,17 +68,46 @@ inline void widen_window(const Module& m, Function& f, const Plan& p) {
     } else init.branch(nullptr, wide);
     loop.branch(loop.cmp(Op::Ult, next, limit), wide, tail);
     if (paired) {
-        IRBuilder pair(f, paired);
-        Inst* j = pair.make(Op::Phi, Ty::I32, {zero});
-        Inst* off = bytes(pair, j);
-        Inst* in = plus(pair, p.src, off);
-        Inst* out = plus(pair, p.dst, off);
-        Inst* fir = pair.make(Op::VMem, Ty::None, {in, out, p.weights, pair.constant(Ty::I32, p.bias)});
-        fir->imm = x86_vmem_fir | p.taps | (p.shift << 8);
-        Inst* after = pair.make(Op::Add, Ty::I32, {j, pair.constant(Ty::I32, step)});
-        add_operand(j, after);
-        pair.branch(pair.cmp(Op::Ult, after, limit), paired, tail);
-        next = rest.make(Op::Phi, Ty::I32, {next, after});
+        Block *normal = paired, *folded = nullptr;
+        // The disjointness checks make weights invariant. Mirrored
+        // pre-adds distribute over multiplication modulo 2^32.
+        if (p.taps == 8 || p.taps == 16) {
+            normal = f.new_block();
+            folded = f.new_block();
+            IRBuilder check(f, paired);
+            Inst* diff = zero;
+            for (int k = 0; k < p.taps / 2; ++k) {
+                auto weight = [&](int t) {
+                    Inst* w = check.load(Ty::I32, Ty::I32, check.offset(p.weights, 4 * t));
+                    w->set_align(1);
+                    return w;
+                };
+                Inst* mismatch = check.make(Op::Xor, Ty::I32, {weight(k), weight(p.taps - 1 - k)});
+                diff = check.make(Op::Or, Ty::I32, {diff, mismatch});
+            }
+            check.branch(check.cmp(Op::Eq, diff, zero), folded, normal);
+        }
+        auto emit = [&](Block* body, bool symmetric) {
+            IRBuilder pair(f, body);
+            Inst* j = pair.make(Op::Phi, Ty::I32, {zero});
+            Inst* off = bytes(pair, j);
+            Inst* in = plus(pair, p.src, off);
+            Inst* out = plus(pair, p.dst, off);
+            Inst* fir = pair.make(Op::VMem, Ty::None, {in, out, p.weights, pair.constant(Ty::I32, p.bias)});
+            fir->imm = x86_vmem_fir | p.taps | (p.shift << 8) | (symmetric ? x86_fir_mirror : 0);
+            Inst* after = pair.make(Op::Add, Ty::I32, {j, pair.constant(Ty::I32, step)});
+            // The input and coefficients cannot alias the output. At the end,
+            // repeat at most 31 identical stores to cover a partial last block.
+            Inst* more = pair.cmp(Op::Ult, after, last);
+            add_operand(j, pair.select(more, after, last));
+            pair.branch(pair.cmp(Op::Ult, j, last), body, tail);
+        };
+        emit(normal, false);
+        next = rest.make(Op::Phi, Ty::I32, {next, c.bound});
+        if (folded) {
+            emit(folded, true);
+            add_operand(next, c.bound);
+        }
     }
     rest.branch(rest.cmp(Op::Ult, next, c.bound), c.body, c.exit);
     add_operand(c.iv, next);

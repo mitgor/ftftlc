@@ -462,7 +462,7 @@ inline Inst* bitmap(const Module& m, Function& f, Inst* test) {
     if (!data) return nullptr;
     u8 table[256];
     for (int k = 0; k < 256; ++k) table[k] = (data[k / 8] >> (k & 7)) & 1;
-#if defined(FTL_ARCH_A64) || defined(FTL_OS_WINDOWS)
+#if defined(FTL_ARCH_A64) || defined(FTL_ARCH_X64)
     Expansion plan{};
     if (plan.match(m, test->block, key, load)) plan.emit(m, f, table);
 #endif
@@ -637,7 +637,7 @@ inline bool translate(const Module& m, Function& f, Block* b) {
         if (v > 255) return false;
         table[k] = u8(v);
     }
-    if (target_os_windows || (target_has_neon && a64_tuned()))
+    if (target_is_x64 || (target_has_neon && a64_tuned()))
         group(m, f, c, x, acc, mul->ops[1]->imm, table);
     auto ib = IRBuilder(f).before(sel);
     Replacer repl(f);

@@ -1,6 +1,6 @@
 # FTFTLC
 
-**Faster Than Faster Than Light** is an experimental C23 and C++23 compiler fork of [FTLC 0.6.2](https://github.com/rysana-os/ftlc/tree/af021ce8d042e0b0b31d5b407c3276de04aacd6b). Its Raspberry Pi 5, Apple Silicon, Windows x64 and 32-bit code generation paths optimize packed data, variable-length fields, bounded byte comparisons and CRC loops.
+**Faster Than Faster Than Light** is an experimental C23 and C++23 compiler fork of [FTLC 0.6.2](https://github.com/rysana-os/ftlc/tree/af021ce8d042e0b0b31d5b407c3276de04aacd6b). Its Raspberry Pi 5, Apple Silicon, Windows x64, Linux x64 and 32-bit code generation paths optimize packed data, variable-length fields, bounded byte comparisons and CRC loops.
 
 [Download 0.5.0](https://github.com/mitgor/ftftlc/releases/tag/v0.5.0) · [Build](#build) · [Benchmark methods](benchmarks/README.md) · [Native results CSV](study/release05/native.csv) · [Cross-platform results](benchmarks/extended/results/suite.csv) · [Platform guides](#documentation)
 
@@ -32,23 +32,39 @@ For mirrored FIR coefficients the compiler pairs NEON loads and halves the vecto
 
 </details>
 
-## Windows x64 with native targets
+## Windows and Linux x64 with native targets
 
-On a Ryzen 9 9950X3D, locked FTFTLC recorded lower median process CPU time than FTLC 0.6.2, Clang and GCC on **15 of 15 workloads**. The geometric mean speedups were **3.86×**, **2.30×** and **3.18×** respectively. All used `-O3`. FTFTLC used `-lockcputype` and the others used `-march=native`. The table also includes plain FTFTLC from the same run.
+On a Ryzen 9 9950X3D, we ran the same 15 workloads on Windows 11 and Ubuntu 24.04 under WSL 2. All compilers used `-O3`. FTFTLC added `-lockcputype` and the others added `-march=native`. The reports also include plain FTFTLC. Ratios are geometric mean CPU speedups. A win means a lower median than all three other compilers.
 
-| CPU time per call | FTFTLC default | FTFTLC locked | FTLC 0.6.2 | Clang 23.1.8 | GCC 16.2.0 |
+| System | vs FTLC 0.6.2 | vs Clang | vs GCC | CPU wins | Instruction wins |
 |---|---:|---:|---:|---:|---:|
-| FIR, 4,080 outputs | 0.9685 µs | **0.9676 µs** | 9.1059 µs | 1.2140 µs | 7.1998 µs |
-| Varints, 3,072 values | **1.4709 µs** | 1.4839 µs | 3.6086 µs | 1.8681 µs | 3.8051 µs |
+| [Windows 11](study/x64_pair/windows.md) | 3.94× | 2.34× | 3.24× | 15/15 | 13/15 |
+| [Linux on WSL 2](study/x64_pair/linux.md) | 3.89× | 2.47× | 3.54× | 15/15 | 13/15 |
 
-Paired AVX-512 vectors and separate varint exits cut locked CPU time relative to native Clang by **20.3% on FIR** and **20.6% on varints**. Clang still executed fewer estimated instructions on FIR. The smallest CPU lead was 1.0% on histogram, close enough that another run could reverse it.
+The x64 compiler now pairs mirrored FIR taps and packs varint payload bits with BMI2 on eligible locked targets. Each row gives median process CPU time per call in µs.
 
-[All 15 results](study/windows/fir/results.md) · [Assembly and input order](study/windows/fir/README.md) · [CSV](study/windows/fir/windows.csv)
+| System | Workload | Default | Locked | FTLC 0.6.2 | Clang | GCC |
+|---|---|---:|---:|---:|---:|---:|
+| Windows 11 | FIR | **0.8407** | 0.8443 | 9.1397 | 1.2165 | 7.1944 |
+| Windows 11 | Varints | 1.4924 | **1.3141** | 3.6170 | 1.8706 | 3.8035 |
+| Linux on WSL 2 | FIR | 0.8467 | **0.8447** | 9.1570 | 1.1797 | 9.2837 |
+| Linux on WSL 2 | Varints | 1.4789 | **1.3325** | 3.6238 | 3.4231 | 3.7509 |
+
+Windows uses a separate DynamoRIO instruction estimate. Linux uses grouped hardware counters in the VM. Compare results within each system. Background load affected both initial passes. Clang led on Windows decimal in the first run. The table uses complete repeats on identical binaries. Both reports include the first pass and timing dispersion.
+
+[Assembly and controls](study/x64_pair/README.md) · [Windows CSV](study/x64_pair/windows.csv) · [Linux CSV](study/x64_pair/linux.csv) · [Previous Windows study](study/windows/fir/results.md)
 
 <details>
-<summary>Windows x64 CPU time and instructions with native targets</summary>
+<summary>Windows x64 CPU time and instructions</summary>
 
-![Locked FTFTLC and the three native comparison builds](study/windows/fir/comparison.svg)
+![Locked FTFTLC, FTLC 0.6.2, native Clang and GCC on Windows](study/x64_pair/windows.svg)
+
+</details>
+
+<details>
+<summary>Linux x64 CPU time and instructions under WSL 2</summary>
+
+![Locked FTFTLC, FTLC 0.6.2, native Clang and GCC on Ubuntu in WSL 2](study/x64_pair/linux.svg)
 
 </details>
 

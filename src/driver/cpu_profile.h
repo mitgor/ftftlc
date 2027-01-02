@@ -250,9 +250,9 @@ struct Request {
         cpu_tune.tree_nodes = int(p.tree_nodes);
         cpu_tune.probe_group = int(p.probe_group);
         if (lock && target_is_x64) {
-            // Reserve ZMM16..31 for the Windows late vector passes. General
+            // Reserve ZMM16..31 for the x64 late vector passes. General
             // allocation stays at AVX2, as required by private_zmm_bank.
-            isa.base = target_os_windows ? p.isa & ~isa_zmm_state : p.isa;
+            isa.base = p.isa & ~isa_zmm_state;
             u64 bits = p.isa & ~isa.off;
             auto has = [&](u64 mask) { return (bits & mask) == mask; };
             cpu_tune.dispatch = 0;

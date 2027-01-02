@@ -1718,7 +1718,7 @@ class FuncGen : public FuncAlloc<FuncGen> {
         bool comm = false;
         switch (u->op) {
             case Op::VSad:
-                if (!target_os_windows || lane != Ty::I8 || u->ty != Ty::V256 || u->ops[1] != l) return false;
+                if (lane != Ty::I8 || u->ty != Ty::V256 || u->ops[1] != l) return false;
                 break;
             case Op::Add:
             case Op::And:
@@ -7416,7 +7416,9 @@ class FuncGen : public FuncAlloc<FuncGen> {
     // sums per window. Low dword products and sums wrap just like unsigned C.
     // The dispatcher reserves zmm16..27. Finish all reads before either store.
     void emit_fir(Inst* i) {
-        const int taps = i->imm & 255, shift = (i->imm >> 8) & 31;
+        const bool mirror = i->imm & x86_fir_mirror;
+        const int length = i->imm & 255, shift = (i->imm >> 8) & 31;
+        const int taps = mirror ? length / 2 : length;
         constexpr int z = ZMM16, w = z + 10, bias = z + 11;
         if (!i->ops[3]->is_const(0))
             a_.evex_rr(2, 1, 0x7c, bias, 0, get_gpr(i->ops[3], GTmp), 2);
@@ -7428,7 +7430,13 @@ class FuncGen : public FuncAlloc<FuncGen> {
             for (int j = 0; j < 2; ++j) {
                 int acc = z + 2 * (k % 4) + j;
                 int prod = k < 4 ? acc : z + 8 + j;
-                a_.evex_rm(2, 1, 0x40, prod, w, Mem{base, NoReg, 1, 64 * j + 4 * k}, 2, false, 64);
+                Mem input{base, NoReg, 1, 64 * j + 4 * k};
+                if (mirror) {
+                    a_.vmovdqu64_rm(Reg(prod), input);
+                    Mem other{base, NoReg, 1, 64 * j + 4 * (length - 1 - k)};
+                    a_.evex_rm(1, 1, 0xfe, prod, prod, other, 2, false, 64);
+                    a_.evex_rr(2, 1, 0x40, prod, prod, w, 2);
+                } else a_.evex_rm(2, 1, 0x40, prod, w, input, 2, false, 64);
                 if (k >= 4) add(acc, acc, prod);
             }
         }
@@ -9125,17 +9133,15 @@ void Executable::begin(IR::Module& m) {
     s_->img.mod = &m;
     s_->img.optimize = opts_.optimize && !m.optimize_size;
     s_->img.link.tcb = add_tcb_global(m);
-    if constexpr (target_os_windows) {
-        // Reserve before parallel lowering. Only referenced globals are linked.
-        if (opts_.dispatch_avx_vnni && m.avx2) {
-            IR::Global flag;
-            flag.name = ".avx_vnni";
-            flag.size = flag.align = 4;
-            m.dispatch_compress = opts_.dispatch_compress;
-            m.dispatch_zmm_dots = opts_.dispatch_zmm_dots;
-            m.avx_vnni_flag = i32(m.globals.size());
-            m.globals.push_back(std::move(flag));
-        }
+    // Reserve before parallel lowering. Only referenced globals are linked.
+    if (opts_.dispatch_avx_vnni && m.avx2) {
+        IR::Global flag;
+        flag.name = ".avx_vnni";
+        flag.size = flag.align = 4;
+        m.dispatch_compress = opts_.dispatch_compress;
+        m.dispatch_zmm_dots = opts_.dispatch_zmm_dots;
+        m.avx_vnni_flag = i32(m.globals.size());
+        m.globals.push_back(std::move(flag));
     }
     s_->img.link.pie = opts_.pie;
     if (opts_.stack_protector) opts_.stack_chk_fail = find_function(m, "__stack_chk_fail");
@@ -9394,8 +9400,11 @@ static void init_avx_vnni(Image& img, const Module& m) {
             a.patch32(p, u32(a.pos() - (p + 4)));
         a.mov_rr(RAX, R8, false);
     }
+    // Linux PIE needs a PC-relative store into the private feature word.
+    a.rip_rel = img.link.pie;
     a.mov_mr(Mem{NoReg, NoReg, 1, 0}, RAX, 4);
-    img.add_abs({u32(a.last_abs_disp), m.avx_vnni_flag, 0, false});
+    img.add_abs({u32(a.last_abs_disp), m.avx_vnni_flag, 0, false, false, false, false, false, img.link.pie});
+    a.rip_rel = false;
     a.patch32(skip, u32(a.pos() - (skip + 4)));
     a.pop(RBX);
 }
@@ -9444,6 +9453,7 @@ static void emit_start(Image& img, const Module& m, bool stack_protector) {
         }
     StringView msg;
     usize msg_disp = own_gate ? SIZE_MAX : emit_cpu_check(img.a, m.isa & isa_haswell, msg);
+    init_avx_vnni(img, m);
     img.a.alu_rr(Alu::Xor, RBP, RBP, false);
     img.a.mov_rm(RDI, Mem{RSP, NoReg, 1, 0}, false);
     img.a.lea(RSI, Mem{RSP, NoReg, 1, 8});

@@ -176,7 +176,7 @@ inline void blend(const Module& m, Function& f, const Plan& p) {
     constexpr bool apple = arch_info.arch == Arch::A64 && target_os_macos;
     const bool neon = a64_cortex_a76 || apple;
     const int groups = a64_cortex_a76 ? 4 : 1;
-    constexpr bool avx2 = target_is_x64 && target_os_windows;
+    constexpr bool avx2 = target_is_x64;
     const int step = 4 * groups;
     Inst* limit = ib.make(Op::And, Ty::I32, {c.bound, ib.constant(Ty::I32, -step)});
     Inst* enough = ib.cmp(Op::Uge, c.bound, ib.constant(Ty::I32, step));

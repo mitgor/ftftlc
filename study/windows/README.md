@@ -1,6 +1,8 @@
 # Native Windows x64 optimizations
 
-The [latest Windows x64 study](fir/README.md) compares paired FIR vectors and split varint exits with native Clang, GCC and FTLC 0.6.2 across [all 15 workloads](fir/results.md).
+The [Windows and Linux x64 comparison](../x64_pair/README.md) measures mirrored FIR and packed varints on the Ryzen 9 9950X3D.
+
+The [earlier Windows x64 study](fir/README.md) compares paired FIR vectors and split varint exits with native Clang, GCC and FTLC 0.6.2 across [all 15 workloads](fir/results.md).
 
 The [previous default-target study](leaf/README.md) covers single-child heapsort exits and shorter AVX-512 SAD operands. It includes [all 15 workloads](leaf/results.md) and a direct comparison with the [previous Windows build](descent/README.md).
 

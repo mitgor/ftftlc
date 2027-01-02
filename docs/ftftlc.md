@@ -60,7 +60,7 @@ The [CPU profile guide](../study/cpu/README.md) covers Windows and Linux x64, Ap
 
 On Apple Silicon, `-O3` checks for mirrored eight- and sixteen-tap unsigned FIR coefficients before selecting a NEON loop with paired loads. For eligible base-128 decoders it uses ARM64 bitfield inserts and a separate exit for each encoded length. The [Apple native study](../study/apple_fir/README.md) compares both FTFTLC modes with FTLC 0.6.2, Apple Clang and GCC at `-O3 -mcpu=native`.
 
-Source builds on Windows x64 can process 32 FIR outputs with paired AVX-512 vectors and use separate exits for one- through five-byte unsigned varints. Both optimizations work at plain `-O3`. Use `-mno-avx512f` to keep the AVX2 filter path. The [native comparison](../study/windows/fir/README.md) includes both FTFTLC modes and tests reordered inputs.
+On Windows and Linux x64, source builds at `-O3` can process 32 unsigned FIR outputs at a time with two AVX-512 vectors. A runtime check for mirrored coefficients halves the multiplies in eligible 8- and 16-tap loops. Use `-mno-avx512f` to retain the AVX2 filter path. The default varint decoder uses separate exits for one through five bytes. With `-lockcputype` and an AVX-VNNI + BMI2 profile, the compiler can pack payload bits with `PEXT`. Use `-mno-bmi2` to disable that path. The [x64 study](../study/x64_pair/README.md) includes assembly, reordered inputs and comparisons with native Clang, GCC and FTLC 0.6.2 on Windows and Ubuntu under WSL 2.
 
 ## Raspberry Pi 5
 
